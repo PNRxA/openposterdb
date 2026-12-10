@@ -93,18 +93,52 @@ struct FindEntry {
     popularity: f64,
 }
 
+/// What the caller wants a bare TVDB id to mean. TVDB series and episode ids
+/// are separate namespaces, so one number can be both (e.g. 79168 is Friends
+/// and also a Quantum Leap episode); the endpoint decides which wins. IMDb ids
+/// are one namespace and TMDB ids are prefixed, so only bare TVDB ids care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvePreference {
+    /// Poster / logo / backdrop: series, then movie, then episode.
+    Series,
+    /// Episode endpoint: episode, then series, then movie.
+    Episode,
+}
+
+impl ResolvePreference {
+    pub const ALL: [Self; 2] = [Self::Series, Self::Episode];
+}
+
+/// `id_cache` key for an id resolved under `preference`. Only bare TVDB ids
+/// resolve differently per preference, so only they get a distinct episode
+/// key; everything else shares the plain `{id_type}/{id_value}` key.
+pub fn id_cache_key(id_type: IdType, id_value: &str, preference: ResolvePreference) -> String {
+    let bare_tvdb = id_type == IdType::Tvdb && !id_value.starts_with("episode-");
+    if bare_tvdb && preference == ResolvePreference::Episode {
+        format!("{}:episode/{id_value}", id_type.as_str())
+    } else {
+        format!("{}/{id_value}", id_type.as_str())
+    }
+}
+
+/// Every `id_cache` key an id may be stored under, for invalidation.
+pub fn id_cache_keys(id_type: IdType, id_value: &str) -> Vec<String> {
+    let mut keys: Vec<String> = ResolvePreference::ALL
+        .iter()
+        .map(|&p| id_cache_key(id_type, id_value, p))
+        .collect();
+    keys.dedup();
+    keys
+}
+
 pub async fn resolve(
     id_type: IdType,
     id_value: &str,
+    preference: ResolvePreference,
     tmdb: &TmdbClient,
     cache: &moka::future::Cache<String, ResolvedId>,
 ) -> Result<ResolvedId, AppError> {
-    let id_type_str = match id_type {
-        IdType::Imdb => "imdb",
-        IdType::Tmdb => "tmdb",
-        IdType::Tvdb => "tvdb",
-    };
-    let key = format!("{id_type_str}/{id_value}");
+    let key = id_cache_key(id_type, id_value, preference);
     let tmdb = tmdb.clone();
     let id_value = id_value.to_owned();
     cache
@@ -112,7 +146,7 @@ pub async fn resolve(
             match id_type {
                 IdType::Imdb => resolve_imdb(&id_value, &tmdb).await,
                 IdType::Tmdb => resolve_tmdb(&id_value, &tmdb).await,
-                IdType::Tvdb => resolve_tvdb(&id_value, &tmdb).await,
+                IdType::Tvdb => resolve_tvdb(&id_value, preference, &tmdb).await,
             }
         })
         .await
@@ -632,9 +666,228 @@ mod tests {
     fn parse_episode_id_rejects_imdb_style_id() {
         assert!(parse_episode_id("tt1234-S1E1", "episode-tt1234-S1E1").is_err());
     }
+
+    // --- bare TVDB id collisions (issue #84) ---
+    //
+    // TVDB 79168 is both the series Friends (TMDB 1668) and the episode
+    // Quantum Leap S4E1 (TMDB show 1592), so TMDB's /find returns both.
+
+    const COLLIDING_FIND: &str = r#"{
+        "movie_results": [],
+        "tv_results": [{"id": 1668, "poster_path": "/friends.jpg", "first_air_date": "1994-09-22"}],
+        "tv_episode_results": [{"show_id": 1592, "season_number": 4, "episode_number": 1, "still_path": "/ql-s4e1.jpg"}]
+    }"#;
+    const EPISODE_ONLY_FIND: &str = r#"{
+        "movie_results": [],
+        "tv_results": [],
+        "tv_episode_results": [{"show_id": 1592, "season_number": 1, "episode_number": 2, "still_path": "/ql-s1e2.jpg"}]
+    }"#;
+
+    fn find(json: &str) -> FindResult {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn pick_tvdb_match_series_preference_prefers_series_over_episode() {
+        let r = find(COLLIDING_FIND);
+        match pick_tvdb_match(&r, ResolvePreference::Series) {
+            Some(TvdbMatch::Tv(tv)) => assert_eq!(tv.id, 1668),
+            other => panic!("expected series match, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pick_tvdb_match_episode_preference_prefers_episode_over_series() {
+        let r = find(COLLIDING_FIND);
+        match pick_tvdb_match(&r, ResolvePreference::Episode) {
+            Some(TvdbMatch::Episode(ep)) => assert_eq!(ep.show_id, 1592),
+            other => panic!("expected episode match, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pick_tvdb_match_series_preference_falls_back_to_episode() {
+        let r = find(EPISODE_ONLY_FIND);
+        assert!(matches!(
+            pick_tvdb_match(&r, ResolvePreference::Series),
+            Some(TvdbMatch::Episode(_))
+        ));
+    }
+
+    #[test]
+    fn pick_tvdb_match_series_preference_prefers_movie_over_episode() {
+        let r = find(r#"{"movie_results": [{"id": 603}], "tv_episode_results": [{"show_id": 1, "season_number": 1, "episode_number": 1}]}"#);
+        assert!(matches!(pick_tvdb_match(&r, ResolvePreference::Series), Some(TvdbMatch::Movie(m)) if m.id == 603));
+        assert!(matches!(pick_tvdb_match(&r, ResolvePreference::Episode), Some(TvdbMatch::Episode(_))));
+    }
+
+    #[test]
+    fn pick_tvdb_match_empty() {
+        let r = find("{}");
+        assert!(pick_tvdb_match(&r, ResolvePreference::Series).is_none());
+        assert!(pick_tvdb_match(&r, ResolvePreference::Episode).is_none());
+    }
+
+    #[test]
+    fn id_cache_key_distinguishes_only_bare_tvdb_episode_preference() {
+        use ResolvePreference::{Episode, Series};
+        assert_eq!(id_cache_key(IdType::Tvdb, "79168", Series), "tvdb/79168");
+        assert_eq!(id_cache_key(IdType::Tvdb, "79168", Episode), "tvdb:episode/79168");
+        // Explicit episode form, IMDb and TMDB ids resolve the same either way.
+        assert_eq!(id_cache_key(IdType::Tvdb, "episode-79168-S1E1", Episode), "tvdb/episode-79168-S1E1");
+        assert_eq!(id_cache_key(IdType::Imdb, "tt0108778", Episode), "imdb/tt0108778");
+        assert_eq!(id_cache_key(IdType::Tmdb, "series-1668", Episode), "tmdb/series-1668");
+    }
+
+    #[test]
+    fn id_cache_keys_covers_every_variant() {
+        assert_eq!(id_cache_keys(IdType::Tvdb, "79168"), vec!["tvdb/79168", "tvdb:episode/79168"]);
+        assert_eq!(id_cache_keys(IdType::Tvdb, "episode-79168-S1E1"), vec!["tvdb/episode-79168-S1E1"]);
+        assert_eq!(id_cache_keys(IdType::Imdb, "tt0108778"), vec!["imdb/tt0108778"]);
+    }
+
+    /// Local stand-in for the TMDB API. Returns its client and a counter of
+    /// `/find` calls (i.e. resolutions that missed the id cache).
+    async fn mock_tmdb() -> (TmdbClient, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+        use axum::extract::Path;
+        use axum::routing::get;
+        use axum::Json;
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let finds = Arc::new(AtomicU32::new(0));
+        let finds2 = finds.clone();
+        let app = axum::Router::new()
+            .route(
+                "/find/{id}",
+                get(move |Path(id): Path<String>| {
+                    let finds = finds2.clone();
+                    async move {
+                        finds.fetch_add(1, Ordering::SeqCst);
+                        let body = match id.as_str() {
+                            "79168" => COLLIDING_FIND,
+                            "555" => EPISODE_ONLY_FIND,
+                            _ => "{}",
+                        };
+                        Json(serde_json::from_str::<Value>(body).unwrap())
+                    }
+                }),
+            )
+            .route(
+                "/tv/{id}",
+                get(|Path(id): Path<u64>| async move {
+                    Json(json!({
+                        "poster_path": format!("/tv-{id}.jpg"),
+                        "first_air_date": "1994-09-22",
+                        "external_ids": {"imdb_id": format!("tt-tv-{id}")}
+                    }))
+                }),
+            )
+            .route(
+                "/tv/{id}/season/{season}/episode/{episode}",
+                get(|Path((id, season, episode)): Path<(u64, u32, u32)>| async move {
+                    Json(json!({
+                        "still_path": format!("/still-{id}-{season}-{episode}.jpg"),
+                        "air_date": "1991-09-18",
+                        "external_ids": {"imdb_id": format!("tt-ep-{id}-{season}-{episode}"), "tvdb_id": 79168}
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let client = TmdbClient::new("test".into(), reqwest::Client::new())
+            .with_api_base(&format!("http://{addr}"));
+        (client, finds)
+    }
+
+    fn id_cache() -> moka::future::Cache<String, ResolvedId> {
+        moka::future::Cache::builder().max_capacity(100).build()
+    }
+
+    fn assert_friends(r: &ResolvedId) {
+        assert_eq!(r.media_type, MediaType::Tv);
+        assert_eq!(r.tmdb_id, 1668);
+        assert_eq!(r.tvdb_id, Some(79168));
+        assert!(r.episode.is_none());
+    }
+
+    fn assert_quantum_leap_s4e1(r: &ResolvedId) {
+        assert_eq!(r.media_type, MediaType::Episode);
+        assert_eq!(r.tmdb_id, 1592);
+        let ep = r.episode.as_ref().expect("episode info");
+        assert_eq!((ep.show_tmdb_id, ep.season_number, ep.episode_number), (1592, 4, 1));
+    }
+
+    #[tokio::test]
+    async fn resolve_colliding_tvdb_id_by_preference() {
+        let (tmdb, _) = mock_tmdb().await;
+        let series = resolve(IdType::Tvdb, "79168", ResolvePreference::Series, &tmdb, &id_cache()).await.unwrap();
+        assert_friends(&series);
+        let episode = resolve(IdType::Tvdb, "79168", ResolvePreference::Episode, &tmdb, &id_cache()).await.unwrap();
+        assert_quantum_leap_s4e1(&episode);
+    }
+
+    #[tokio::test]
+    async fn resolve_episode_only_tvdb_id_under_series_preference() {
+        let (tmdb, _) = mock_tmdb().await;
+        let r = resolve(IdType::Tvdb, "555", ResolvePreference::Series, &tmdb, &id_cache()).await.unwrap();
+        assert_eq!(r.media_type, MediaType::Episode);
+        let ep = r.episode.as_ref().unwrap();
+        assert_eq!((ep.show_tmdb_id, ep.season_number, ep.episode_number), (1592, 1, 2));
+    }
+
+    #[tokio::test]
+    async fn resolve_preferences_do_not_share_cache_entries() {
+        use std::sync::atomic::Ordering;
+        for series_first in [true, false] {
+            let (tmdb, finds) = mock_tmdb().await;
+            let cache = id_cache();
+            let order = if series_first {
+                [ResolvePreference::Series, ResolvePreference::Episode]
+            } else {
+                [ResolvePreference::Episode, ResolvePreference::Series]
+            };
+            // Twice through: the second pass must be served from cache, and
+            // each preference must still get its own answer.
+            for _ in 0..2 {
+                for pref in order {
+                    let r = resolve(IdType::Tvdb, "79168", pref, &tmdb, &cache).await.unwrap();
+                    match pref {
+                        ResolvePreference::Series => assert_friends(&r),
+                        ResolvePreference::Episode => assert_quantum_leap_s4e1(&r),
+                    }
+                }
+            }
+            assert_eq!(finds.load(Ordering::SeqCst), 2, "one /find per preference");
+        }
+    }
 }
 
-async fn resolve_tvdb(tvdb_id: &str, tmdb: &TmdbClient) -> Result<ResolvedId, AppError> {
+/// The `/find` entry a bare TVDB id resolves to.
+#[derive(Debug)]
+enum TvdbMatch<'a> {
+    Episode(&'a EpisodeFindEntry),
+    Tv(&'a FindEntry),
+    Movie(&'a FindEntry),
+}
+
+/// Pick the match for a bare TVDB id. TVDB episode ids share numbers with
+/// series ids, so `/find` can return both; the caller's preference decides.
+/// A non-colliding episode id still matches under `Series` (and is then
+/// uplifted to its show by the caller).
+fn pick_tvdb_match(result: &FindResult, preference: ResolvePreference) -> Option<TvdbMatch<'_>> {
+    let episode = result.tv_episode_results.first().map(TvdbMatch::Episode);
+    let tv = result.tv_results.first().map(TvdbMatch::Tv);
+    let movie = result.movie_results.first().map(TvdbMatch::Movie);
+    match preference {
+        ResolvePreference::Series => tv.or(movie).or(episode),
+        ResolvePreference::Episode => episode.or(tv).or(movie),
+    }
+}
+
+async fn resolve_tvdb(tvdb_id: &str, preference: ResolvePreference, tmdb: &TmdbClient) -> Result<ResolvedId, AppError> {
     // Handle episode format: episode-{series_tvdb_id}-S{season}E{episode}
     if let Some(rest) = tvdb_id.strip_prefix("episode-") {
         return resolve_tvdb_episode(rest, tvdb_id, tmdb).await;
@@ -645,61 +898,61 @@ async fn resolve_tvdb(tvdb_id: &str, tmdb: &TmdbClient) -> Result<ResolvedId, Ap
         .get(&format!("/find/{tvdb_id}"), &[("external_source", "tvdb_id")])
         .await?;
 
-    // Check episode results first — a TVDB episode ID is unambiguous.
-    if let Some(ep) = result.tv_episode_results.first() {
-        return resolve_episode_details(tmdb, ep.show_id, ep.season_number, ep.episode_number, ep.still_path.clone(), None).await;
-    }
-
-    if let Some(tv) = result.tv_results.first() {
-        // We need to fetch details to get the imdb_id
-        #[derive(Deserialize)]
-        struct TvDetails {
-            external_ids: Option<TvExternalIds>,
-            poster_path: Option<String>,
-            first_air_date: Option<String>,
+    match pick_tvdb_match(&result, preference) {
+        Some(TvdbMatch::Episode(ep)) => {
+            resolve_episode_details(tmdb, ep.show_id, ep.season_number, ep.episode_number, ep.still_path.clone(), None).await
         }
-        #[derive(Deserialize)]
-        struct TvExternalIds {
-            imdb_id: Option<String>,
+        Some(TvdbMatch::Tv(tv)) => {
+            // We need to fetch details to get the imdb_id
+            #[derive(Deserialize)]
+            struct TvDetails {
+                external_ids: Option<TvExternalIds>,
+                poster_path: Option<String>,
+                first_air_date: Option<String>,
+            }
+            #[derive(Deserialize)]
+            struct TvExternalIds {
+                imdb_id: Option<String>,
+            }
+            let details: TvDetails = tmdb
+                .get(
+                    &format!("/tv/{}", tv.id),
+                    &[("append_to_response", "external_ids")],
+                )
+                .await?;
+            Ok(ResolvedId {
+                imdb_id: details
+                    .external_ids
+                    .and_then(|e| e.imdb_id)
+                    .filter(|s| !s.is_empty()),
+                tmdb_id: tv.id,
+                tvdb_id: tvdb_id_num,
+                media_type: MediaType::Tv,
+                poster_path: details.poster_path.or_else(|| tv.poster_path.clone()),
+                release_date: details.first_air_date,
+                episode: None,
+            })
         }
-        let details: TvDetails = tmdb
-            .get(
-                &format!("/tv/{}", tv.id),
-                &[("append_to_response", "external_ids")],
-            )
-            .await?;
-        return Ok(ResolvedId {
-            imdb_id: details
-                .external_ids
-                .and_then(|e| e.imdb_id)
-                .filter(|s| !s.is_empty()),
-            tmdb_id: tv.id,
-            tvdb_id: tvdb_id_num,
-            media_type: MediaType::Tv,
-            poster_path: details.poster_path.or_else(|| tv.poster_path.clone()),
-            release_date: details.first_air_date,
-            episode: None,
-        });
-    }
-    if let Some(movie) = result.movie_results.first() {
-        #[derive(Deserialize)]
-        struct MovieDetails {
-            imdb_id: Option<String>,
-            poster_path: Option<String>,
-            release_date: Option<String>,
+        Some(TvdbMatch::Movie(movie)) => {
+            #[derive(Deserialize)]
+            struct MovieDetails {
+                imdb_id: Option<String>,
+                poster_path: Option<String>,
+                release_date: Option<String>,
+            }
+            let details: MovieDetails = tmdb
+                .get(&format!("/movie/{}", movie.id), &[])
+                .await?;
+            Ok(ResolvedId {
+                imdb_id: details.imdb_id.filter(|s| !s.is_empty()),
+                tmdb_id: movie.id,
+                tvdb_id: tvdb_id_num,
+                media_type: MediaType::Movie,
+                poster_path: details.poster_path.or_else(|| movie.poster_path.clone()),
+                release_date: details.release_date,
+                episode: None,
+            })
         }
-        let details: MovieDetails = tmdb
-            .get(&format!("/movie/{}", movie.id), &[])
-            .await?;
-        return Ok(ResolvedId {
-            imdb_id: details.imdb_id.filter(|s| !s.is_empty()),
-            tmdb_id: movie.id,
-            tvdb_id: tvdb_id_num,
-            media_type: MediaType::Movie,
-            poster_path: details.poster_path.or_else(|| movie.poster_path.clone()),
-            release_date: details.release_date,
-            episode: None,
-        });
+        None => Err(AppError::IdNotFound(format!("{tvdb_id} (not found on TMDB via TVDB lookup)"))),
     }
-    Err(AppError::IdNotFound(format!("{tvdb_id} (not found on TMDB via TVDB lookup)")))
 }

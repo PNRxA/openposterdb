@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::cache::{self, MemCacheEntry};
 use crate::error::AppError;
-use crate::id::{self, IdType, MediaType, format_tmdb_id_value};
+use crate::id::{self, IdType, MediaType, ResolvePreference, format_tmdb_id_value};
 use crate::image::generate;
 use crate::services::db::{BadgeAppearance, BadgeDirection, BadgePosition, BadgeSize, BadgeStyle, ImageSize, LabelStyle, RenderSettings};
 use crate::services::fanart::{FanartClient, FanartImages, FanartPoster, PosterMatch};
@@ -438,10 +438,12 @@ async fn upsert_available_ratings_cached(
 
 /// Resolve an ID and fetch ratings.
 ///
-/// When `uplift_episodes` is true and the ID resolves to an episode, the
-/// episode is transparently re-resolved to its parent series *before*
-/// fetching ratings. This avoids wasted episode-level TMDB calls when the
-/// caller only needs series-level data (poster, logo, backdrop endpoints).
+/// `preference` is the caller's intent: `Series` for poster, logo and backdrop
+/// endpoints, `Episode` for the episode endpoint. It decides what a bare TVDB
+/// id means (see `id::ResolvePreference`). Under `Series`, an ID that still
+/// resolves to an episode is transparently re-resolved to its parent series
+/// *before* fetching ratings. This avoids wasted episode-level TMDB calls when
+/// the caller only needs series-level data.
 ///
 /// When `skip_ratings` is true, the external ratings fetch (OMDB, MDBList,
 /// TMDB) is skipped entirely and an empty `RatingsResult` is returned.
@@ -451,18 +453,18 @@ async fn resolve_with_ratings(
     state: &AppState,
     id_type: IdType,
     id_value: &str,
-    uplift_episodes: bool,
+    preference: ResolvePreference,
     skip_ratings: bool,
 ) -> Result<(id::ResolvedId, ratings::RatingsResult, CrossIdInfo), AppError> {
     let id_resolve_start = Instant::now();
-    let mut resolved = id::resolve(id_type, id_value, &state.tmdb, &state.id_cache).await?;
+    let mut resolved = id::resolve(id_type, id_value, preference, &state.tmdb, &state.id_cache).await?;
 
     // When an episode ID hits a non-episode endpoint, re-resolve to the
     // parent series so ratings and assets are series-level.
-    if uplift_episodes && resolved.media_type == MediaType::Episode {
+    if preference == ResolvePreference::Series && resolved.media_type == MediaType::Episode {
         if let Some(ref ep) = resolved.episode {
             let series_id = id::format_tmdb_id_value(ep.show_tmdb_id, &MediaType::Tv, None);
-            resolved = id::resolve(IdType::Tmdb, &series_id, &state.tmdb, &state.id_cache).await?;
+            resolved = id::resolve(IdType::Tmdb, &series_id, ResolvePreference::Series, &state.tmdb, &state.id_cache).await?;
         }
     }
 
@@ -791,7 +793,7 @@ pub async fn handle_inner(
     let resolve_start = Instant::now();
     let skip_ratings = settings.ratings_limit == 0;
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, true, skip_ratings).await?;
+        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await?;
     let resolve_ms = resolve_start.elapsed().as_millis() as u64;
 
     // Persist available sources for future fast-path lookups (always write,
@@ -1334,7 +1336,7 @@ fn trigger_background_refresh(
     spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
         let skip_ratings = settings.ratings_limit == 0;
         let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, true, skip_ratings).await?;
+            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
             let sources = ratings::available_sources_string(&ratings_result.badges);
@@ -1379,7 +1381,7 @@ fn trigger_logo_backdrop_refresh(
         };
         let skip_ratings = type_ratings_limit == 0;
         let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, true, skip_ratings).await?;
+            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
             let sources = ratings::available_sources_string(&ratings_result.badges);
@@ -1528,7 +1530,7 @@ fn trigger_episode_refresh(
     spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
         let skip_ratings = settings.episode_ratings_limit == 0;
         let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, false, skip_ratings).await?;
+            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Episode, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
             let sources = ratings::available_sources_string(&ratings_result.badges);
@@ -2063,7 +2065,7 @@ pub async fn handle_episode_inner(
     // Slow path: resolve ID and fetch ratings (no episode uplift — this IS the episode endpoint)
     let skip_ratings = settings.episode_ratings_limit == 0;
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, false, skip_ratings).await?;
+        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Episode, skip_ratings).await?;
 
     // The episode endpoint only serves episodes — reject movies and series.
     if resolved.media_type != MediaType::Episode {
@@ -2225,7 +2227,7 @@ pub async fn handle_logo_backdrop_inner(
     let skip_ratings = type_ratings_limit == 0;
     let resolve_start = Instant::now();
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, true, skip_ratings).await?;
+        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await?;
     let resolve_ms = resolve_start.elapsed().as_millis() as u64;
 
     // Persist available sources for future fast-path lookups (always write,

@@ -624,7 +624,7 @@ async fn purge_title(
     id_value: &str,
 ) -> Result<Json<PurgeTitleResponse>, AppError> {
     // Reject unknown id types and path-traversal / empty id values up front.
-    crate::id::IdType::parse(id_type)?;
+    let parsed_id_type = crate::id::IdType::parse(id_type)?;
     cache::validate_id_value(id_value)?;
 
     let id_key = format!("{id_type}/{id_value}");
@@ -668,8 +668,11 @@ async fn purge_title(
     }) {
         tracing::warn!(error = %e, key = %id_key, "image_inflight purge predicate rejected");
     }
-    // Resolution / fast-path index caches are keyed by the exact id_key.
-    state.id_cache.invalidate(&id_key).await;
+    // Resolution / fast-path index caches are keyed exactly. A bare TVDB id is
+    // resolved (and cached) separately per endpoint preference; drop them all.
+    for key in crate::id::id_cache_keys(parsed_id_type, id_value) {
+        state.id_cache.invalidate(&key).await;
+    }
     state.available_ratings_cache.invalidate(&id_key).await;
 
     Ok(Json(PurgeTitleResponse {

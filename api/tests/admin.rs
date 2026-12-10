@@ -1046,6 +1046,62 @@ async fn purge_all_external_cache_only_skips_disk() {
 }
 
 #[tokio::test]
+async fn purge_title_evicts_every_id_cache_variant() {
+    use openposterdb_api::id::{self, IdType, MediaType, ResolvePreference, ResolvedId};
+
+    let cache_dir = std::env::temp_dir()
+        .join(format!("opdb-purge-idcache-test-{}", std::process::id()))
+        .to_string_lossy()
+        .to_string();
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    let (app, state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    let resolved = ResolvedId {
+        imdb_id: None,
+        tmdb_id: 1,
+        tvdb_id: None,
+        media_type: MediaType::Tv,
+        poster_path: None,
+        release_date: None,
+        episode: None,
+    };
+    // A bare TVDB id is cached once per resolve preference.
+    let keys: Vec<String> = ResolvePreference::ALL
+        .iter()
+        .map(|&p| id::id_cache_key(IdType::Tvdb, "79168", p))
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+    for key in &keys {
+        state.id_cache.insert(key.clone(), resolved.clone()).await;
+    }
+    let other = id::id_cache_key(IdType::Tvdb, "791680", ResolvePreference::Series);
+    state.id_cache.insert(other.clone(), resolved.clone()).await;
+
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/api/admin/posters/tvdb/79168")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    for key in &keys {
+        assert!(state.id_cache.get(key).await.is_none(), "{key} should be purged");
+    }
+    assert!(state.id_cache.get(&other).await.is_some());
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[tokio::test]
 async fn clear_posters_removes_only_posters() {
     use openposterdb_api::cache::{self, ImageType};
     use openposterdb_api::entity::image_meta;
