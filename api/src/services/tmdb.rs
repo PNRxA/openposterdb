@@ -21,11 +21,28 @@ pub struct TmdbClient {
     http: reqwest::Client,
     /// Timeouts / concurrency for image CDN downloads (separate from API calls).
     images: ImageDownloadLimits,
+    /// API root; only overridden in tests to point at a mock server.
+    api_base: Arc<str>,
 }
+
+const TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
 
 impl TmdbClient {
     pub fn new(api_key: String, http: reqwest::Client) -> Self {
-        Self { api_key: Arc::new(Zeroizing::new(api_key)), http, images: ImageDownloadLimits::default() }
+        Self {
+            api_key: Arc::new(Zeroizing::new(api_key)),
+            http,
+            images: ImageDownloadLimits::default(),
+            api_base: TMDB_API_BASE.into(),
+        }
+    }
+
+    /// Point API calls (not image CDN downloads) at a different root, e.g. a
+    /// local mock server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_api_base(mut self, api_base: &str) -> Self {
+        self.api_base = api_base.into();
+        self
     }
 
     /// Override the image-download limits (timeouts, concurrency).
@@ -39,7 +56,7 @@ impl TmdbClient {
         path: &str,
         params: &[(&str, &str)],
     ) -> Result<T, AppError> {
-        let url = format!("https://api.themoviedb.org/3{path}");
+        let url = format!("{}{path}", self.api_base);
         let resp = retry::send_with_retry(&TMDB_API_RETRY, || {
             let mut req = self.http.get(&url).query(&[("api_key", self.api_key.as_str())]);
             if !params.is_empty() {

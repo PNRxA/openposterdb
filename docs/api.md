@@ -44,6 +44,7 @@ GET /{api_key}/{id_type}/episode-default/{id_value}.jpg
 - Returns JPEG with per-episode ratings on an episode still image (landscape)
 - Falls back to the series poster when no episode still is available
 - Supports episode IMDb IDs (e.g. `tt0959621`), TMDB episode format (`episode-1396-S1E1`), TVDB episode IDs, and series-level ID + season/episode for all ID types (e.g. `episode-tt14786934-S1E1` for IMDb, `episode-81189-S3E5` for TVDB)
+- TVDB series and episode IDs share numbers, so a bare TVDB ID can match both; this endpoint treats it as an episode ID first, then a series or movie ID
 - Dedicated episode settings: position, direction, badge style/size, label style, ratings limit
 - `?blur=true` applies Gaussian blur for spoiler protection (badges remain sharp)
 - IMDB episode ratings require an OMDb API key (MDBList does not support episode-level ratings)
@@ -62,7 +63,7 @@ Management endpoints (auth, keys, settings) are under `/api/` and return JSON.
 ## Common parameters
 
 - `id_type`: `imdb`, `tmdb`, `tvdb`
-- `id_value`: e.g. `tt1234567`, `movie-123`, `series-456`, `episode-1396-S1E1`. Episode IMDb IDs (e.g. `tt0959621`), TVDB episode IDs, and series-level IDs with season/episode (e.g. `episode-tt14786934-S1E1`, `episode-81189-S3E5`) are also supported
+- `id_value`: e.g. `tt1234567`, `movie-123`, `series-456`, `episode-1396-S1E1`. Episode IMDb IDs (e.g. `tt0959621`), TVDB episode IDs, and series-level IDs with season/episode (e.g. `episode-tt14786934-S1E1`, `episode-81189-S3E5`) are also supported. On the poster, logo and backdrop endpoints a bare TVDB ID is treated as a series (or movie) ID first, and only as an episode ID (resolved to its parent series) when nothing else matches; the episode endpoint treats it as an episode ID first
 - `?fallback=true`: accepted for RPDB plugin compatibility but ignored as OPDB falls back to TMDB by default
 - `?lang={code}`: override the image language for this request (e.g. `?lang=de` for German, `?lang=pt-BR` for Brazilian Portuguese). Supports regional variants — when a region-specific image exists (e.g. `pt-BR`), it is preferred; otherwise falls back to the base language (`pt`), then English. Applies to posters and logos. Backdrops are language-agnostic and ignore this parameter
 - `?imageSize={size}`: control output image dimensions. Available sizes vary by image type (see [Image sizes](#image-sizes))
