@@ -44,7 +44,7 @@ GET /{api_key}/{id_type}/episode-default/{id_value}.jpg
 - Returns JPEG with per-episode ratings on an episode still image (landscape)
 - Falls back to the series poster when no episode still is available
 - Supports episode IMDb IDs (e.g. `tt0959621`), TMDB episode format (`episode-1396-S1E1`), TVDB episode IDs, and series-level ID + season/episode for all ID types (e.g. `episode-tt14786934-S1E1` for IMDb, `episode-81189-S3E5` for TVDB)
-- TVDB series and episode IDs share numbers, so a bare TVDB ID can match both; this endpoint treats it as an episode ID first, then a series or movie ID
+- TVDB series and episode IDs share numbers, so a bare TVDB ID can match both; this endpoint uses the episode match. An ID that matches only a series or movie returns `400` (use the poster endpoint instead)
 - Dedicated episode settings: position, direction, badge style/size, label style, ratings limit
 - `?blur=true` applies Gaussian blur for spoiler protection (badges remain sharp)
 - IMDB episode ratings require an OMDb API key (MDBList does not support episode-level ratings)
