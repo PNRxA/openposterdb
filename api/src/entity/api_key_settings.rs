@@ -49,12 +49,23 @@ pub struct Model {
     /// Distance (percent of height, 0–50) to inset backdrop ratings from the
     /// anchored vertical edge (top or bottom). Ignored for centered positions.
     pub backdrop_edge_inset_y: i32,
+    // Season poster badge settings. Seasons render through the 2:3 poster
+    // pipeline, so these mirror the poster_* badge controls (no blur/fit/split).
+    pub season_ratings_limit: i32,
+    pub season_badge_style: String,
+    pub season_label_style: String,
+    pub season_badge_size: String,
+    pub season_position: String,
+    pub season_badge_direction: String,
+    pub season_badge_shape: String,
+    pub season_badge_background: String,
     /// Badge text (rating value / text label) size per image type:
     /// `xs`, `s`, `m` (default), `l`, `xl`. Independent of the badge size.
     pub poster_font_size: String,
     pub logo_font_size: String,
     pub backdrop_font_size: String,
     pub episode_font_size: String,
+    pub season_font_size: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

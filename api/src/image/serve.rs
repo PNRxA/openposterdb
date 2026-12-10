@@ -176,6 +176,7 @@ pub fn settings_cache_suffix(
         cache::ImageType::Logo => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.logo_ratings_limit),
         cache::ImageType::Backdrop => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.backdrop_ratings_limit),
         cache::ImageType::Episode => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit),
+        cache::ImageType::Season => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.season_ratings_limit),
     };
     settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix)
 }
@@ -234,10 +235,19 @@ pub fn settings_cache_suffix_with_ratings(
         logo_badge_background: _,
         backdrop_badge_background: _,
         episode_badge_background: _,
+        season_ratings_limit: _,
+        season_badge_style: _,
+        season_label_style: _,
+        season_badge_size: _,
+        season_position: _,
+        season_badge_direction: _,
+        season_badge_shape: _,
+        season_badge_background: _,
         poster_font_size: _,
         logo_font_size: _,
         backdrop_font_size: _,
         episode_font_size: _,
+        season_font_size: _,
     } = settings;
 
     let resolved_size = resolve_image_size(image_size);
@@ -304,6 +314,21 @@ pub fn settings_cache_suffix_with_ratings(
             let blur = if settings.episode_blur { ".blur" } else { "" };
             let fs = settings.episode_font_size.cache_suffix();
             format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{blur}{is_suffix}")
+        }
+        cache::ImageType::Season => {
+            // Seasons render as 2:3 posters using the season_* badge settings.
+            // The `_s` kind prefix (see `season_variant`) and the `season-{id}-S{n}`
+            // id_value keep these keys distinct from series posters, so no extra
+            // season token is needed here.
+            let ps = position_cache_suffix(settings.season_position.as_str());
+            let bs = badge_style_cache_suffix(settings.season_badge_style.for_shape(settings.season_badge_shape).as_str());
+            let ls = label_style_cache_suffix(settings.season_label_style.as_str());
+            let bd = badge_direction_cache_suffix(settings.season_badge_direction.as_str());
+            let bsz = settings.season_badge_size.cache_suffix();
+            let shp = badge_shape_cache_suffix(settings.season_badge_shape.as_str());
+            let bgd = badge_background_cache_suffix(settings.season_badge_background.as_str());
+            let fs = settings.season_font_size.cache_suffix();
+            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{is_suffix}")
         }
     }
 }
@@ -459,11 +484,18 @@ async fn resolve_with_ratings(
     let id_resolve_start = Instant::now();
     let mut resolved = id::resolve(id_type, id_value, preference, &state.tmdb, &state.id_cache).await?;
 
-    // When an episode ID hits a non-episode endpoint, re-resolve to the
-    // parent series so ratings and assets are series-level.
-    if preference == ResolvePreference::Series && resolved.media_type == MediaType::Episode {
-        if let Some(ref ep) = resolved.episode {
-            let series_id = id::format_tmdb_id_value(ep.show_tmdb_id, &MediaType::Tv, None);
+    // When an episode or season ID hits a poster/logo/backdrop endpoint
+    // (`Series` preference), re-resolve to the parent series so ratings and
+    // assets are series-level. The episode and season endpoints pass their own
+    // preference and keep the id as-is.
+    if preference == ResolvePreference::Series {
+        let show_tmdb_id = match resolved.media_type {
+            MediaType::Episode => resolved.episode.as_ref().map(|ep| ep.show_tmdb_id),
+            MediaType::Season => resolved.season.as_ref().map(|s| s.show_tmdb_id),
+            _ => None,
+        };
+        if let Some(show_tmdb_id) = show_tmdb_id {
+            let series_id = id::format_tmdb_id_value(show_tmdb_id, &MediaType::Tv, None, None);
             resolved = id::resolve(IdType::Tmdb, &series_id, ResolvePreference::Series, &state.tmdb, &state.id_cache).await?;
         }
     }
@@ -506,6 +538,7 @@ struct CrossIdInfo {
     media_type: MediaType,
     release_date: Option<String>,
     episode: Option<id::EpisodeInfo>,
+    season: Option<id::SeasonInfo>,
 }
 
 impl CrossIdInfo {
@@ -518,7 +551,20 @@ impl CrossIdInfo {
             media_type: resolved.media_type,
             release_date: resolved.release_date.clone(),
             episode: resolved.episode.clone(),
+            season: resolved.season.clone(),
         }
+    }
+}
+
+/// The imdb/tvdb alternate id under which a render is cross-id cached. For
+/// seasons the external ids are the *show's*, so the alternate is written in
+/// the `season-{show_ext_id}-S{n}` form the imdb/tvdb season endpoints accept;
+/// a season without `SeasonInfo` (never produced by the resolver) gets no
+/// external alternates rather than shadowing the show's own cache entries.
+fn external_alternate_id(media_type: &MediaType, season: Option<&id::SeasonInfo>, ext_id: &str) -> Option<String> {
+    match media_type {
+        MediaType::Season => season.map(|s| format!("season-{ext_id}-S{}", s.season_number)),
+        _ => Some(ext_id.to_string()),
     }
 }
 
@@ -548,20 +594,29 @@ fn spawn_cross_id_cache(
         // Build list of (id_type_str, id_value) for alternate IDs
         let mut alternates: Vec<(&str, String)> = Vec::new();
 
+        // Seasons have no imdb/tvdb ids of their own: `resolved.imdb_id` /
+        // `tvdb_id` are the *show's*. Their alternates must be written in the
+        // `season-{show_id}-S{n}` form those endpoints accept, never under the
+        // bare show id (which would shadow the show's own poster cache entries
+        // and be unreachable by a season request or a season purge).
         if let Some(ref imdb_id) = cross_ids.imdb_id {
             if id_type != IdType::Imdb {
-                alternates.push(("imdb", imdb_id.clone()));
+                if let Some(alt) = external_alternate_id(&cross_ids.media_type, cross_ids.season.as_ref(), imdb_id) {
+                    alternates.push(("imdb", alt));
+                }
             }
         }
         {
-            let tmdb_val = format_tmdb_id_value(cross_ids.tmdb_id, &cross_ids.media_type, cross_ids.episode.as_ref());
+            let tmdb_val = format_tmdb_id_value(cross_ids.tmdb_id, &cross_ids.media_type, cross_ids.episode.as_ref(), cross_ids.season.as_ref());
             if id_type != IdType::Tmdb {
                 alternates.push(("tmdb", tmdb_val));
             }
         }
         if let Some(tvdb_id) = cross_ids.tvdb_id {
             if id_type != IdType::Tvdb {
-                alternates.push(("tvdb", tvdb_id.to_string()));
+                if let Some(alt) = external_alternate_id(&cross_ids.media_type, cross_ids.season.as_ref(), &tvdb_id.to_string()) {
+                    alternates.push(("tvdb", alt));
+                }
             }
         }
 
@@ -816,7 +871,7 @@ pub async fn handle_inner(
     let mut fanart_gen_error: Option<AppError> = None;
     if use_fanart {
         let fanart_start = Instant::now();
-        match try_fanart_path(state, id_type_str, id_value, id_type, &resolved, &ratings_result, &cross_ids, &settings, image_size).await? {
+        match try_fanart_path(state, cache::ImageType::Poster, id_type_str, id_value, id_type, &resolved, &ratings_result, &cross_ids, &settings, image_size).await? {
             FanartPath::Served(bytes, outcome) => {
                 let total_ms = request_start.elapsed().as_millis() as u64;
                 if total_ms > SLOW_REQUEST_MS {
@@ -926,10 +981,11 @@ fn fanart_variant_paths(
     id_value: &str,
     variant: &str,
     suffix: &str,
+    image_type: cache::ImageType,
 ) -> Result<(String, std::path::PathBuf), AppError> {
     let cache_key = format!("{id_type_str}/{id_value}{variant}{suffix}");
     let cache_path_base = format!("{id_value}{variant}{suffix}");
-    let cache_path = cache::typed_cache_path(cache_dir, cache::ImageType::Poster, id_type_str, &cache_path_base)?;
+    let cache_path = cache::typed_cache_path(cache_dir, image_type, id_type_str, &cache_path_base)?;
     Ok((cache_key, cache_path))
 }
 
@@ -966,8 +1022,14 @@ impl FanartServed {
 
 /// Everything needed to (re)generate a fanart-preferred poster, owned so it
 /// can move into a coalesced or background task.
+///
+/// `kind` is `Poster` or `Season`. Seasons share this pipeline (they are 2:3
+/// posters with their own art and `season_*` settings); every season key —
+/// fanart variants, the fallback variant and the negative/failure keys —
+/// carries the `_s` kind prefix so it never collides with the show's poster.
 #[derive(Clone)]
 struct FanartPosterCtx {
+    kind: cache::ImageType,
     id_type: IdType,
     id_type_str: String,
     id_value: String,
@@ -984,21 +1046,32 @@ impl FanartPosterCtx {
     fn id_key(&self) -> String {
         format!("{}/{}", self.id_type_str, self.id_value)
     }
+    /// `""` for posters (keys unchanged), `_s` for seasons.
+    fn kind_prefix(&self) -> &'static str {
+        self.kind.kind_prefix()
+    }
     fn textless_neg_key(&self) -> String {
-        format!("{}_f_tl_neg", self.id_key())
+        format!("{}{}_f_tl_neg", self.id_key(), self.kind_prefix())
     }
     fn lang_neg_key(&self) -> String {
-        format!("{}_f_{}_neg", self.id_key(), self.settings.lang)
+        format!("{}{}_f_{}_neg", self.id_key(), self.kind_prefix(), self.settings.lang)
     }
     fn failure_key(&self) -> String {
-        fanart_failure_key(&self.id_type_str, &self.id_value, "")
+        fanart_failure_key(&self.id_type_str, &self.id_value, self.kind_prefix())
+    }
+    /// Cache variant for a render that used fanart art from `tier`.
+    fn fanart_variant(&self, tier: PosterMatch) -> String {
+        match tier {
+            PosterMatch::Textless => format!("{}_f_tl", self.kind_prefix()),
+            PosterMatch::Language => format!("{}_f_{}", self.kind_prefix(), self.settings.lang),
+        }
     }
     /// The fallback render depends on lang/textless (TMDB(lang) → TMDB(default)).
     fn fallback_variant(&self) -> String {
-        format!("{FANART_FALLBACK_VARIANT}{}", tmdb_poster_variant(&self.settings.lang, self.settings.textless))
+        format!("{}{FANART_FALLBACK_VARIANT}{}", self.kind_prefix(), tmdb_poster_variant(&self.settings.lang, self.settings.textless))
     }
     fn paths(&self, cache_dir: &str, variant: &str) -> Result<(String, std::path::PathBuf), AppError> {
-        fanart_variant_paths(cache_dir, &self.id_type_str, &self.id_value, variant, &self.suffix)
+        fanart_variant_paths(cache_dir, &self.id_type_str, &self.id_value, variant, &self.suffix, self.kind)
     }
 }
 
@@ -1028,7 +1101,7 @@ async fn record_fanart_poster_outcome(state: &AppState, ctx: &FanartPosterCtx, f
 /// work, so a fanart failure is remembered even if the TMDB fallback then
 /// fails too. `None` when no fanart client is configured.
 async fn attempt_fanart_poster(state: &AppState, ctx: &FanartPosterCtx) -> Option<FanartFetch> {
-    let fetch = fetch_fanart_poster(state, &ctx.resolved, &ctx.settings).await?;
+    let fetch = fetch_fanart_poster(state, &ctx.resolved, &ctx.settings, ctx.kind).await?;
     record_fanart_poster_outcome(state, ctx, &fetch).await;
     Some(fetch)
 }
@@ -1041,20 +1114,26 @@ async fn render_fanart_poster(
     ctx: &FanartPosterCtx,
     fanart: FanartInput,
 ) -> Result<Bytes, AppError> {
-    let (rendered, rd, outcome, gen_cross_ids) = generate_poster_with_source(
-        state, &ctx.resolved, ctx.badges.clone(), &ctx.cross_ids, &ctx.settings, ctx.image_size, fanart,
-    )
-    .await?;
+    let (rendered, rd, outcome, gen_cross_ids) = if ctx.kind == cache::ImageType::Season {
+        generate_season_with_source(
+            state, &ctx.resolved, ctx.badges.clone(), &ctx.cross_ids, &ctx.settings, ctx.image_size, fanart,
+        )
+        .await?
+    } else {
+        generate_poster_with_source(
+            state, &ctx.resolved, ctx.badges.clone(), &ctx.cross_ids, &ctx.settings, ctx.image_size, fanart,
+        )
+        .await?
+    };
 
     let variant = match outcome {
-        FanartOutcome::Found(PosterMatch::Textless) => "_f_tl".to_string(),
-        FanartOutcome::Found(PosterMatch::Language) => format!("_f_{}", ctx.settings.lang),
+        FanartOutcome::Found(tier) => ctx.fanart_variant(tier),
         FanartOutcome::NoArt | FanartOutcome::Failed | FanartOutcome::NotAttempted => ctx.fallback_variant(),
     };
 
     let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, &variant)?;
     let cache_suffix = format!("{variant}{}", ctx.suffix);
-    let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
+    let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), ctx.kind, gen_cross_ids, ctx.id_type, cache_suffix).await;
     state
         .image_mem_cache
         .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), last_checked: Instant::now() })
@@ -1162,9 +1241,13 @@ enum FanartPath {
 /// attempt even though a servable render sat on disk. Now that attempt runs in
 /// the background and upgrades the cache to a fanart render when it succeeds.
 ///
+/// `kind` is `Poster` or `Season` (season posters run through the same path,
+/// with `season_*` settings and `_s`-prefixed keys).
+///
 /// Accepts pre-resolved data from the caller to avoid duplicate resolve+fetch work.
 async fn try_fanart_path(
     state: &AppState,
+    kind: cache::ImageType,
     id_type_str: &str,
     id_value: &str,
     id_type: IdType,
@@ -1174,11 +1257,14 @@ async fn try_fanart_path(
     settings: &RenderSettings,
     image_size: Option<ImageSize>,
 ) -> Result<FanartPath, AppError> {
-    let badges = ratings::apply_rating_preferences(ratings_result.badges.clone(), &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
+    debug_assert!(matches!(kind, cache::ImageType::Poster | cache::ImageType::Season));
+    let ratings_limit = if kind == cache::ImageType::Season { settings.season_ratings_limit } else { settings.ratings_limit };
+    let badges = ratings::apply_rating_preferences(ratings_result.badges.clone(), &settings.ratings_order, &settings.ratings_exclude, ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
     // Compute settings suffix once for all fanart variants
-    let suffix = settings_cache_suffix_with_ratings(settings, cache::ImageType::Poster, image_size, &ratings_suffix);
+    let suffix = settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix);
     let ctx = FanartPosterCtx {
+        kind,
         id_type,
         id_type_str: id_type_str.to_string(),
         id_value: id_value.to_string(),
@@ -1205,10 +1291,10 @@ async fn try_fanart_path(
     //    outage never overwrites it with TMDB art.
     let mut variants_to_check: Vec<String> = Vec::new();
     if settings.textless && !textless_known_missing {
-        variants_to_check.push("_f_tl".to_string());
+        variants_to_check.push(ctx.fanart_variant(PosterMatch::Textless));
     }
     if !lang_known_missing {
-        variants_to_check.push(format!("_f_{}", settings.lang));
+        variants_to_check.push(ctx.fanart_variant(PosterMatch::Language));
     }
     for variant in &variants_to_check {
         let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, variant)?;
@@ -1574,20 +1660,23 @@ impl FanartInput {
         state: &AppState,
         resolved: &id::ResolvedId,
         settings: &RenderSettings,
+        kind: cache::ImageType,
     ) -> Option<FanartFetch> {
         match self {
             FanartInput::Skip => None,
             FanartInput::Prefetched(f) => Some(f),
-            FanartInput::Try => Some(fetch_fanart_poster(state, resolved, settings).await?),
+            FanartInput::Try => Some(fetch_fanart_poster(state, resolved, settings, kind).await?),
         }
     }
 }
 
-/// Fetch the fanart poster for these settings; `None` when no fanart client.
+/// Fetch the fanart poster (`kind` = `Poster`) or season poster (`Season`) for
+/// these settings; `None` when no fanart client.
 async fn fetch_fanart_poster(
     state: &AppState,
     resolved: &id::ResolvedId,
     settings: &RenderSettings,
+    kind: cache::ImageType,
 ) -> Option<FanartFetch> {
     let fanart = state.fanart.as_ref()?;
     Some(
@@ -1598,7 +1687,7 @@ async fn fetch_fanart_poster(
             resolved,
             &settings.lang,
             settings.textless,
-            cache::ImageType::Poster,
+            kind,
             &state.config.cache_dir,
             state.config.external_cache_only,
         )
@@ -1638,7 +1727,7 @@ async fn generate_poster_with_source(
 
     let (lang_poster_path, fanart_fetch) = if settings.image_source.is_fanart() {
         // Fanart(lang) → TMDB(lang) → TMDB(default)
-        let fr = fanart.resolve(state, resolved, settings).await;
+        let fr = fanart.resolve(state, resolved, settings, cache::ImageType::Poster).await;
         let fanart_found = matches!(fr, Some(FanartFetch::Found(_)));
         let tp = if !fanart_found && !is_default {
             resolve_tmdb_poster_path(state, resolved, &settings.lang, settings.textless).await
@@ -1654,7 +1743,7 @@ async fn generate_poster_with_source(
             None
         };
         let fr = if tp.is_none() && !is_default {
-            fanart.resolve(state, resolved, settings).await
+            fanart.resolve(state, resolved, settings, cache::ImageType::Poster).await
         } else {
             None
         };
@@ -1769,8 +1858,9 @@ async fn fetch_fanart_images(
             (key, images)
         }
         // Episode included for exhaustiveness — episodes use `handle_episode_inner`
-        // which does not call fanart functions.
-        MediaType::Tv | MediaType::Episode => {
+        // which does not call fanart functions. Seasons share the TV endpoint
+        // (keyed by tvdb/tmdb show id) and filter to per-season posters later.
+        MediaType::Tv | MediaType::Episode | MediaType::Season => {
             let tv_id = match resolved.tvdb_id {
                 Some(id) => id,
                 None => resolve_tvdb_id(tmdb, resolved.tmdb_id).await.unwrap_or(resolved.tmdb_id),
@@ -1799,7 +1889,9 @@ async fn fetch_fanart_images(
 fn select_images_for_kind(images: &FanartImages, kind: cache::ImageType) -> &[FanartPoster] {
     match kind {
         // Episode included for exhaustiveness — episodes don't use fanart.
-        cache::ImageType::Poster | cache::ImageType::Episode => &images.posters,
+        // Season included for exhaustiveness — seasons are filtered per-season in
+        // fetch_fanart_image, so this arm is never used for real season selection.
+        cache::ImageType::Poster | cache::ImageType::Episode | cache::ImageType::Season => &images.posters,
         cache::ImageType::Logo => &images.logos,
         cache::ImageType::Backdrop => &images.backdrops,
     }
@@ -1819,13 +1911,25 @@ async fn fetch_fanart_image(
     let Some(images) = fetch_fanart_images(fanart, tmdb, cache, resolved).await else {
         return FanartFetch::Failed;
     };
-    let candidates = select_images_for_kind(&images, kind);
 
-    let Some((selected, match_tier)) = FanartClient::select_image(candidates, lang, textless) else {
+    // Seasons select from per-season posters (with "all" fallback) rather than
+    // the show-level poster list. The owned Vec must outlive the borrowed
+    // `selected`, so clone the chosen poster and drop the Vec before use.
+    let selected = if kind == cache::ImageType::Season {
+        let Some(season_number) = resolved.season.as_ref().map(|s| s.season_number) else {
+            return FanartFetch::NoArt;
+        };
+        let season_candidates = images.season_posters_for(season_number);
+        FanartClient::select_image(&season_candidates, lang, textless)
+            .map(|(selected, match_tier)| (selected.url.clone(), selected.id.clone(), match_tier))
+    } else {
+        let candidates = select_images_for_kind(&images, kind);
+        FanartClient::select_image(candidates, lang, textless)
+            .map(|(selected, match_tier)| (selected.url.clone(), selected.id.clone(), match_tier))
+    };
+    let Some((url, fanart_id, match_tier)) = selected else {
         return FanartFetch::NoArt;
     };
-    let url = selected.url.clone();
-    let fanart_id = selected.id.clone();
 
     // Try to serve from base fanart cache
     let ext = kind.ext();
@@ -1900,6 +2004,15 @@ fn tmdb_poster_variant(lang: &str, textless: bool) -> String {
     }
 }
 
+/// Season variant token: the `_s` kind prefix followed by the TMDB
+/// language/textless variant. Every season cache value carries the prefix (even
+/// the default `lang=en` case) so a season render can never share a cache key —
+/// in `image_mem_cache`, `image_inflight`, `image_meta` or on disk — with a
+/// poster render of the same `season-…` id.
+fn season_variant(lang: &str, textless: bool) -> String {
+    format!("{}{}", cache::ImageType::Season.kind_prefix(), tmdb_poster_variant(lang, textless))
+}
+
 /// Fetch TMDB images metadata (cached) and select the best candidate for the
 /// given image type, language, and textless preference.
 async fn get_tmdb_images_cached(
@@ -1907,11 +2020,37 @@ async fn get_tmdb_images_cached(
     resolved: &id::ResolvedId,
     lang: &str,
 ) -> Option<std::sync::Arc<crate::services::tmdb::TmdbImagesResponse>> {
+    // Seasons resolve language/textless posters from the season's own TMDB
+    // image list (`/tv/{show}/season/{n}/images`), not the show's — otherwise a
+    // `?lang=de` season request would silently render the series poster.
+    if let (MediaType::Season, Some(season)) = (resolved.media_type, resolved.season.as_ref()) {
+        let cache_key = format!("season:{}:{}:{}", season.show_tmdb_id, season.season_number, lang_base(lang));
+        let tmdb = state.tmdb.clone();
+        let show_id = season.show_tmdb_id;
+        let season_number = season.season_number;
+        let lang_owned = lang.to_string();
+        return match state
+            .tmdb_images_cache
+            .try_get_with(cache_key, async move {
+                let imgs = tmdb.get_season_images(show_id, season_number, &lang_owned).await?;
+                Ok::<_, AppError>(std::sync::Arc::new(imgs))
+            })
+            .await
+        {
+            Ok(imgs) => Some(imgs),
+            Err(e) => {
+                tracing::warn!(show_id, season_number, %e, "TMDB season images API request failed");
+                None
+            }
+        };
+    }
     let media_type_str = match resolved.media_type {
         MediaType::Movie => "movie",
         // Episode included for exhaustiveness — episodes are served by
         // `handle_episode_inner`, which does not use TMDB images API lookups.
-        MediaType::Tv | MediaType::Episode => "tv",
+        // A Season without `season` info (never produced by the resolver) falls
+        // back to the show's images.
+        MediaType::Tv | MediaType::Episode | MediaType::Season => "tv",
     };
     let cache_key = format!("{}:{}:{}", media_type_str, resolved.tmdb_id, lang_base(lang));
     let tmdb = state.tmdb.clone();
@@ -1963,8 +2102,8 @@ async fn try_tmdb_logo_backdrop(
     let candidates = match kind {
         cache::ImageType::Logo => &tmdb_images.logos,
         cache::ImageType::Backdrop => &tmdb_images.backdrops,
-        // Episode included for exhaustiveness — episodes don't use TMDB images API.
-        cache::ImageType::Poster | cache::ImageType::Episode => &tmdb_images.posters,
+        // Episode/Season included for exhaustiveness — neither uses this helper.
+        cache::ImageType::Poster | cache::ImageType::Episode | cache::ImageType::Season => &tmdb_images.posters,
     };
     let selected = crate::services::tmdb::TmdbClient::select_image(candidates, lang, textless)?;
     let size = resolve_image_size(image_size).tmdb_size();
@@ -2016,6 +2155,332 @@ async fn try_fanart_with_negative_cache(
             None
         }
     }
+}
+
+/// Returns (poster_bytes, release_date, fanart_outcome, cross_id_info) for a season.
+///
+/// Mirrors `generate_poster_with_source` but renders 2:3 season posters using
+/// the `season_*` render settings and a season-scoped fanart fetch (so the
+/// per-season filter in `fetch_fanart_image` applies).
+async fn generate_season_with_source(
+    state: &AppState,
+    resolved: &id::ResolvedId,
+    badges: Vec<ratings::RatingBadge>,
+    cross_ids: &CrossIdInfo,
+    settings: &RenderSettings,
+    image_size: Option<ImageSize>,
+    fanart: FanartInput,
+) -> Result<(Vec<u8>, Option<String>, FanartOutcome, CrossIdInfo), AppError> {
+    let default_poster_path = resolved
+        .poster_path
+        .as_deref()
+        .ok_or_else(|| {
+            let id_desc = resolved.imdb_id.as_deref().unwrap_or("unknown");
+            AppError::IdNotFound(format!("no poster available for {id_desc} / tmdb:{} (TMDB has no season or series poster_path)", resolved.tmdb_id))
+        })?;
+
+    // Unified fallback chain (same as posters):
+    //   TMDB preferred: TMDB(lang) → Fanart(lang) → TMDB(default)
+    //   Fanart preferred: Fanart(lang) → TMDB(lang) → TMDB(default)
+    // The default case (lang=en, textless=false) skips lang-specific lookups —
+    // `resolved.poster_path` is already the TMDB(default) season/series poster.
+    let is_default = &*settings.lang == "en" && !settings.textless;
+
+    let (lang_poster_path, fanart_fetch) = if settings.image_source.is_fanart() {
+        // Fanart(lang) → TMDB(lang) → TMDB(default)
+        let fr = fanart.resolve(state, resolved, settings, cache::ImageType::Season).await;
+        let fanart_found = matches!(fr, Some(FanartFetch::Found(_)));
+        let tp = if !fanart_found && !is_default {
+            resolve_tmdb_poster_path(state, resolved, &settings.lang, settings.textless).await
+        } else {
+            None
+        };
+        (tp, fr)
+    } else {
+        // TMDB(lang) → Fanart(lang) → TMDB(default)
+        let tp = if !is_default {
+            resolve_tmdb_poster_path(state, resolved, &settings.lang, settings.textless).await
+        } else {
+            None
+        };
+        let fr = if tp.is_none() && !is_default {
+            fanart.resolve(state, resolved, settings, cache::ImageType::Season).await
+        } else {
+            None
+        };
+        (tp, fr)
+    };
+    let poster_path = lang_poster_path.as_deref().unwrap_or(default_poster_path);
+    let (fanart_outcome, fanart_bytes) = match fanart_fetch {
+        None => (FanartOutcome::NotAttempted, None),
+        Some(FanartFetch::Found(r)) => (FanartOutcome::Found(r.match_tier), Some(r.bytes)),
+        Some(FanartFetch::NoArt) => (FanartOutcome::NoArt, None),
+        Some(FanartFetch::Failed) => (FanartOutcome::Failed, None),
+    };
+
+    let resolved_size = resolve_image_size(image_size);
+    let target_width = resolved_size.poster_target_width();
+    let badge_scale = resolved_size.badge_scale(cache::ImageType::Season) * settings.season_badge_size.scale_factor();
+    let tmdb_size: Arc<str> = resolved_size.tmdb_size().into();
+
+    let bytes = generate::generate_poster(generate::ImageParams {
+        poster_path,
+        badges: &badges,
+        tmdb: &state.tmdb,
+        font: &state.font,
+        quality: state.config.image_quality,
+        cache_dir: &state.config.cache_dir,
+        image_stale_secs: state.config.image_stale_secs,
+        poster_bytes_override: fanart_bytes,
+        poster_position: settings.season_position,
+        badge_style: settings.season_badge_style,
+        label_style: settings.season_label_style,
+        badge_appearance: settings.season_appearance(),
+        badge_direction: settings.season_badge_direction,
+        // Seasons have no split/fit columns. Use fixed values matching the season
+        // cache key (which omits these tokens) so output stays consistent.
+        poster_badge_split: false,
+        poster_fit: crate::services::db::default_poster_fit(),
+        render_semaphore: state.render_semaphore.clone(),
+        target_width,
+        badge_scale,
+        badge_size: settings.season_badge_size,
+        tmdb_size,
+        external_cache_only: state.config.external_cache_only,
+    })
+    .await?;
+
+    Ok((bytes, cross_ids.release_date.clone(), fanart_outcome, cross_ids.clone()))
+}
+
+/// Background stale-cache refresh for season posters. Mirrors
+/// `trigger_background_refresh` (the poster one) so the refreshed bytes match
+/// the live path: `generate_season_with_source` handles fanart-or-tmdb internally.
+fn trigger_season_refresh(
+    state: &AppState,
+    cache_key: &str,
+    cache_path: &std::path::Path,
+    id_type: IdType,
+    id_value: &str,
+    cache_suffix: &str,
+    settings: &RenderSettings,
+    image_size: Option<ImageSize>,
+) {
+    let state2 = state.clone();
+    let id_value = id_value.to_string();
+    let settings = settings.clone();
+    let cross_id = Some((id_type, cache_suffix.to_string()));
+    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
+        let skip_ratings = settings.season_ratings_limit == 0;
+        let (resolved, ratings_result, cross_ids) =
+            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Season, skip_ratings).await?;
+        if !skip_ratings {
+            let id_key = format!("{}/{id_value}", id_type.as_str());
+            let sources = ratings::available_sources_string(&ratings_result.badges);
+            upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+        }
+        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.season_ratings_limit);
+        let (bytes, rd, _tier, cross_ids) =
+            generate_season_with_source(&state2, &resolved, badges, &cross_ids, &settings, image_size, FanartInput::Try).await?;
+        Ok((bytes, rd, cache::ImageType::Season, cross_ids))
+    });
+}
+
+/// Serve a season poster with season-specific settings. Mirrors `handle_inner`
+/// (the poster handler) but uses `cache::ImageType::Season`, the `season_*`
+/// render settings, and rejects non-season ids.
+pub async fn handle_season_inner(
+    state: &AppState,
+    id_type_str: &str,
+    id_value_jpg: &str,
+    mut settings: RenderSettings,
+    image_size: Option<ImageSize>,
+) -> Result<(Bytes, Option<String>), AppError> {
+    let request_start = Instant::now();
+    let id_type = IdType::parse(id_type_str)?;
+    let id_value = id_value_jpg.strip_suffix(".jpg").unwrap_or(id_value_jpg);
+
+    cache::validate_id_value(id_value)?;
+
+    // Resolve "default" badge direction and style early, before cache key construction
+    settings.season_badge_direction = settings.season_badge_direction.resolve(settings.season_position);
+    settings.season_badge_style = settings.season_badge_style.resolve(settings.season_badge_direction);
+
+    // Without a fanart client the fanart path can only ever fall back to TMDB,
+    // so treat it as a TMDB request (same cache key) and keep the fast path.
+    let use_fanart = settings.image_source.is_fanart() && state.fanart.is_some();
+    let id_key = format!("{id_type_str}/{id_value}");
+    let variant = season_variant(&settings.lang, settings.textless);
+
+    // Fast path (non-fanart): reconstruct the cache key from SQLite-stored
+    // available sources, avoiding external API calls on cache hits.
+    if !use_fanart {
+        let fast_path_start = Instant::now();
+        let fast_path_available = if settings.season_ratings_limit == 0 {
+            Some(String::new())
+        } else {
+            read_available_ratings_cached(state, &id_key).await
+        };
+        if let Some(available) = fast_path_available {
+            let available_ratings_ms = fast_path_start.elapsed().as_millis() as u64;
+            let ratings_suffix = ratings::badges_suffix_from_available(&available, &settings.ratings_order, &settings.ratings_exclude, settings.season_ratings_limit);
+            let suffix = settings_cache_suffix_with_ratings(&settings, cache::ImageType::Season, image_size, &ratings_suffix);
+            let cache_value = format!("{id_value}{variant}{suffix}");
+            let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Season, id_type_str, &cache_value)?;
+            let cache_key = format!("{id_type_str}/{cache_value}");
+
+            // The cross-id / refresh suffix includes the variant: season keys always
+            // carry the `_s` prefix, so alternates must be written in the same shape.
+            let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
+            {
+                let id_value = id_value.to_string();
+                let cache_suffix = cache_suffix.clone();
+                let settings = settings.clone();
+                let cache_check_start = Instant::now();
+                if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+                    trigger_season_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
+                }).await? {
+                    let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
+                    let release_date = cache::read_meta_db(&state.db, &cache_key).await;
+                    let total_ms = request_start.elapsed().as_millis() as u64;
+                    if total_ms > SLOW_REQUEST_MS {
+                        tracing::warn!(
+                            id = %id_key,
+                            total_ms,
+                            available_ratings_ms,
+                            cache_check_ms,
+                            "slow season request (fast path hit)"
+                        );
+                    }
+                    return Ok((bytes, release_date));
+                }
+            }
+        }
+    }
+
+    // Slow path: resolve ID and fetch ratings. No episode uplift — seasons must
+    // stay seasons.
+    let slow_path_start = Instant::now();
+    let resolve_start = Instant::now();
+    let skip_ratings = settings.season_ratings_limit == 0;
+    let (resolved, ratings_result, cross_ids) =
+        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Season, skip_ratings).await?;
+    let resolve_ms = resolve_start.elapsed().as_millis() as u64;
+
+    // The season endpoint only serves seasons.
+    if resolved.media_type != MediaType::Season {
+        return Err(AppError::BadRequest("season endpoint requires a season-… id".into()));
+    }
+
+    // Persist available sources for future fast-path lookups.
+    if !skip_ratings {
+        let sources = ratings::available_sources_string(&ratings_result.badges);
+        upsert_available_ratings_cached(state, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+    }
+
+    // Fanart-preferred requests are served by `try_fanart_path`, exactly as for
+    // posters: cached fanart render → cached fallback render (fanart retried in
+    // the background) → fresh render. A generation error falls through to the
+    // TMDB cache check below but doesn't re-render.
+    let mut fanart_gen_error: Option<AppError> = None;
+    if use_fanart {
+        let fanart_start = Instant::now();
+        match try_fanart_path(state, cache::ImageType::Season, id_type_str, id_value, id_type, &resolved, &ratings_result, &cross_ids, &settings, image_size).await? {
+            FanartPath::Served(bytes, outcome) => {
+                let total_ms = request_start.elapsed().as_millis() as u64;
+                if total_ms > SLOW_REQUEST_MS {
+                    tracing::warn!(
+                        id = %id_key,
+                        total_ms,
+                        resolve_ms,
+                        fanart_ms = fanart_start.elapsed().as_millis() as u64,
+                        outcome = outcome.as_str(),
+                        "slow season request (fanart path)"
+                    );
+                }
+                return Ok((bytes, cross_ids.release_date));
+            }
+            FanartPath::GenerationFailed(e) => fanart_gen_error = Some(e),
+        }
+    }
+
+    let settings = &settings;
+
+    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.season_ratings_limit);
+    let ratings_suffix = ratings::badges_cache_suffix(&badges);
+
+    let suffix = settings_cache_suffix_with_ratings(settings, cache::ImageType::Season, image_size, &ratings_suffix);
+    let cache_value = format!("{id_value}{variant}{suffix}");
+    let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Season, id_type_str, &cache_value)?;
+    let cache_key = format!("{id_type_str}/{cache_value}");
+
+    // See the fast path: the cross-id / refresh suffix carries the `_s` variant.
+    let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
+    let release_date = cross_ids.release_date.clone();
+    {
+        let id_type = id_type;
+        let id_value = id_value.to_string();
+        let cache_suffix = cache_suffix.clone();
+        let settings = settings.clone();
+        let slow_cache_check_start = Instant::now();
+        if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+            trigger_season_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
+        }).await? {
+            let total_ms = request_start.elapsed().as_millis() as u64;
+            if total_ms > SLOW_REQUEST_MS {
+                tracing::warn!(
+                    id = %id_key,
+                    total_ms,
+                    resolve_ms,
+                    cache_check_ms = slow_cache_check_start.elapsed().as_millis() as u64,
+                    "slow season request (slow path cache hit)"
+                );
+            }
+            return Ok((bytes, release_date));
+        }
+    }
+
+    if let Some(e) = fanart_gen_error {
+        return Err(e);
+    }
+
+    // Request coalescing — concurrent requests for the same season share one generation
+    let generate_start = Instant::now();
+    let state2 = state.clone();
+    let cache_key2 = cache_key.clone();
+    let cache_path2 = cache_path.clone();
+    let settings2 = settings.clone();
+    let bytes: Bytes = state
+        .image_inflight
+        .try_get_with(cache_key.clone(), async move {
+            let (rendered, rd, _used_fanart, gen_cross_ids) =
+                generate_season_with_source(&state2, &resolved, badges, &cross_ids, &settings2, image_size, if use_fanart { FanartInput::Skip } else { FanartInput::Try }).await?;
+            let bytes = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Season, gen_cross_ids, id_type, cache_suffix.to_string()).await;
+            Ok::<_, AppError>(bytes)
+        })
+        .await
+        .map_err(AppError::from_cached)?;
+
+    let total_ms = request_start.elapsed().as_millis() as u64;
+    if total_ms > SLOW_REQUEST_MS {
+        tracing::warn!(
+            id = %id_key,
+            total_ms,
+            resolve_ms,
+            generate_ms = generate_start.elapsed().as_millis() as u64,
+            slow_path_ms = slow_path_start.elapsed().as_millis() as u64,
+            "slow season request (generated)"
+        );
+    }
+
+    state
+        .image_mem_cache
+        .insert(
+            cache_key,
+            MemCacheEntry { bytes: bytes.clone(), last_checked: Instant::now() },
+        )
+        .await;
+    Ok((bytes, release_date))
 }
 
 /// Serve an episode image with episode-specific settings (position, direction, blur).
@@ -2074,11 +2539,13 @@ pub async fn handle_episode_inner(
             match resolved.media_type {
                 MediaType::Movie => "movie",
                 MediaType::Tv => "series",
+                MediaType::Season => "season",
                 MediaType::Episode => unreachable!(),
             },
             match resolved.media_type {
                 MediaType::Movie => "poster",
                 MediaType::Tv => "poster",
+                MediaType::Season => "season",
                 MediaType::Episode => unreachable!(),
             },
         )));
@@ -2187,7 +2654,7 @@ pub async fn handle_logo_backdrop_inner(
     let variant = match kind {
         cache::ImageType::Backdrop => format!("{kind_prefix}{source_prefix}"),
         cache::ImageType::Logo => format!("{kind_prefix}{source_prefix}_{fanart_lang}"),
-        cache::ImageType::Poster | cache::ImageType::Episode => return Err(AppError::Other("handle_logo_backdrop_inner only handles logos and backdrops".into())),
+        cache::ImageType::Poster | cache::ImageType::Episode | cache::ImageType::Season => return Err(AppError::Other("handle_logo_backdrop_inner only handles logos and backdrops".into())),
     };
     let image_type: cache::ImageType = lb_kind.into();
 
@@ -2499,6 +2966,7 @@ mod tests {
             poster_path: None,
             release_date: Some("2020-01-01".into()),
             episode: None,
+            season: None,
         };
         let ratings = ratings::RatingsResult {
             badges: vec![],
@@ -2524,6 +2992,7 @@ mod tests {
             poster_path: None,
             release_date: None,
             episode: None,
+            season: None,
         };
         let ratings = ratings::RatingsResult {
             badges: vec![],
@@ -2639,7 +3108,8 @@ mod tests {
             s.logo_font_size = fs;
             s.backdrop_font_size = fs;
             s.episode_font_size = fs;
-            for kind in [cache::ImageType::Poster, cache::ImageType::Logo, cache::ImageType::Backdrop, cache::ImageType::Episode] {
+            s.season_font_size = fs;
+            for kind in [cache::ImageType::Poster, cache::ImageType::Logo, cache::ImageType::Backdrop, cache::ImageType::Episode, cache::ImageType::Season] {
                 let suffix = settings_cache_suffix(&s, kind, None);
                 assert!(suffix.contains(&format!(".bgd{token}")), "{kind:?}/{fs:?}: font token sits after background: {suffix}");
                 assert_ne!(suffix, settings_cache_suffix(&RenderSettings::default(), kind, None));
@@ -2652,6 +3122,7 @@ mod tests {
         assert!(!settings_cache_suffix(&s, cache::ImageType::Logo, None).contains(".t"));
         assert!(!settings_cache_suffix(&s, cache::ImageType::Backdrop, None).contains(".t"));
         assert!(!settings_cache_suffix(&s, cache::ImageType::Episode, None).contains(".t"));
+        assert!(!settings_cache_suffix(&s, cache::ImageType::Season, None).contains(".t"));
     }
 
     #[test]
@@ -2720,6 +3191,102 @@ mod tests {
     }
 
     #[test]
+    fn season_variant_always_carries_kind_prefix() {
+        // Default case still gets `_s`, so a season key can never equal a poster key.
+        assert_eq!(season_variant("en", false), "_s");
+        assert_eq!(season_variant("en", true), "_s_t_tl");
+        assert_eq!(season_variant("de", false), "_s_t_de");
+        assert_eq!(season_variant("de", true), "_s_t_de_tl");
+        assert_ne!(season_variant("en", false), tmdb_poster_variant("en", false));
+    }
+
+    #[test]
+    fn external_alternate_id_season_qualifies_show_ids() {
+        let season = id::SeasonInfo { show_tmdb_id: 1396, season_number: 2, poster_path: None };
+        assert_eq!(
+            external_alternate_id(&MediaType::Season, Some(&season), "tt0903747").as_deref(),
+            Some("season-tt0903747-S2")
+        );
+        assert_eq!(
+            external_alternate_id(&MediaType::Season, Some(&season), "81189").as_deref(),
+            Some("season-81189-S2")
+        );
+        // No season info → no external alternate (never the bare show id).
+        assert_eq!(external_alternate_id(&MediaType::Season, None, "tt0903747"), None);
+        // Other kinds pass the id through unchanged.
+        assert_eq!(external_alternate_id(&MediaType::Tv, None, "tt0903747").as_deref(), Some("tt0903747"));
+        assert_eq!(external_alternate_id(&MediaType::Movie, None, "tt0111161").as_deref(), Some("tt0111161"));
+    }
+
+    #[test]
+    fn settings_hash_differs_by_season_settings() {
+        use crate::services::db::{BadgePosition, BadgeSize};
+        let s1 = RenderSettings::default();
+        let mut s2 = RenderSettings::default();
+        s2.season_position = BadgePosition::TopRight;
+        assert_ne!(
+            settings_hash(&s1, cache::ImageType::Season, None),
+            settings_hash(&s2, cache::ImageType::Season, None)
+        );
+        let mut s3 = RenderSettings::default();
+        s3.season_badge_size = BadgeSize::ExtraLarge;
+        assert_ne!(
+            settings_hash(&s1, cache::ImageType::Season, None),
+            settings_hash(&s3, cache::ImageType::Season, None)
+        );
+        let mut s4 = RenderSettings::default();
+        s4.season_ratings_limit = 1;
+        assert_ne!(
+            settings_hash(&s1, cache::ImageType::Season, None),
+            settings_hash(&s4, cache::ImageType::Season, None)
+        );
+    }
+
+    #[test]
+    fn settings_cache_suffix_season_uses_season_settings_only() {
+        use crate::services::db::{BadgeBackground, BadgePosition, BadgeShape, BadgeSize, LabelStyle};
+        let base = RenderSettings::default();
+        let base_suffix = settings_cache_suffix(&base, cache::ImageType::Season, None);
+
+        // Each season_* field changes the season suffix.
+        let mut s = RenderSettings::default();
+        s.season_position = BadgePosition::TopLeft;
+        assert!(settings_cache_suffix(&s, cache::ImageType::Season, None).contains(".ptl"));
+        let mut s = RenderSettings::default();
+        s.season_badge_style = BadgeStyle::Horizontal;
+        assert!(settings_cache_suffix(&s, cache::ImageType::Season, None).contains(".sh"));
+        let mut s = RenderSettings::default();
+        s.season_label_style = LabelStyle::Icon;
+        assert_ne!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+        let mut s = RenderSettings::default();
+        s.season_badge_direction = crate::services::db::BadgeDirection::Horizontal;
+        assert_ne!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+        let mut s = RenderSettings::default();
+        s.season_badge_size = BadgeSize::Small;
+        assert_ne!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+        let mut s = RenderSettings::default();
+        s.season_badge_shape = BadgeShape::Pill;
+        assert!(settings_cache_suffix(&s, cache::ImageType::Season, None).contains(".shp"));
+        let mut s = RenderSettings::default();
+        s.season_badge_background = BadgeBackground::Dark;
+        assert_ne!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+        let mut s = RenderSettings::default();
+        s.season_ratings_limit = 1;
+        assert_ne!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+
+        // Poster/episode-only fields do not leak into the season suffix.
+        let mut s = RenderSettings::default();
+        s.poster_position = BadgePosition::TopLeft;
+        s.poster_badge_style = BadgeStyle::Horizontal;
+        s.poster_badge_size = BadgeSize::Small;
+        s.poster_badge_split = true;
+        s.episode_position = BadgePosition::TopRight;
+        s.episode_blur = true;
+        s.ratings_limit = 1;
+        assert_eq!(settings_cache_suffix(&s, cache::ImageType::Season, None), base_suffix);
+    }
+
+    #[test]
     fn settings_hash_differs_by_episode_settings() {
         let s1 = RenderSettings::default();
         let mut s2 = RenderSettings::default();
@@ -2757,6 +3324,7 @@ mod tests {
             poster_path: None,
             release_date: None,
             episode: None,
+            season: None,
         };
         let ratings = ratings::RatingsResult {
             badges: vec![],
