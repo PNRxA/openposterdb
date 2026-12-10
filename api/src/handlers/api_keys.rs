@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::auth::AuthUser;
 use super::middleware::ApiKeyUser;
 use crate::error::AppError;
-use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, LabelStyle, BadgePosition, ImageSource, PosterFit};
+use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource, PosterFit};
 use crate::services::validation;
 use crate::AppState;
 
@@ -143,6 +143,11 @@ pub struct RenderSettingsResponse {
     pub season_badge_direction: BadgeDirection,
     pub season_badge_shape: BadgeShape,
     pub season_badge_background: BadgeBackground,
+    pub poster_font_size: FontSize,
+    pub logo_font_size: FontSize,
+    pub backdrop_font_size: FontSize,
+    pub episode_font_size: FontSize,
+    pub season_font_size: FontSize,
 }
 
 pub async fn get_settings(
@@ -208,6 +213,11 @@ fn settings_to_response(settings: &db::RenderSettings, fanart_available: bool) -
         season_badge_direction: settings.season_badge_direction,
         season_badge_shape: settings.season_badge_shape,
         season_badge_background: settings.season_badge_background,
+        poster_font_size: settings.poster_font_size,
+        logo_font_size: settings.logo_font_size,
+        backdrop_font_size: settings.backdrop_font_size,
+        episode_font_size: settings.episode_font_size,
+        season_font_size: settings.season_font_size,
     }
 }
 
@@ -309,6 +319,16 @@ pub struct UpdateSettingsRequest {
     pub season_badge_shape: BadgeShape,
     #[serde(default = "db::default_badge_background")]
     pub season_badge_background: BadgeBackground,
+    #[serde(default = "db::default_font_size")]
+    pub poster_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub logo_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub backdrop_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub episode_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub season_font_size: FontSize,
 }
 
 fn build_upsert(id: i32, req: &UpdateSettingsRequest) -> db::UpsertApiKeySettings<'_> {
@@ -362,6 +382,11 @@ fn build_upsert(id: i32, req: &UpdateSettingsRequest) -> db::UpsertApiKeySetting
         season_badge_direction: req.season_badge_direction.as_str(),
         season_badge_shape: req.season_badge_shape.as_str(),
         season_badge_background: req.season_badge_background.as_str(),
+        poster_font_size: req.poster_font_size.as_str(),
+        logo_font_size: req.logo_font_size.as_str(),
+        backdrop_font_size: req.backdrop_font_size.as_str(),
+        episode_font_size: req.episode_font_size.as_str(),
+        season_font_size: req.season_font_size.as_str(),
     }
 }
 

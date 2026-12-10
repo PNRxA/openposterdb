@@ -36,22 +36,22 @@ Cache keys uniquely identify a rendered image. They are used as keys in the in-m
 
 **Poster:**
 ```
-{id_type}/{id_value}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{split_suffix}{fit_suffix}{size_suffix}
+{id_type}/{id_value}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{split_suffix}{fit_suffix}{size_suffix}
 ```
 
 **Fanart poster:**
 ```
-{id_type}/{id_value}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{split_suffix}{fit_suffix}{size_suffix}
+{id_type}/{id_value}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{split_suffix}{fit_suffix}{size_suffix}
 ```
 
 **Logo:**
 ```
-{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{style_suffix}{label_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{size_suffix}
+{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{style_suffix}{label_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{size_suffix}
 ```
 
 **Backdrop:**
 ```
-{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{edge_inset_suffix}{size_suffix}
+{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{edge_inset_suffix}{size_suffix}
 ```
 
 ### Suffix reference
@@ -66,6 +66,7 @@ Cache keys uniquely identify a rendered image. They are used as keys in the in-m
 | Badge size | `.b{size}` | `.bm`, `.bxl` | `xs` = extra-small, `s` = small, `m` = medium (default), `l` = large, `xl` = extra-large |
 | Badge shape | `.sh{shape}` | `.shr`, `.shp` | `r` = rounded (default), `p` = pill (the `sh` prefix distinguishes it from the `.s{style}` token above) |
 | Badge background | `.bg{bg}` | `.bgd`, `.bgn` | `d` = default, `k` = dark, `t` = transparent, `n` = none |
+| Font size | `.t{size}` | `.tl`, `.txl` | Rating text size: `xs`, `s`, `l`, `xl` — `m` (default) emits no token, so cache keys from before the setting existed stay valid |
 | Split (poster) | `.x1` | `.x1` | Poster badges split onto opposite sides; only present when enabled |
 | Poster fit | `.f{fit}` | `.fc`, `.fp`, `.fb` | `c` = cover, `p` = pad, `b` = blur — `native` (default) emits no token |
 | Edge inset (backdrop) | `.eh{n}` / `.ev{n}` | `.eh8`, `.ev3` | Backdrop ratings inset from the edge by `n`% — `eh` horizontal, `ev` vertical; only the position-relevant axis, only when non-zero |
@@ -94,10 +95,12 @@ Logos and backdrops include a source marker (`_t` for TMDB, `_f` for Fanart.tv) 
 | Poster | TMDB textless | `_t_tl` | Textless TMDB poster |
 | Poster | Fanart textless | `_f_tl` | Fanart image with no text overlay |
 | Poster | Fanart language | `_f_{lang}` | Fanart image matching language (e.g. `_f_en`) |
+| Poster | Fanart fallback | `_f_fallback` + TMDB variant (e.g. `_f_fallback_t_de`) | Fanart preferred, but TMDB art was used (fanart had no match or was unreachable). Served from cache without contacting fanart; fanart is retried in the background |
 | Logo/Backdrop | TMDB | `_t` or `_t_{lang}` | Image sourced from TMDB |
 | Logo/Backdrop | Fanart | `_f` or `_f_{lang}` | Image sourced from Fanart.tv |
-| *(negative)* | Textless miss | `_f_tl_neg` | No textless fanart image available |
-| *(negative)* | Language miss | `_f_{lang}_neg` | No fanart image for this language |
+| *(negative)* | Textless miss | `_f_tl_neg` | No textless fanart image available (in memory, 1 h) |
+| *(negative)* | Language miss | `_f_{lang}_neg` | No fanart image for this language (in memory, 1 h) |
+| *(negative)* | Fanart failure | `_f_err` | Fanart unreachable / download failed or timed out (in memory, 5 min). A permanent 4xx on the asset (e.g. 404) counts as a language miss instead. While set, stale fanart renders are kept rather than refreshed |
 
 ### Database values
 
@@ -124,6 +127,7 @@ Settings are stored as short single-character or two-character codes:
 | `badge_size` | `xs`, `s`, `m`, `l`, `xl` | Extra-small (0.5×), Small (0.75×), Medium (1.0×), Large (1.25×), Extra-large (1.5×) |
 | `badge_shape` | `r`, `p` | Rounded (default), Pill |
 | `badge_background` | `d`, `k`, `t`, `n` | Default (coloured label + dark value), Dark, Transparent, None |
+| `font_size` | `xs`, `s`, `m`, `l`, `xl` | Rating text size, on top of the badge size: Extra-small (0.75×), Small (0.875×), Medium (1.0×, default), Large (1.25×), Extra-large (1.5×) |
 | `position` | `bc`, `tc`, `l`, `r`, `tl`, `tr`, `bl`, `br` | Bottom-center, Top-center, Left, Right, corners |
 
 ### Example cache keys

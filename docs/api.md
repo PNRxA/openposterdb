@@ -44,6 +44,7 @@ GET /{api_key}/{id_type}/episode-default/{id_value}.jpg
 - Returns JPEG with per-episode ratings on an episode still image (landscape)
 - Falls back to the series poster when no episode still is available
 - Supports episode IMDb IDs (e.g. `tt0959621`), TMDB episode format (`episode-1396-S1E1`), TVDB episode IDs, and series-level ID + season/episode for all ID types (e.g. `episode-tt14786934-S1E1` for IMDb, `episode-81189-S3E5` for TVDB)
+- TVDB series and episode IDs share numbers, so a bare TVDB ID can match both; this endpoint uses the episode match. An ID that matches only a series or movie returns `400` (use the poster endpoint instead)
 - Dedicated episode settings: position, direction, badge style/size, label style, ratings limit
 - `?blur=true` applies Gaussian blur for spoiler protection (badges remain sharp)
 - IMDB episode ratings require an OMDb API key (MDBList does not support episode-level ratings)
@@ -59,7 +60,7 @@ GET /{api_key}/{id_type}/season-default/{id_value}.jpg
 - Uses the season's own poster from TMDB (or Fanart.tv season posters), falling back to the series poster when the season has no art of its own
 - Season ratings are season-scoped where the source supports it — TMDB (the season's vote average) and Trakt (the season rating). IMDb/RT/Metacritic fall back to show-level ratings and require an OMDb API key; MDBList has no season-level ratings and is not queried for seasons, so MDBList-only sources (RT Audience, Letterboxd, MAL, MDBList score, Roger Ebert) are unavailable on season posters
 - `?lang=` and `?textless=` select from the season's own TMDB/Fanart.tv image list, falling back to the season's default poster (then the series poster) when no matching season art exists
-- Dedicated season settings: position, direction, badge style/size, label style, shape, background, ratings limit (mirrors the poster controls; no blur, split, or fit)
+- Dedicated season settings: position, direction, badge style/size, font size, label style, shape, background, ratings limit (mirrors the poster controls; no blur, split, or fit)
 - Renders through the same 2:3 poster pipeline, so it accepts the poster image sizes (`small` is not valid)
 
 ### Key validation
@@ -76,7 +77,7 @@ Management endpoints (auth, keys, settings) are under `/api/` and return JSON.
 ## Common parameters
 
 - `id_type`: `imdb`, `tmdb`, `tvdb`
-- `id_value`: e.g. `tt1234567`, `movie-123`, `series-456`, `episode-1396-S1E1`, `season-1396-S2`. Episode IMDb IDs (e.g. `tt0959621`), TVDB episode IDs, series-level IDs with season/episode (e.g. `episode-tt14786934-S1E1`, `episode-81189-S3E5`), and season IDs (e.g. `season-tt0903747-S2`, `season-81189-S2`) are also supported
+- `id_value`: e.g. `tt1234567`, `movie-123`, `series-456`, `episode-1396-S1E1`, `season-1396-S2`. Episode IMDb IDs (e.g. `tt0959621`), TVDB episode IDs, series-level IDs with season/episode (e.g. `episode-tt14786934-S1E1`, `episode-81189-S3E5`), and season IDs (e.g. `season-tt0903747-S2`, `season-81189-S2`) are also supported. On the poster, logo and backdrop endpoints a bare TVDB ID is treated as a series (or movie) ID first, and only as an episode ID (resolved to its parent series) when nothing else matches; the episode endpoint treats it as an episode ID first
 - `?fallback=true`: accepted for RPDB plugin compatibility but ignored as OPDB falls back to TMDB by default
 - `?lang={code}`: override the image language for this request (e.g. `?lang=de` for German, `?lang=pt-BR` for Brazilian Portuguese). Supports regional variants — when a region-specific image exists (e.g. `pt-BR`), it is preferred; otherwise falls back to the base language (`pt`), then English. Applies to posters, season posters, and logos. Backdrops are language-agnostic and ignore this parameter
 - `?imageSize={size}`: control output image dimensions. Available sizes vary by image type (see [Image sizes](#image-sizes))
@@ -86,6 +87,7 @@ Management endpoints (auth, keys, settings) are under `/api/` and return JSON.
 - `?badge_style={h|v|d}`: badge layout — `h` (horizontal), `v` (vertical), `d` (default)
 - `?label_style={t|i|o}`: label rendering — `t` (text), `i` (icon), `o` (official provider logos)
 - `?badge_size={xs|s|m|l|xl}`: badge scale — extra-small, small, medium, large, extra-large
+- `?font_size={xs|s|m|l|xl}`: rating text size — extra-small, small, medium (default), large, extra-large. Scales the rating value (and text labels) independently of `badge_size`, so the numbers can be made bigger without enlarging the icons or padding. Larger text makes badges wider; when a row would no longer fit on the image, badges wrap onto another row instead of being clipped
 - `?badge_shape={r|p}`: badge corner shape — `r` (rounded, default), `p` (pill, fully rounded ends). Pills always render as a horizontal icon/label-left, value-right lozenge, even on image types whose default style is vertical (logos, backdrops, episodes)
 - `?badge_background={d|k|t|n}`: badge background — `d` (default: source-coloured label + dark value), `k` (dark: uniformly dark), `t` (transparent: semi-transparent so the artwork shows through), `n` (none: no background, label/value drawn directly on the image with a drop shadow)
 - `?image_source={t|f}`: image source — `t` (TMDB, default), `f` (Fanart.tv). Applies to all image types. The non-selected source is used as fallback
@@ -99,7 +101,7 @@ Management endpoints (auth, keys, settings) are under `/api/` and return JSON.
 
 Old RPDB parameter names `?poster_source=` and `?fanart_textless=` are accepted as aliases.
 
-**Scope notes:** `split` and `fit` are poster-only; `textless` applies to posters and seasons. `blur` is episode-only. `edge_inset_x`/`edge_inset_y` are backdrop-only. `badge_direction` and `position` are silently ignored on logo endpoints. For shared parameters (`ratings_limit`, `badge_style`, `label_style`, `badge_size`, `badge_shape`, `badge_background`, `image_source`), the override is applied to the correct image-type-specific setting (e.g. `?badge_style=h` on the poster endpoint sets `poster_badge_style`, on the logo endpoint sets `logo_badge_style`).
+**Scope notes:** `split` and `fit` are poster-only; `textless` applies to posters and seasons. `blur` is episode-only. `edge_inset_x`/`edge_inset_y` are backdrop-only. `badge_direction` and `position` are silently ignored on logo endpoints. For shared parameters (`ratings_limit`, `badge_style`, `label_style`, `badge_size`, `font_size`, `badge_shape`, `badge_background`, `image_source`), the override is applied to the correct image-type-specific setting (e.g. `?badge_style=h` on the poster endpoint sets `poster_badge_style`, on the logo endpoint sets `logo_badge_style`).
 
 ## Image sizes
 

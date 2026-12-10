@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache;
 use crate::error::AppError;
 use crate::image::serve::{self, LogoBackdropKind};
-use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, LabelStyle, BadgePosition, ImageSource, PosterFit};
+use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource, PosterFit};
 use crate::AppState;
 
 #[derive(Serialize)]
@@ -161,6 +161,11 @@ pub struct GlobalSettingsResponse {
     pub season_badge_direction: BadgeDirection,
     pub season_badge_shape: BadgeShape,
     pub season_badge_background: BadgeBackground,
+    pub poster_font_size: FontSize,
+    pub logo_font_size: FontSize,
+    pub backdrop_font_size: FontSize,
+    pub episode_font_size: FontSize,
+    pub season_font_size: FontSize,
 }
 
 pub async fn get_settings(
@@ -229,6 +234,11 @@ pub async fn get_settings(
         season_badge_direction: settings.season_badge_direction,
         season_badge_shape: settings.season_badge_shape,
         season_badge_background: settings.season_badge_background,
+        poster_font_size: settings.poster_font_size,
+        logo_font_size: settings.logo_font_size,
+        backdrop_font_size: settings.backdrop_font_size,
+        episode_font_size: settings.episode_font_size,
+        season_font_size: settings.season_font_size,
     }))
 }
 
@@ -331,6 +341,16 @@ pub struct UpdateGlobalSettingsRequest {
     pub season_badge_shape: BadgeShape,
     #[serde(default = "db::default_badge_background")]
     pub season_badge_background: BadgeBackground,
+    #[serde(default = "db::default_font_size")]
+    pub poster_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub logo_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub backdrop_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub episode_font_size: FontSize,
+    #[serde(default = "db::default_font_size")]
+    pub season_font_size: FontSize,
 }
 
 pub async fn update_settings(
@@ -397,6 +417,11 @@ pub async fn update_settings(
         ("season_badge_direction", req.season_badge_direction.as_str()),
         ("season_badge_shape", req.season_badge_shape.as_str()),
         ("season_badge_background", req.season_badge_background.as_str()),
+        ("poster_font_size", req.poster_font_size.as_str()),
+        ("logo_font_size", req.logo_font_size.as_str()),
+        ("backdrop_font_size", req.backdrop_font_size.as_str()),
+        ("episode_font_size", req.episode_font_size.as_str()),
+        ("season_font_size", req.season_font_size.as_str()),
     ];
     let free_key_str;
     if state.config.free_key_enabled.is_none() {
@@ -681,7 +706,7 @@ async fn purge_title(
     id_value: &str,
 ) -> Result<Json<PurgeTitleResponse>, AppError> {
     // Reject unknown id types and path-traversal / empty id values up front.
-    crate::id::IdType::parse(id_type)?;
+    let parsed_id_type = crate::id::IdType::parse(id_type)?;
     cache::validate_id_value(id_value)?;
 
     let id_key = format!("{id_type}/{id_value}");
@@ -725,8 +750,11 @@ async fn purge_title(
     }) {
         tracing::warn!(error = %e, key = %id_key, "image_inflight purge predicate rejected");
     }
-    // Resolution / fast-path index caches are keyed by the exact id_key.
-    state.id_cache.invalidate(&id_key).await;
+    // Resolution / fast-path index caches are keyed exactly. A bare TVDB id is
+    // resolved (and cached) separately per endpoint preference; drop them all.
+    for key in crate::id::id_cache_keys(parsed_id_type, id_value) {
+        state.id_cache.invalidate(&key).await;
+    }
     state.available_ratings_cache.invalidate(&id_key).await;
 
     Ok(Json(PurgeTitleResponse {
@@ -934,6 +962,7 @@ pub async fn purge_all(
     state.available_ratings_cache.invalidate_all();
     state.fanart_cache.invalidate_all();
     state.fanart_negative.invalidate_all();
+    state.fanart_failed.invalidate_all();
     state.tmdb_images_cache.invalidate_all();
     state.preview_cache.invalidate_all();
 

@@ -59,6 +59,13 @@ pub struct Model {
     pub season_badge_direction: String,
     pub season_badge_shape: String,
     pub season_badge_background: String,
+    /// Badge text (rating value / text label) size per image type:
+    /// `xs`, `s`, `m` (default), `l`, `xl`. Independent of the badge size.
+    pub poster_font_size: String,
+    pub logo_font_size: String,
+    pub backdrop_font_size: String,
+    pub episode_font_size: String,
+    pub season_font_size: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
