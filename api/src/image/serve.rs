@@ -1712,9 +1712,11 @@ struct FanartResult {
 /// transient outage isn't negative-cached as if the title had no fanart.
 enum FanartFetch {
     Found(FanartResult),
-    /// Fanart answered, but has nothing matching this kind/lang/textless.
+    /// Fanart has nothing matching this kind/lang/textless, or the series has
+    /// no TVDB id so fanart can't be asked at all.
     NoArt,
-    /// Metadata request or asset download failed (error / timeout).
+    /// Metadata request, asset download, or the TMDB lookup of the series'
+    /// TVDB id failed (error / timeout).
     Failed,
 }
 
