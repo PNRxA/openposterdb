@@ -1727,10 +1727,12 @@ impl FanartFetch {
     }
 }
 
+/// Look up a series' TVDB id via TMDB's external_ids. `Ok(None)` means TMDB
+/// answered and the series has no TVDB id; `Err` means the lookup itself failed.
 async fn resolve_tvdb_id(
     tmdb: &crate::services::tmdb::TmdbClient,
     tmdb_id: u64,
-) -> Option<u64> {
+) -> Result<Option<u64>, AppError> {
     #[derive(serde::Deserialize)]
     struct TvExternalIds {
         tvdb_id: Option<u64>,
@@ -1739,22 +1741,27 @@ async fn resolve_tvdb_id(
     struct TvExtIds {
         external_ids: Option<TvExternalIds>,
     }
-    let ext: Result<TvExtIds, _> = tmdb
+    let ext: TvExtIds = tmdb
         .get(
             &format!("/tv/{tmdb_id}"),
             &[("append_to_response", "external_ids")],
         )
-        .await;
-    ext.ok().and_then(|e| e.external_ids).and_then(|e| e.tvdb_id)
+        .await?;
+    Ok(ext.external_ids.and_then(|e| e.tvdb_id))
 }
 
 /// Fetch all fanart images (cached) and return the appropriate list for the given kind.
+///
+/// `Ok(None)` when a series has no TVDB id: fanart.tv keys TV art by TVDB id, so
+/// it can't have art for the title (querying with the TMDB id would return
+/// another show's art). `Err` (already logged) when fanart, or the TVDB id
+/// lookup, failed.
 async fn fetch_fanart_images(
     fanart: &FanartClient,
     tmdb: &crate::services::tmdb::TmdbClient,
     cache: &moka::future::Cache<String, Arc<FanartImages>>,
     resolved: &id::ResolvedId,
-) -> Option<Arc<FanartImages>> {
+) -> Result<Option<Arc<FanartImages>>, ()> {
     let (cache_key, images_result) = match resolved.media_type {
         MediaType::Movie => {
             let key = format!("movie:{}", resolved.tmdb_id);
@@ -1773,7 +1780,20 @@ async fn fetch_fanart_images(
         MediaType::Tv | MediaType::Episode => {
             let tv_id = match resolved.tvdb_id {
                 Some(id) => id,
-                None => resolve_tvdb_id(tmdb, resolved.tmdb_id).await.unwrap_or(resolved.tmdb_id),
+                None => match resolve_tvdb_id(tmdb, resolved.tmdb_id).await {
+                    Ok(Some(id)) => id,
+                    Ok(None) => {
+                        tracing::debug!(
+                            tmdb_id = resolved.tmdb_id,
+                            "series has no TVDB id, skipping fanart"
+                        );
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, tmdb_id = resolved.tmdb_id, "failed to resolve TVDB id for fanart");
+                        return Err(());
+                    }
+                },
             };
             let key = format!("tv:{tv_id}");
             let fanart = fanart.clone();
@@ -1788,10 +1808,10 @@ async fn fetch_fanart_images(
     };
 
     match images_result {
-        Ok(imgs) => Some(imgs),
+        Ok(imgs) => Ok(Some(imgs)),
         Err(e) => {
             tracing::warn!(error = %e, key = %cache_key, "failed to fetch fanart images");
-            None
+            Err(())
         }
     }
 }
@@ -1816,8 +1836,11 @@ async fn fetch_fanart_image(
     cache_dir: &str,
     external_cache_only: bool,
 ) -> FanartFetch {
-    let Some(images) = fetch_fanart_images(fanart, tmdb, cache, resolved).await else {
-        return FanartFetch::Failed;
+    let images = match fetch_fanart_images(fanart, tmdb, cache, resolved).await {
+        Ok(Some(images)) => images,
+        // No TVDB id → fanart can't have art for it: "no art", not a failure.
+        Ok(None) => return FanartFetch::NoArt,
+        Err(()) => return FanartFetch::Failed,
     };
     let candidates = select_images_for_kind(&images, kind);
 

@@ -12,7 +12,11 @@ pub struct FanartClient {
     http: reqwest::Client,
     /// Timeouts / concurrency for asset downloads (separate from API calls).
     images: ImageDownloadLimits,
+    /// API root; only overridden in tests to point at a mock server.
+    api_base: Arc<str>,
 }
+
+const FANART_API_BASE: &str = "https://webservice.fanart.tv/v3";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FanartPoster {
@@ -59,7 +63,20 @@ pub enum PosterMatch {
 
 impl FanartClient {
     pub fn new(api_key: String, http: reqwest::Client) -> Self {
-        Self { api_key: Arc::new(Zeroizing::new(api_key)), http, images: ImageDownloadLimits::default() }
+        Self {
+            api_key: Arc::new(Zeroizing::new(api_key)),
+            http,
+            images: ImageDownloadLimits::default(),
+            api_base: FANART_API_BASE.into(),
+        }
+    }
+
+    /// Point API calls (not asset downloads) at a different root, e.g. a local
+    /// mock server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_api_base(mut self, api_base: &str) -> Self {
+        self.api_base = api_base.into();
+        self
     }
 
     /// Override the image-download limits (timeouts, concurrency).
@@ -70,7 +87,8 @@ impl FanartClient {
 
     pub async fn get_movie_images(&self, tmdb_id: u64) -> Result<FanartImages, AppError> {
         let url = format!(
-            "https://webservice.fanart.tv/v3/movies/{tmdb_id}?api_key={}",
+            "{}/movies/{tmdb_id}?api_key={}",
+            self.api_base,
             self.api_key.as_str()
         );
         let resp = retry::send_with_retry(&FANART_RETRY, || self.http.get(&url).send()).await?;
@@ -86,10 +104,12 @@ impl FanartClient {
         })
     }
 
-    /// Fetch TV images. Fanart.tv accepts TVDB, TMDB, or IMDb IDs for TV shows.
-    pub async fn get_tv_images(&self, id: u64) -> Result<FanartImages, AppError> {
+    /// Fetch TV images. Fanart.tv keys TV shows by TheTVDB id — never pass a
+    /// TMDB id here, it would match a different show.
+    pub async fn get_tv_images(&self, tvdb_id: u64) -> Result<FanartImages, AppError> {
         let url = format!(
-            "https://webservice.fanart.tv/v3/tv/{id}?api_key={}",
+            "{}/tv/{tvdb_id}?api_key={}",
+            self.api_base,
             self.api_key.as_str()
         );
         let resp = retry::send_with_retry(&FANART_RETRY, || self.http.get(&url).send()).await?;
