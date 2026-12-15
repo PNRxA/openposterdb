@@ -863,6 +863,61 @@ mod tests {
             assert_eq!(finds.load(Ordering::SeqCst), 2, "one /find per preference");
         }
     }
+
+    const MONSTER_TMDB: u64 = 335840;
+
+    /// Local stand-in for the TMDB API that has a single series and answers
+    /// 404 for every other series or movie id, like the real API.
+    async fn mock_tmdb_with_404s() -> TmdbClient {
+        use axum::extract::Path;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Json;
+        use serde_json::json;
+
+        let not_found = || (StatusCode::NOT_FOUND, Json(json!({"status_code": 34}))).into_response();
+        let app = axum::Router::new()
+            .route(
+                "/tv/{id}",
+                get(move |Path(id): Path<u64>| async move {
+                    match id {
+                        // TMDB has the series but no IMDb/TVDB id for it.
+                        MONSTER_TMDB => Json(json!({
+                            "poster_path": "/monster.jpg",
+                            "first_air_date": "2022-09-21",
+                            "external_ids": {"imdb_id": null, "tvdb_id": null}
+                        }))
+                        .into_response(),
+                        _ => not_found(),
+                    }
+                }),
+            )
+            .route("/movie/{id}", get(move || async move { not_found() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        TmdbClient::new("test".into(), reqwest::Client::new()).with_api_base(&format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn nonexistent_tmdb_id_is_not_found_not_internal_error() {
+        use axum::response::IntoResponse;
+        let tmdb = mock_tmdb_with_404s().await;
+        for id in ["series-999999", "movie-999999"] {
+            let err = resolve(IdType::Tmdb, id, ResolvePreference::Series, &tmdb, &id_cache())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::IdNotFound(_)), "{id}: {err:?}");
+            assert_eq!(err.into_response().status(), axum::http::StatusCode::NOT_FOUND, "{id}");
+        }
+        // A real one with sparse data (no IMDb/TVDB ids) still resolves.
+        let r = resolve(IdType::Tmdb, &format!("series-{MONSTER_TMDB}"), ResolvePreference::Series, &tmdb, &id_cache())
+            .await
+            .unwrap();
+        assert_eq!(r.poster_path.as_deref(), Some("/monster.jpg"));
+        assert_eq!((r.imdb_id, r.tvdb_id), (None, None));
+    }
 }
 
 /// The `/find` entry a bare TVDB id resolves to.
