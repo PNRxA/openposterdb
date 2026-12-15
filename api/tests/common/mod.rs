@@ -147,6 +147,10 @@ async fn _setup_test_app(cors_origin: Option<String>, secure_cookies: bool, enab
         api_key_cache,
         image_inflight,
         id_cache,
+        imdb_fallback_misses: moka::future::Cache::builder()
+            .max_capacity(100)
+            .time_to_live(Duration::from_secs(3600))
+            .build(),
         ratings_cache,
         image_mem_cache,
         pending_last_used: Arc::new(DashMap::new()),

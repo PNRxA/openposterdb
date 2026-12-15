@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::services::mdblist::{mdblist_kind, MdblistClient};
 use crate::services::tmdb::TmdbClient;
 use serde::Deserialize;
 
@@ -131,20 +132,44 @@ pub fn id_cache_keys(id_type: IdType, id_value: &str) -> Vec<String> {
     keys
 }
 
+/// Cross-reference consulted when TMDB's `/find` has no match for an IMDb id.
+///
+/// TMDB's IMDb mapping is missing for some titles (notably anthology series —
+/// issue #86), so `/find` comes back empty even though TMDB has the title.
+/// MDBList is keyed by IMDb id and reports the TMDB id, so when it is
+/// configured it fills the gap. Without it, resolution behaves as before (404).
+#[derive(Clone, Copy)]
+pub struct ImdbFallback<'a> {
+    pub mdblist: Option<&'a MdblistClient>,
+    /// Lookups MDBList definitively answered with no usable match, keyed by
+    /// [`imdb_fallback_miss_key`], so an unresolvable id doesn't spend MDBList
+    /// quota on every request. Transient failures are not recorded here.
+    pub misses: &'a moka::future::Cache<String, ()>,
+}
+
+/// Key in [`ImdbFallback::misses`] for an MDBList `kind` (`show`/`movie`) lookup.
+pub fn imdb_fallback_miss_key(kind: &str, imdb_id: &str) -> String {
+    format!("{kind}:{imdb_id}")
+}
+
 pub async fn resolve(
     id_type: IdType,
     id_value: &str,
     preference: ResolvePreference,
     tmdb: &TmdbClient,
+    fallback: ImdbFallback<'_>,
     cache: &moka::future::Cache<String, ResolvedId>,
 ) -> Result<ResolvedId, AppError> {
     let key = id_cache_key(id_type, id_value, preference);
     let tmdb = tmdb.clone();
+    let mdblist = fallback.mdblist.cloned();
+    let misses = fallback.misses.clone();
     let id_value = id_value.to_owned();
     cache
         .try_get_with(key, async move {
+            let fallback = ImdbFallback { mdblist: mdblist.as_ref(), misses: &misses };
             match id_type {
-                IdType::Imdb => resolve_imdb(&id_value, &tmdb).await,
+                IdType::Imdb => resolve_imdb(&id_value, &tmdb, fallback).await,
                 IdType::Tmdb => resolve_tmdb(&id_value, &tmdb).await,
                 IdType::Tvdb => resolve_tvdb(&id_value, preference, &tmdb).await,
             }
@@ -153,10 +178,10 @@ pub async fn resolve(
         .map_err(AppError::from_cached)
 }
 
-async fn resolve_imdb(imdb_id: &str, tmdb: &TmdbClient) -> Result<ResolvedId, AppError> {
+async fn resolve_imdb(imdb_id: &str, tmdb: &TmdbClient, fallback: ImdbFallback<'_>) -> Result<ResolvedId, AppError> {
     // Handle episode format: episode-{series_imdb_id}-S{season}E{episode}
     if let Some(rest) = imdb_id.strip_prefix("episode-") {
-        return resolve_imdb_episode(rest, imdb_id, tmdb).await;
+        return resolve_imdb_episode(rest, imdb_id, tmdb, fallback).await;
     }
 
     let result: FindResult = tmdb
@@ -205,7 +230,97 @@ async fn resolve_imdb(imdb_id: &str, tmdb: &TmdbClient) -> Result<ResolvedId, Ap
             episode: None,
         });
     }
+    // TMDB has nothing mapped to this IMDb id. Series first: the titles TMDB
+    // fails to map are mostly (anthology) series.
+    if let Some(resolved) = resolve_imdb_via_fallback(imdb_id, &[MediaType::Tv, MediaType::Movie], tmdb, fallback).await? {
+        return Ok(resolved);
+    }
     Err(AppError::IdNotFound(format!("{imdb_id} (not found on TMDB)")))
+}
+
+/// Outcome of one MDBList cross-reference lookup.
+enum FallbackLookup {
+    Found(ResolvedId),
+    /// A definitive "no usable match" — safe to remember.
+    Miss,
+    /// MDBList itself failed (timeout, 5xx, 429, auth) — not remembered.
+    Failed,
+}
+
+/// Map an IMDb id TMDB's `/find` couldn't to a TMDB title through MDBList,
+/// trying each of `kinds` in order. `Ok(None)` when no fallback is configured
+/// or nothing matched; only TMDB failures while confirming a candidate are
+/// returned as errors (as they would be anywhere else in resolution).
+async fn resolve_imdb_via_fallback(
+    imdb_id: &str,
+    kinds: &[MediaType],
+    tmdb: &TmdbClient,
+    fallback: ImdbFallback<'_>,
+) -> Result<Option<ResolvedId>, AppError> {
+    let Some(mdblist) = fallback.mdblist else {
+        return Ok(None);
+    };
+    for kind in kinds {
+        let miss_key = imdb_fallback_miss_key(mdblist_kind(kind)?, imdb_id);
+        if fallback.misses.contains_key(&miss_key) {
+            continue;
+        }
+        match lookup_imdb_on_mdblist(imdb_id, *kind, mdblist, tmdb).await? {
+            FallbackLookup::Found(resolved) => {
+                tracing::info!(imdb_id, tmdb_id = resolved.tmdb_id, media_type = ?resolved.media_type, "resolved IMDb id via MDBList (TMDB /find had no match)");
+                return Ok(Some(resolved));
+            }
+            FallbackLookup::Miss => fallback.misses.insert(miss_key, ()).await,
+            FallbackLookup::Failed => {}
+        }
+    }
+    Ok(None)
+}
+
+async fn lookup_imdb_on_mdblist(
+    imdb_id: &str,
+    kind: MediaType,
+    mdblist: &MdblistClient,
+    tmdb: &TmdbClient,
+) -> Result<FallbackLookup, AppError> {
+    let resp = match mdblist.get_ratings(imdb_id, &kind).await {
+        Ok(resp) => resp,
+        Err(AppError::Api(e)) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+            return Ok(FallbackLookup::Miss);
+        }
+        Err(e) => {
+            tracing::warn!(imdb_id, media_type = ?kind, "mdblist id fallback lookup failed: {e}");
+            return Ok(FallbackLookup::Failed);
+        }
+    };
+
+    // TMDB movie and TV ids are separate namespaces: a show's TMDB id looked
+    // up as a movie is some unrelated film. Reject an answer MDBList labels as
+    // the other kind of title.
+    let other_kind = match kind {
+        MediaType::Movie => "show",
+        _ => "movie",
+    };
+    if resp.media_type.as_deref() == Some(other_kind) {
+        return Ok(FallbackLookup::Miss);
+    }
+    let Some(tmdb_id) = resp.ids.tmdb else {
+        return Ok(FallbackLookup::Miss);
+    };
+
+    // Confirm the candidate on TMDB, which also supplies the poster.
+    let mut resolved = match tmdb_details(kind, tmdb_id, tmdb).await {
+        Ok(resolved) => resolved,
+        Err(AppError::IdNotFound(_)) => return Ok(FallbackLookup::Miss),
+        Err(e) => return Err(e),
+    };
+    // If TMDB maps the title to a different IMDb id, MDBList's answer is wrong.
+    if resolved.imdb_id.as_deref().is_some_and(|id| !id.eq_ignore_ascii_case(imdb_id)) {
+        return Ok(FallbackLookup::Miss);
+    }
+    resolved.imdb_id = Some(imdb_id.to_string());
+    resolved.tvdb_id = resolved.tvdb_id.or(resp.ids.tvdb);
+    Ok(FallbackLookup::Found(resolved))
 }
 
 async fn resolve_tmdb(id_value: &str, tmdb: &TmdbClient) -> Result<ResolvedId, AppError> {
@@ -223,7 +338,11 @@ async fn resolve_tmdb(id_value: &str, tmdb: &TmdbClient) -> Result<ResolvedId, A
             "tmdb id must be prefixed with movie-, series-, or episode-: {id_value}"
         )));
     };
+    tmdb_details(media_type, tmdb_id, tmdb).await
+}
 
+/// Fetch a movie or series by TMDB id and build its `ResolvedId`.
+async fn tmdb_details(media_type: MediaType, tmdb_id: u64, tmdb: &TmdbClient) -> Result<ResolvedId, AppError> {
     #[derive(Deserialize)]
     struct Details {
         imdb_id: Option<String>,
@@ -242,7 +361,7 @@ async fn resolve_tmdb(id_value: &str, tmdb: &TmdbClient) -> Result<ResolvedId, A
     let path = match media_type {
         MediaType::Movie => format!("/movie/{tmdb_id}"),
         MediaType::Tv => format!("/tv/{tmdb_id}?append_to_response=external_ids"),
-        MediaType::Episode => return Err(AppError::Other("unexpected Episode media type in resolve_tmdb".into())),
+        MediaType::Episode => return Err(AppError::Other("unexpected Episode media type in tmdb_details".into())),
     };
     let details: Details = tmdb.get(&path, &[]).await?;
 
@@ -259,7 +378,7 @@ async fn resolve_tmdb(id_value: &str, tmdb: &TmdbClient) -> Result<ResolvedId, A
     let release_date = match media_type {
         MediaType::Movie => details.release_date,
         MediaType::Tv => details.first_air_date,
-        MediaType::Episode => return Err(AppError::Other("unexpected Episode media type in resolve_tmdb".into())),
+        MediaType::Episode => return Err(AppError::Other("unexpected Episode media type in tmdb_details".into())),
     };
 
     Ok(ResolvedId {
@@ -399,6 +518,7 @@ async fn resolve_imdb_episode(
     rest: &str,
     id_value: &str,
     tmdb: &TmdbClient,
+    fallback: ImdbFallback<'_>,
 ) -> Result<ResolvedId, AppError> {
     let (series_imdb_id, season, episode): (&str, u32, u32) =
         parse_episode_external(rest, id_value)?;
@@ -410,15 +530,17 @@ async fn resolve_imdb_episode(
         )
         .await?;
 
-    let show_tmdb_id = result
-        .tv_results
-        .first()
-        .map(|tv| tv.id)
-        .ok_or_else(|| {
-            AppError::IdNotFound(format!(
-                "{series_imdb_id} (not found as a TV series on TMDB)"
-            ))
-        })?;
+    let show_tmdb_id = match result.tv_results.first() {
+        Some(tv) => tv.id,
+        None => resolve_imdb_via_fallback(series_imdb_id, &[MediaType::Tv], tmdb, fallback)
+            .await?
+            .map(|series| series.tmdb_id)
+            .ok_or_else(|| {
+                AppError::IdNotFound(format!(
+                    "{series_imdb_id} (not found as a TV series on TMDB)"
+                ))
+            })?,
+    };
 
     resolve_episode_details(tmdb, show_tmdb_id, season, episode, None, None).await
 }
@@ -806,6 +928,13 @@ mod tests {
         moka::future::Cache::builder().max_capacity(100).build()
     }
 
+    /// No MDBList configured: the pre-#86 behaviour.
+    fn no_fallback() -> ImdbFallback<'static> {
+        static MISSES: std::sync::LazyLock<moka::future::Cache<String, ()>> =
+            std::sync::LazyLock::new(|| moka::future::Cache::new(100));
+        ImdbFallback { mdblist: None, misses: &MISSES }
+    }
+
     fn assert_friends(r: &ResolvedId) {
         assert_eq!(r.media_type, MediaType::Tv);
         assert_eq!(r.tmdb_id, 1668);
@@ -823,16 +952,16 @@ mod tests {
     #[tokio::test]
     async fn resolve_colliding_tvdb_id_by_preference() {
         let (tmdb, _) = mock_tmdb().await;
-        let series = resolve(IdType::Tvdb, "79168", ResolvePreference::Series, &tmdb, &id_cache()).await.unwrap();
+        let series = resolve(IdType::Tvdb, "79168", ResolvePreference::Series, &tmdb, no_fallback(), &id_cache()).await.unwrap();
         assert_friends(&series);
-        let episode = resolve(IdType::Tvdb, "79168", ResolvePreference::Episode, &tmdb, &id_cache()).await.unwrap();
+        let episode = resolve(IdType::Tvdb, "79168", ResolvePreference::Episode, &tmdb, no_fallback(), &id_cache()).await.unwrap();
         assert_quantum_leap_s4e1(&episode);
     }
 
     #[tokio::test]
     async fn resolve_episode_only_tvdb_id_under_series_preference() {
         let (tmdb, _) = mock_tmdb().await;
-        let r = resolve(IdType::Tvdb, "555", ResolvePreference::Series, &tmdb, &id_cache()).await.unwrap();
+        let r = resolve(IdType::Tvdb, "555", ResolvePreference::Series, &tmdb, no_fallback(), &id_cache()).await.unwrap();
         assert_eq!(r.media_type, MediaType::Episode);
         let ep = r.episode.as_ref().unwrap();
         assert_eq!((ep.show_tmdb_id, ep.season_number, ep.episode_number), (1592, 1, 2));
@@ -853,7 +982,7 @@ mod tests {
             // each preference must still get its own answer.
             for _ in 0..2 {
                 for pref in order {
-                    let r = resolve(IdType::Tvdb, "79168", pref, &tmdb, &cache).await.unwrap();
+                    let r = resolve(IdType::Tvdb, "79168", pref, &tmdb, no_fallback(), &cache).await.unwrap();
                     match pref {
                         ResolvePreference::Series => assert_friends(&r),
                         ResolvePreference::Episode => assert_quantum_leap_s4e1(&r),
@@ -862,6 +991,246 @@ mod tests {
             }
             assert_eq!(finds.load(Ordering::SeqCst), 2, "one /find per preference");
         }
+    }
+
+    // --- IMDb ids TMDB's /find can't map (issue #86) ---
+    //
+    // The mock TMDB's /find knows no IMDb ids; the mock MDBList maps some of
+    // them to TMDB ids, and the TMDB details endpoints confirm (or refute) them.
+
+    const MONSTER_IMDB: &str = "tt13207736";
+    const MONSTER_TMDB: u64 = 335840;
+
+    struct FallbackMocks {
+        tmdb: TmdbClient,
+        mdblist: MdblistClient,
+        /// `{kind}/{imdb_id}` of every MDBList request, in order.
+        mdblist_calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    async fn mock_fallback() -> FallbackMocks {
+        use axum::extract::Path;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Json;
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+
+        let not_found = || (StatusCode::NOT_FOUND, Json(json!({"status_code": 34}))).into_response();
+        let tmdb_app = axum::Router::new()
+            .route("/find/{id}", get(|| async { Json(json!({})) }))
+            .route(
+                "/tv/{id}",
+                get(move |Path(id): Path<u64>| async move {
+                    match id {
+                        // TMDB has the series but no IMDb id for it.
+                        MONSTER_TMDB => Json(json!({
+                            "poster_path": "/monster.jpg",
+                            "first_air_date": "2022-09-21",
+                            "external_ids": {"imdb_id": null, "tvdb_id": null}
+                        }))
+                        .into_response(),
+                        // A different series, mapped to a different IMDb id.
+                        777 => Json(json!({
+                            "poster_path": "/other.jpg",
+                            "external_ids": {"imdb_id": "tt0000777"}
+                        }))
+                        .into_response(),
+                        _ => not_found(),
+                    }
+                }),
+            )
+            .route(
+                "/movie/{id}",
+                get(move |Path(id): Path<u64>| async move {
+                    match id {
+                        603 => Json(json!({"imdb_id": "", "poster_path": "/matrix.jpg", "release_date": "1999-03-30"})).into_response(),
+                        _ => not_found(),
+                    }
+                }),
+            )
+            .route(
+                "/tv/{id}/season/{season}/episode/{episode}",
+                get(|Path((id, season, episode)): Path<(u64, u32, u32)>| async move {
+                    Json(json!({"still_path": format!("/still-{id}-{season}-{episode}.jpg"), "air_date": "2022-09-21"}))
+                }),
+            );
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls2 = calls.clone();
+        let mdblist_app = axum::Router::new().route(
+            "/imdb/{kind}/{id}",
+            get(move |Path((kind, id)): Path<(String, String)>| {
+                let calls = calls2.clone();
+                async move {
+                    calls.lock().unwrap().push(format!("{kind}/{id}"));
+                    match (kind.as_str(), id.as_str()) {
+                        ("show", MONSTER_IMDB) => Json(json!({
+                            "type": "show",
+                            "ids": {"imdb": MONSTER_IMDB, "tmdb": MONSTER_TMDB, "tvdb": 389492}
+                        }))
+                        .into_response(),
+                        // MDBList answers with the movie whichever kind is asked.
+                        (_, "tt0133093") => Json(json!({"type": "movie", "ids": {"imdb": "tt0133093", "tmdb": 603}})).into_response(),
+                        // TMDB maps TMDB 777 to another IMDb id.
+                        ("show", "tt1111111") => Json(json!({"type": "show", "ids": {"tmdb": 777}})).into_response(),
+                        // TMDB has no such series.
+                        ("show", "tt2222222") => Json(json!({"type": "show", "ids": {"tmdb": 999999}})).into_response(),
+                        // MDBList fails (here: rejects the key) — transient, not a miss.
+                        (_, "tt5000000") => StatusCode::UNAUTHORIZED.into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        );
+
+        async fn serve(app: axum::Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, app).into_future());
+            format!("http://{addr}")
+        }
+        let http = reqwest::Client::new();
+        FallbackMocks {
+            tmdb: TmdbClient::new("test".into(), http.clone()).with_api_base(&serve(tmdb_app).await),
+            mdblist: MdblistClient::new("test".into(), http).with_api_base(&serve(mdblist_app).await),
+            mdblist_calls: calls,
+        }
+    }
+
+    fn misses() -> moka::future::Cache<String, ()> {
+        moka::future::Cache::new(100)
+    }
+
+    async fn resolve_imdb_id(
+        m: &FallbackMocks,
+        fallback: ImdbFallback<'_>,
+        imdb_id: &str,
+    ) -> Result<ResolvedId, AppError> {
+        resolve(IdType::Imdb, imdb_id, ResolvePreference::Series, &m.tmdb, fallback, &id_cache()).await
+    }
+
+    fn calls(m: &FallbackMocks) -> Vec<String> {
+        m.mdblist_calls.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_hit_resolves_series_via_mdblist() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        let r = resolve_imdb_id(&m, fallback, MONSTER_IMDB).await.unwrap();
+        assert_eq!(r.media_type, MediaType::Tv);
+        assert_eq!(r.tmdb_id, MONSTER_TMDB);
+        assert_eq!(r.poster_path.as_deref(), Some("/monster.jpg"));
+        assert_eq!(r.release_date.as_deref(), Some("2022-09-21"));
+        // TMDB has no IMDb/TVDB ids for it; keep the requested IMDb id and
+        // MDBList's TVDB id for ratings and cross-id caching.
+        assert_eq!(r.imdb_id.as_deref(), Some(MONSTER_IMDB));
+        assert_eq!(r.tvdb_id, Some(389492));
+        assert_eq!(calls(&m), vec![format!("show/{MONSTER_IMDB}")]);
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_hit_is_cached_with_the_id() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        let cache = id_cache();
+        for _ in 0..2 {
+            let r = resolve(IdType::Imdb, MONSTER_IMDB, ResolvePreference::Series, &m.tmdb, fallback, &cache).await.unwrap();
+            assert_eq!(r.tmdb_id, MONSTER_TMDB);
+        }
+        assert_eq!(calls(&m).len(), 1, "second request served from id_cache");
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_rejects_other_kind_and_finds_movie() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        let r = resolve_imdb_id(&m, fallback, "tt0133093").await.unwrap();
+        assert_eq!(r.media_type, MediaType::Movie);
+        assert_eq!(r.tmdb_id, 603);
+        assert_eq!(r.imdb_id.as_deref(), Some("tt0133093"));
+        assert_eq!(calls(&m), vec!["show/tt0133093", "movie/tt0133093"]);
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_miss_is_404_and_remembered() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        // MDBList doesn't know it; MDBList's TMDB id belongs to another IMDb
+        // id; MDBList's TMDB id doesn't exist on TMDB.
+        for imdb_id in ["tt0000001", "tt1111111", "tt2222222"] {
+            for _ in 0..2 {
+                let err = resolve_imdb_id(&m, fallback, imdb_id).await.unwrap_err();
+                assert!(matches!(err, AppError::IdNotFound(_)), "{imdb_id}: {err:?}");
+            }
+            let asked: Vec<_> = calls(&m).into_iter().filter(|c| c.ends_with(imdb_id)).collect();
+            assert_eq!(asked, vec![format!("show/{imdb_id}"), format!("movie/{imdb_id}")], "misses are not re-queried");
+        }
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_failure_is_404_and_not_remembered() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        for _ in 0..2 {
+            let err = resolve_imdb_id(&m, fallback, "tt5000000").await.unwrap_err();
+            assert!(matches!(err, AppError::IdNotFound(_)), "{err:?}");
+        }
+        assert_eq!(calls(&m).len(), 4, "a failed lookup is retried on the next request");
+        assert_eq!(misses.entry_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_unconfigured_keeps_404() {
+        let m = mock_fallback().await;
+        let err = resolve_imdb_id(&m, no_fallback(), MONSTER_IMDB).await.unwrap_err();
+        assert!(matches!(err, AppError::IdNotFound(ref msg) if msg.contains("not found on TMDB")), "{err:?}");
+        assert!(calls(&m).is_empty());
+    }
+
+    #[tokio::test]
+    async fn imdb_fallback_resolves_series_for_episode_id() {
+        let m = mock_fallback().await;
+        let misses = misses();
+        let fallback = ImdbFallback { mdblist: Some(&m.mdblist), misses: &misses };
+        let id = format!("episode-{MONSTER_IMDB}-S1E2");
+        let r = resolve(IdType::Imdb, &id, ResolvePreference::Episode, &m.tmdb, fallback, &id_cache()).await.unwrap();
+        assert_eq!(r.media_type, MediaType::Episode);
+        let ep = r.episode.as_ref().unwrap();
+        assert_eq!((ep.show_tmdb_id, ep.season_number, ep.episode_number), (MONSTER_TMDB, 1, 2));
+        // Only the series kind is asked for an episode's series.
+        assert_eq!(calls(&m), vec![format!("show/{MONSTER_IMDB}")]);
+
+        let err = resolve(IdType::Imdb, "episode-tt0133093-S1E1", ResolvePreference::Episode, &m.tmdb, no_fallback(), &id_cache())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::IdNotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn nonexistent_tmdb_id_is_not_found_not_internal_error() {
+        use axum::response::IntoResponse;
+        let m = mock_fallback().await;
+        for id in ["series-999999", "movie-999999"] {
+            let err = resolve(IdType::Tmdb, id, ResolvePreference::Series, &m.tmdb, no_fallback(), &id_cache())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::IdNotFound(_)), "{id}: {err:?}");
+            assert_eq!(err.into_response().status(), axum::http::StatusCode::NOT_FOUND, "{id}");
+        }
+        // A real one with sparse data (no IMDb/TVDB ids) still resolves.
+        let r = resolve(IdType::Tmdb, &format!("series-{MONSTER_TMDB}"), ResolvePreference::Series, &m.tmdb, no_fallback(), &id_cache())
+            .await
+            .unwrap();
+        assert_eq!(r.poster_path.as_deref(), Some("/monster.jpg"));
+        assert_eq!((r.imdb_id, r.tvdb_id), (None, None));
     }
 }
 

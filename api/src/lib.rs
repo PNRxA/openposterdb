@@ -44,6 +44,9 @@ pub struct AppState {
     pub api_key_cache: moka::future::Cache<String, Option<i32>>,
     pub image_inflight: moka::future::Cache<String, bytes::Bytes>,
     pub id_cache: moka::future::Cache<String, ResolvedId>,
+    /// IMDb ids MDBList could not map to a TMDB title when TMDB's `/find` had
+    /// no match (see `id::ImdbFallback`), so misses aren't re-queried per request.
+    pub imdb_fallback_misses: moka::future::Cache<String, ()>,
     pub ratings_cache: moka::future::Cache<String, services::ratings::RatingsResult>,
     pub image_mem_cache: moka::future::Cache<String, MemCacheEntry>,
     pub pending_last_used: Arc<DashMap<i32, ()>>,
@@ -75,6 +78,14 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The cross-reference used when TMDB can't resolve an IMDb id.
+    pub fn imdb_fallback(&self) -> id::ImdbFallback<'_> {
+        id::ImdbFallback {
+            mdblist: self.mdblist.as_ref(),
+            misses: &self.imdb_fallback_misses,
+        }
+    }
+
     pub async fn is_free_api_key_enabled(&self) -> bool {
         if let Some(val) = self.config.free_key_enabled {
             return val;

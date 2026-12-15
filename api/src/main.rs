@@ -227,6 +227,12 @@ async fn main() {
         .time_to_live(Duration::from_secs(3600))
         .build();
 
+    // Same TTL as id_cache: an id MDBList couldn't map is retried hourly.
+    let imdb_fallback_misses = moka::future::Cache::builder()
+        .max_capacity(50_000)
+        .time_to_live(Duration::from_secs(3600))
+        .build();
+
     let ratings_cache = moka::future::Cache::builder()
         .max_capacity(50_000)
         .time_to_live(Duration::from_secs(1800))
@@ -337,6 +343,7 @@ async fn main() {
         api_key_cache,
         image_inflight,
         id_cache,
+        imdb_fallback_misses,
         ratings_cache,
         image_mem_cache,
         pending_last_used: pending_last_used.clone(),

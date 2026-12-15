@@ -673,6 +673,12 @@ async fn purge_title(
     for key in crate::id::id_cache_keys(parsed_id_type, id_value) {
         state.id_cache.invalidate(&key).await;
     }
+    if parsed_id_type == crate::id::IdType::Imdb {
+        for kind in ["show", "movie"] {
+            let key = crate::id::imdb_fallback_miss_key(kind, id_value);
+            state.imdb_fallback_misses.invalidate(&key).await;
+        }
+    }
     state.available_ratings_cache.invalidate(&id_key).await;
 
     Ok(Json(PurgeTitleResponse {
@@ -862,6 +868,7 @@ pub async fn purge_all(
     state.image_mem_cache.invalidate_all();
     state.image_inflight.invalidate_all();
     state.id_cache.invalidate_all();
+    state.imdb_fallback_misses.invalidate_all();
     state.ratings_cache.invalidate_all();
     state.available_ratings_cache.invalidate_all();
     state.fanart_cache.invalidate_all();

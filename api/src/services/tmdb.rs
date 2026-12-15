@@ -64,8 +64,15 @@ impl TmdbClient {
             }
             req.send()
         })
-        .await?
-        .error_for_status()?;
+        .await?;
+        // TMDB answers 404 for an id it doesn't have (e.g. `/tv/{id}` for a
+        // nonexistent or deleted series). That's a client-facing "not found",
+        // not an upstream failure, so it must not surface as a 500 (issue #86).
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            let resource = path.split('?').next().unwrap_or(path);
+            return Err(AppError::IdNotFound(format!("{resource} (not found on TMDB)")));
+        }
+        let resp = resp.error_for_status()?;
         Ok(resp.json().await?)
     }
 

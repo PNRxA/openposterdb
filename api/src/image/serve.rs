@@ -457,14 +457,14 @@ async fn resolve_with_ratings(
     skip_ratings: bool,
 ) -> Result<(id::ResolvedId, ratings::RatingsResult, CrossIdInfo), AppError> {
     let id_resolve_start = Instant::now();
-    let mut resolved = id::resolve(id_type, id_value, preference, &state.tmdb, &state.id_cache).await?;
+    let mut resolved = id::resolve(id_type, id_value, preference, &state.tmdb, state.imdb_fallback(), &state.id_cache).await?;
 
     // When an episode ID hits a non-episode endpoint, re-resolve to the
     // parent series so ratings and assets are series-level.
     if preference == ResolvePreference::Series && resolved.media_type == MediaType::Episode {
         if let Some(ref ep) = resolved.episode {
             let series_id = id::format_tmdb_id_value(ep.show_tmdb_id, &MediaType::Tv, None);
-            resolved = id::resolve(IdType::Tmdb, &series_id, ResolvePreference::Series, &state.tmdb, &state.id_cache).await?;
+            resolved = id::resolve(IdType::Tmdb, &series_id, ResolvePreference::Series, &state.tmdb, state.imdb_fallback(), &state.id_cache).await?;
         }
     }
 
