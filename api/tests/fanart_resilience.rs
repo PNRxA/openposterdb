@@ -135,6 +135,7 @@ async fn setup(asset_url: &str, budget: Duration, read: Duration) -> (Arc<AppSta
                 // Old film → cache entries never go stale (no stale refreshes).
                 release_date: Some("2000-01-01".into()),
                 episode: None,
+                season: None,
             },
         )
         .await;
@@ -146,6 +147,7 @@ async fn setup(asset_url: &str, budget: Duration, read: Duration) -> (Arc<AppSta
                 posters: vec![poster(asset_url, "en")],
                 logos: vec![poster(asset_url, "en")],
                 backdrops: vec![],
+                season_posters: vec![],
             }),
         )
         .await;
@@ -446,6 +448,7 @@ async fn fanart_failure_recorded_when_tmdb_fallback_also_fails() {
                 poster_path: Some("/opdb-test-does-not-exist-91c3.jpg".into()),
                 release_date: Some("2000-01-01".into()),
                 episode: None,
+                season: None,
             },
         )
         .await;
