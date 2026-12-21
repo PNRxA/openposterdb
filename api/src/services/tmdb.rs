@@ -23,9 +23,12 @@ pub struct TmdbClient {
     images: ImageDownloadLimits,
     /// API root; only overridden in tests to point at a mock server.
     api_base: Arc<str>,
+    /// Image CDN root; only overridden in tests to point at a mock server.
+    image_base: Arc<str>,
 }
 
 const TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
+const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
 
 impl TmdbClient {
     pub fn new(api_key: String, http: reqwest::Client) -> Self {
@@ -34,6 +37,7 @@ impl TmdbClient {
             http,
             images: ImageDownloadLimits::default(),
             api_base: TMDB_API_BASE.into(),
+            image_base: TMDB_IMAGE_BASE.into(),
         }
     }
 
@@ -42,6 +46,13 @@ impl TmdbClient {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_api_base(mut self, api_base: &str) -> Self {
         self.api_base = api_base.into();
+        self
+    }
+
+    /// Point image CDN downloads at a different root, e.g. a local mock server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_image_base(mut self, image_base: &str) -> Self {
+        self.image_base = image_base.into();
         self
     }
 
@@ -76,6 +87,19 @@ impl TmdbClient {
         Ok(resp.json().await?)
     }
 
+    /// Build the CDN URL for an image `file_path` at the given size.
+    ///
+    /// TMDB lists some logos as `.svg`, which we can't decode. The CDN serves a
+    /// rasterised rendition (scaled to `size`, transparency kept) when the same
+    /// path is requested as `.png`, so ask for that instead (issue #90).
+    fn image_url(&self, file_path: &str, size: &str) -> String {
+        let base = &self.image_base;
+        match file_path.rsplit_once('.') {
+            Some((stem, ext)) if ext.eq_ignore_ascii_case("svg") => format!("{base}/{size}{stem}.png"),
+            _ => format!("{base}/{size}{file_path}"),
+        }
+    }
+
     pub async fn fetch_poster_bytes(&self, poster_path: &str, tmdb_size: &str) -> Result<Vec<u8>, AppError> {
         self.fetch_image_bytes(poster_path, tmdb_size).await
     }
@@ -87,7 +111,7 @@ impl TmdbClient {
         tmdb_size: &str,
         if_modified_since: Option<std::time::SystemTime>,
     ) -> Result<Option<Vec<u8>>, AppError> {
-        let url = format!("https://image.tmdb.org/t/p/{tmdb_size}{poster_path}");
+        let url = self.image_url(poster_path, tmdb_size);
         let since_header = if_modified_since.map(|t| {
             let dt: chrono::DateTime<chrono::Utc> = t.into();
             dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
@@ -209,7 +233,7 @@ impl TmdbClient {
 
     /// Fetch image bytes from the TMDB CDN for any image type (poster, logo, backdrop).
     pub async fn fetch_image_bytes(&self, file_path: &str, size: &str) -> Result<Vec<u8>, AppError> {
-        let url = format!("https://image.tmdb.org/t/p/{size}{file_path}");
+        let url = self.image_url(file_path, size);
         match image_download::download(&TMDB_CDN_RETRY, &self.images, || self.http.get(&url)).await? {
             Downloaded::Body(bytes) => Ok(bytes),
             // Unconditional GET — a 304 here would be an upstream bug.
@@ -269,6 +293,21 @@ mod tests {
             iso_3166_1: Some(region.to_string()),
             vote_average: vote,
             aspect_ratio: 2.0 / 3.0,
+        }
+    }
+
+    #[test]
+    fn image_url_requests_png_rendition_of_svg() {
+        let tmdb = TmdbClient::new("test".into(), reqwest::Client::new());
+        assert_eq!(tmdb.image_url("/logo.svg", "w780"), "https://image.tmdb.org/t/p/w780/logo.png");
+        assert_eq!(tmdb.image_url("/logo.SVG", "original"), "https://image.tmdb.org/t/p/original/logo.png");
+    }
+
+    #[test]
+    fn image_url_leaves_raster_paths_unchanged() {
+        let tmdb = TmdbClient::new("test".into(), reqwest::Client::new());
+        for path in ["/a.jpg", "/a.png", "/a.webp", "/svg.jpg", "/a.svg.png", "/svg"] {
+            assert_eq!(tmdb.image_url(path, "w780"), format!("https://image.tmdb.org/t/p/w780{path}"));
         }
     }
 

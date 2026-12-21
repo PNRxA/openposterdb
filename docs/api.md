@@ -25,6 +25,7 @@ GET /{api_key}/{id_type}/logo-default/{id_value}.png
 
 - Returns transparent PNG with rating badges stacked below the logo
 - Uses TMDB (default) or Fanart.tv as the image source
+- SVG logos on TMDB are fetched as TMDB's own PNG rendition
 
 ### Backdrop
 
