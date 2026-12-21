@@ -1975,7 +1975,8 @@ async fn resolve_tmdb_poster_path(
 }
 
 /// Try to fetch a logo or backdrop image from TMDB's images API.
-/// Returns `Some(bytes)` on success, `None` on miss.
+/// Returns `Some(bytes)` on success, `None` on miss. An image in a format we
+/// can't decode counts as a miss, so the caller falls back to another source.
 async fn try_tmdb_logo_backdrop(
     state: &AppState,
     resolved: &id::ResolvedId,
@@ -1993,7 +1994,12 @@ async fn try_tmdb_logo_backdrop(
     };
     let selected = crate::services::tmdb::TmdbClient::select_image(candidates, lang, textless)?;
     let size = resolve_image_size(image_size).tmdb_size();
-    state.tmdb.fetch_image_bytes(&selected.file_path, size).await.ok()
+    let bytes = state.tmdb.fetch_image_bytes(&selected.file_path, size).await.ok()?;
+    if !image::guess_format(&bytes).is_ok_and(|f| f.reading_enabled()) {
+        tracing::warn!(file_path = %selected.file_path, "TMDB image is not in a supported format, skipping");
+        return None;
+    }
+    Some(bytes)
 }
 
 /// Try to fetch an image from fanart.tv, updating negative caches on miss.
