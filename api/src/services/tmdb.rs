@@ -130,8 +130,14 @@ impl TmdbClient {
         }
     }
 
-    pub async fn get_images(&self, media_type: &str, tmdb_id: u64, lang: &str) -> Result<TmdbImagesResponse, AppError> {
+    /// Fetch a title's images in `lang` plus language-less ones, or in every
+    /// language when `lang` is `None`.
+    pub async fn get_images(&self, media_type: &str, tmdb_id: u64, lang: Option<&str>) -> Result<TmdbImagesResponse, AppError> {
         let path = format!("/{media_type}/{tmdb_id}/images");
+        let Some(lang) = lang else {
+            // Without `include_image_language` TMDB returns all languages.
+            return self.get(&path, &[]).await;
+        };
         let base = lang_base(lang);
         let include_lang = if base.is_empty() {
             "null".to_string()
@@ -139,6 +145,26 @@ impl TmdbClient {
             format!("{base},null")
         };
         self.get(&path, &[("include_image_language", &include_lang)]).await
+    }
+
+    /// The title's original language (ISO 639-1), if TMDB lists one.
+    pub async fn get_original_language(&self, media_type: &str, tmdb_id: u64) -> Result<Option<String>, AppError> {
+        #[derive(serde::Deserialize)]
+        struct Details {
+            original_language: Option<String>,
+        }
+        let details: Details = self.get(&format!("/{media_type}/{tmdb_id}"), &[]).await?;
+        Ok(details.original_language)
+    }
+
+    /// Select the best image regardless of language, preferring
+    /// `original_language`. Ties keep TMDB's own order.
+    pub fn select_any_language<'a>(images: &'a [TmdbImage], original_language: Option<&str>) -> Option<&'a TmdbImage> {
+        let is_original = |img: &TmdbImage| original_language.is_some() && img.iso_639_1.as_deref() == original_language;
+        // `max_by` returns the last of equal elements, so iterate in reverse.
+        images.iter().rev().max_by(|a, b| {
+            is_original(a).cmp(&is_original(b)).then(a.vote_average.total_cmp(&b.vote_average))
+        })
     }
 
     /// Select the best image from a list of TMDB images.
@@ -465,6 +491,22 @@ mod tests {
         ];
         let selected = TmdbClient::select_image(&images, "en-GB", false).unwrap();
         assert_eq!(selected.file_path, "/en_gb.jpg");
+    }
+
+    #[test]
+    fn select_any_language_prefers_original_then_vote_then_order() {
+        let images = vec![
+            img("/zh.png", Some("zh"), 5.0),
+            img("/tr_low.png", Some("tr"), 1.0),
+            img("/tr_high.png", Some("tr"), 3.0),
+            img("/ar.png", Some("ar"), 5.0),
+        ];
+        let pick = |orig| TmdbClient::select_any_language(&images, orig).unwrap().file_path.as_str();
+        assert_eq!(pick(Some("tr")), "/tr_high.png");
+        // Original language has no logo, or is unknown: top vote, first listed on a tie.
+        assert_eq!(pick(Some("ja")), "/zh.png");
+        assert_eq!(pick(None), "/zh.png");
+        assert!(TmdbClient::select_any_language(&[], Some("tr")).is_none());
     }
 
     #[test]

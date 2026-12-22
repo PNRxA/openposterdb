@@ -700,7 +700,7 @@ pub async fn handler(
     operation_id = "getLogo",
     tag = "Images",
     summary = "Get logo",
-    description = "Returns a PNG logo image with rating badge overlays for the given media item. Uses TMDB as the default source with Fanart.tv as fallback (or vice versa when configured).",
+    description = "Returns a PNG logo image with rating badge overlays for the given media item. Uses TMDB as the default source with Fanart.tv as fallback (or vice versa when configured). When neither has a logo in the requested language or English, a logo in the title's original language is used, then the top-ranked logo in any language.",
     params(
         ("api_key" = String, Path, description = "Your API key (64-character hex string). Use `t0-free-rpdb` as a free public key if enabled on this instance."),
         ("id_type" = IdTypeParam, Path, description = "The type of media ID being used.", example = "imdb"),
