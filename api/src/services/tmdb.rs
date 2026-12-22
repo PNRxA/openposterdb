@@ -157,14 +157,15 @@ impl TmdbClient {
         Ok(details.original_language)
     }
 
-    /// Select the best image regardless of language, preferring
-    /// `original_language`. Ties keep TMDB's own order.
-    pub fn select_any_language<'a>(images: &'a [TmdbImage], original_language: Option<&str>) -> Option<&'a TmdbImage> {
-        let is_original = |img: &TmdbImage| original_language.is_some() && img.iso_639_1.as_deref() == original_language;
-        // `max_by` returns the last of equal elements, so iterate in reverse.
-        images.iter().rev().max_by(|a, b| {
-            is_original(a).cmp(&is_original(b)).then(a.vote_average.total_cmp(&b.vote_average))
-        })
+    /// Select the highest-voted image in exactly `only_lang`, or in any language
+    /// when `None`. Ties keep TMDB's own order.
+    pub fn select_top_ranked<'a>(images: &'a [TmdbImage], only_lang: Option<&str>) -> Option<&'a TmdbImage> {
+        images
+            .iter()
+            .filter(|img| only_lang.is_none() || img.iso_639_1.as_deref() == only_lang)
+            // `max_by` returns the last of equal elements, so iterate in reverse.
+            .rev()
+            .max_by(|a, b| a.vote_average.total_cmp(&b.vote_average))
     }
 
     /// Select the best image from a list of TMDB images.
@@ -494,19 +495,18 @@ mod tests {
     }
 
     #[test]
-    fn select_any_language_prefers_original_then_vote_then_order() {
+    fn select_top_ranked_by_vote_then_order() {
         let images = vec![
             img("/zh.png", Some("zh"), 5.0),
             img("/tr_low.png", Some("tr"), 1.0),
             img("/tr_high.png", Some("tr"), 3.0),
             img("/ar.png", Some("ar"), 5.0),
         ];
-        let pick = |orig| TmdbClient::select_any_language(&images, orig).unwrap().file_path.as_str();
-        assert_eq!(pick(Some("tr")), "/tr_high.png");
-        // Original language has no logo, or is unknown: top vote, first listed on a tie.
-        assert_eq!(pick(Some("ja")), "/zh.png");
-        assert_eq!(pick(None), "/zh.png");
-        assert!(TmdbClient::select_any_language(&[], Some("tr")).is_none());
+        let pick = |lang| TmdbClient::select_top_ranked(&images, lang).map(|i| i.file_path.as_str());
+        assert_eq!(pick(Some("tr")), Some("/tr_high.png"));
+        assert_eq!(pick(Some("ja")), None);
+        // Any language: top vote, first listed on a tie.
+        assert_eq!(pick(None), Some("/zh.png"));
     }
 
     #[test]

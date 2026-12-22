@@ -1412,6 +1412,10 @@ fn trigger_logo_backdrop_refresh(
         if image_bytes.is_none() && kind == cache::ImageType::Logo && !fanart_failed {
             let failure_key = fanart_failure_key(id_type.as_str(), &id_value, kind.kind_prefix());
             image_bytes = try_logo_fallback(&state2, &resolved, lang, fanart_is_primary, &failure_key, image_size).await;
+            // Fanart failed during the fallback: likewise keep the cached render.
+            if state2.fanart_failed.get(&failure_key).await.is_some() {
+                image_bytes = None;
+            }
         }
         let image_bytes = image_bytes.ok_or_else(not_found)?;
 
@@ -2023,8 +2027,9 @@ async fn fetch_tmdb_image(state: &AppState, file_path: &str, image_size: Option<
 }
 
 /// Last resort for logos, once neither source yielded one in the requested
-/// language: TMDB's English logo, then a logo in any language, preferring the
-/// title's original language (issue #92). The preferred source goes first.
+/// language: TMDB's English logo, then one in the title's original language
+/// from either source, then the top-ranked one in any language (issue #92).
+/// At each step the preferred source goes first.
 async fn try_logo_fallback(
     state: &AppState,
     resolved: &id::ResolvedId,
@@ -2040,35 +2045,56 @@ async fn try_logo_fallback(
             return english;
         }
     }
-    if fanart_is_primary {
-        if let Some(bytes) = try_fanart_logo_any_language(state, resolved, lang, fanart_failure_key).await {
-            return Some(bytes);
+    let original = OriginalLanguage { state, resolved, lang: tokio::sync::OnceCell::new() };
+    for original_only in [true, false] {
+        for use_fanart in [fanart_is_primary, !fanart_is_primary] {
+            let original = original_only.then_some(&original);
+            let bytes = if use_fanart {
+                try_fanart_logo_any_language(state, resolved, lang, original, fanart_failure_key).await
+            } else {
+                try_tmdb_logo_any_language(state, resolved, lang, original, image_size).await
+            };
+            if bytes.is_some() {
+                return bytes;
+            }
         }
-        try_tmdb_logo_any_language(state, resolved, lang, image_size).await
-    } else {
-        if let Some(bytes) = try_tmdb_logo_any_language(state, resolved, lang, image_size).await {
-            return Some(bytes);
-        }
-        try_fanart_logo_any_language(state, resolved, lang, fanart_failure_key).await
+    }
+    None
+}
+
+/// A title's original language, looked up at most once and only when needed.
+struct OriginalLanguage<'a> {
+    state: &'a AppState,
+    resolved: &'a id::ResolvedId,
+    lang: tokio::sync::OnceCell<Option<String>>,
+}
+
+impl OriginalLanguage<'_> {
+    /// `None` if TMDB doesn't list one or the lookup fails (logged).
+    async fn get(&self) -> Option<&str> {
+        self.lang
+            .get_or_init(|| async {
+                let tmdb_id = self.resolved.tmdb_id;
+                self.state
+                    .tmdb
+                    .get_original_language(tmdb_media_type(self.resolved), tmdb_id)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(tmdb_id, error = %e, "failed to look up original language");
+                        None
+                    })
+            })
+            .await
+            .as_deref()
     }
 }
 
-/// The title's original language; `None` (logged) if the lookup fails, so the
-/// caller just picks the top-ranked logo.
-async fn original_language(state: &AppState, resolved: &id::ResolvedId) -> Option<String> {
-    match state.tmdb.get_original_language(tmdb_media_type(resolved), resolved.tmdb_id).await {
-        Ok(lang) => lang,
-        Err(e) => {
-            tracing::warn!(tmdb_id = resolved.tmdb_id, error = %e, "failed to look up original language");
-            None
-        }
-    }
-}
-
+/// TMDB's top-ranked logo: in the `original` language if given, else in any.
 async fn try_tmdb_logo_any_language(
     state: &AppState,
     resolved: &id::ResolvedId,
     lang: &str,
+    original: Option<&OriginalLanguage<'_>>,
     image_size: Option<ImageSize>,
 ) -> Option<Vec<u8>> {
     use crate::services::tmdb::TmdbClient;
@@ -2079,15 +2105,20 @@ async fn try_tmdb_logo_any_language(
     if images.logos.is_empty() || TmdbClient::select_image(&images.logos, lang, false).is_some() {
         return None;
     }
-    let original = original_language(state, resolved).await;
-    let selected = TmdbClient::select_any_language(&images.logos, original.as_deref())?;
+    let only_lang = match original {
+        Some(original) => Some(original.get().await?),
+        None => None,
+    };
+    let selected = TmdbClient::select_top_ranked(&images.logos, only_lang)?;
     fetch_tmdb_image(state, &selected.file_path, image_size).await
 }
 
+/// Like [`try_tmdb_logo_any_language`], for fanart.tv.
 async fn try_fanart_logo_any_language(
     state: &AppState,
     resolved: &id::ResolvedId,
     lang: &str,
+    original: Option<&OriginalLanguage<'_>>,
     failure_key: &str,
 ) -> Option<Vec<u8>> {
     let fanart = state.fanart.as_ref()?;
@@ -2103,8 +2134,11 @@ async fn try_fanart_logo_any_language(
     if images.logos.is_empty() || FanartClient::select_image(&images.logos, lang, false).is_some() {
         return None;
     }
-    let original = original_language(state, resolved).await;
-    let selected = FanartClient::select_any_language(&images.logos, original.as_deref())?;
+    let only_lang = match original {
+        Some(original) => Some(original.get().await?),
+        None => None,
+    };
+    let selected = FanartClient::select_top_ranked(&images.logos, only_lang)?;
     match download_fanart_asset(fanart, selected, cache::ImageType::Logo, &state.config.cache_dir, state.config.external_cache_only).await {
         FanartAsset::Bytes(bytes) => Some(bytes),
         FanartAsset::Unusable => None,

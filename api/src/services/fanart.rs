@@ -165,17 +165,15 @@ impl FanartClient {
         None
     }
 
-    /// Select the most-liked image regardless of language, preferring
-    /// `original_language`. Ties keep fanart.tv's own order.
-    pub fn select_any_language<'a>(
-        images: &'a [FanartPoster],
-        original_language: Option<&str>,
-    ) -> Option<&'a FanartPoster> {
-        // `max_by_key` returns the last of equal elements, so iterate in reverse.
+    /// Select the most-liked image in exactly `only_lang`, or in any language
+    /// when `None`. Ties keep fanart.tv's own order.
+    pub fn select_top_ranked<'a>(images: &'a [FanartPoster], only_lang: Option<&str>) -> Option<&'a FanartPoster> {
         images
             .iter()
+            .filter(|p| only_lang.is_none_or(|lang| p.lang == lang))
+            // `max_by_key` returns the last of equal elements, so iterate in reverse.
             .rev()
-            .max_by_key(|p| (original_language == Some(p.lang.as_str()), p.likes.parse::<i64>().unwrap_or(0)))
+            .max_by_key(|p| p.likes.parse::<i64>().unwrap_or(0))
     }
 
     /// Download an image asset (any kind, despite the name). Retries stalled or
@@ -239,15 +237,15 @@ mod tests {
     }
 
     #[test]
-    fn select_any_language_prefers_original_then_likes() {
+    fn select_top_ranked_by_likes() {
         let logos = vec![
             FanartPoster { id: "1".into(), url: "http://a".into(), lang: "tr".into(), likes: "1".into() },
             FanartPoster { id: "2".into(), url: "http://b".into(), lang: "fr".into(), likes: "20".into() },
         ];
-        let pick = |orig| FanartClient::select_any_language(&logos, orig).unwrap().id.as_str();
-        assert_eq!(pick(Some("tr")), "1");
-        assert_eq!(pick(Some("ja")), "2");
-        assert_eq!(pick(None), "2");
+        let pick = |lang| FanartClient::select_top_ranked(&logos, lang).map(|p| p.id.as_str());
+        assert_eq!(pick(Some("tr")), Some("1"));
+        assert_eq!(pick(Some("ja")), None);
+        assert_eq!(pick(None), Some("2"));
     }
 
     #[test]
