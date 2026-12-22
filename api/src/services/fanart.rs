@@ -165,6 +165,17 @@ impl FanartClient {
         None
     }
 
+    /// Select the most-liked image in exactly `only_lang`, or in any language
+    /// when `None`. Ties keep fanart.tv's own order.
+    pub fn select_top_ranked<'a>(images: &'a [FanartPoster], only_lang: Option<&str>) -> Option<&'a FanartPoster> {
+        images
+            .iter()
+            .filter(|p| only_lang.is_none_or(|lang| p.lang == lang))
+            // `max_by_key` returns the last of equal elements, so iterate in reverse.
+            .rev()
+            .max_by_key(|p| p.likes.parse::<i64>().unwrap_or(0))
+    }
+
     /// Download an image asset (any kind, despite the name). Retries stalled or
     /// truncated bodies as well as connect errors / 5xx, within the configured
     /// image-download time budget.
@@ -223,6 +234,18 @@ mod tests {
         // No "ja" posters and no "en" fallback available — should return None
         let result = FanartClient::select_image(&posters, "ja", false);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn select_top_ranked_by_likes() {
+        let logos = vec![
+            FanartPoster { id: "1".into(), url: "http://a".into(), lang: "tr".into(), likes: "1".into() },
+            FanartPoster { id: "2".into(), url: "http://b".into(), lang: "fr".into(), likes: "20".into() },
+        ];
+        let pick = |lang| FanartClient::select_top_ranked(&logos, lang).map(|p| p.id.as_str());
+        assert_eq!(pick(Some("tr")), Some("1"));
+        assert_eq!(pick(Some("ja")), None);
+        assert_eq!(pick(None), Some("2"));
     }
 
     #[test]
