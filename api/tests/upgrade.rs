@@ -551,12 +551,12 @@ async fn font_size_columns_backfill_existing_rows_with_default() {
     let row = db
         .query_one(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Sqlite,
-            "SELECT poster_font_size, logo_font_size, backdrop_font_size, episode_font_size FROM api_key_settings WHERE api_key_id = 1",
+            "SELECT poster_font_size, logo_font_size, backdrop_font_size, episode_font_size, season_font_size FROM api_key_settings WHERE api_key_id = 1",
         ))
         .await
         .unwrap()
         .expect("row should exist");
-    for col in ["poster_font_size", "logo_font_size", "backdrop_font_size", "episode_font_size"] {
+    for col in ["poster_font_size", "logo_font_size", "backdrop_font_size", "episode_font_size", "season_font_size"] {
         let v: String = row.try_get("", col).unwrap();
         assert_eq!(v, "m", "{col} should default to 'm'");
     }

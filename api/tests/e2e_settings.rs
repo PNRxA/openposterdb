@@ -187,6 +187,7 @@ async fn global_settings_round_trip_all_fields() {
         "logo_font_size": "l",
         "backdrop_font_size": "s",
         "episode_font_size": "xs",
+        "season_font_size": "l",
     });
     let req = authed_request("PUT", "/api/admin/settings", &token, Some(update.clone()));
     let res = app.clone().oneshot(req).await.unwrap();
@@ -221,6 +222,7 @@ async fn global_settings_round_trip_all_fields() {
     assert_eq!(settings["logo_font_size"], "l");
     assert_eq!(settings["backdrop_font_size"], "s");
     assert_eq!(settings["episode_font_size"], "xs");
+    assert_eq!(settings["season_font_size"], "l");
 }
 
 // --- Per-key settings round-trip ---
@@ -240,6 +242,7 @@ async fn per_key_settings_round_trip() {
     assert_eq!(defaults["poster_badge_size"], "m");
     assert_eq!(defaults["poster_font_size"], "m");
     assert_eq!(defaults["episode_font_size"], "m");
+    assert_eq!(defaults["season_font_size"], "m");
 
     // Set per-key overrides
     let update = json!({
@@ -264,6 +267,7 @@ async fn per_key_settings_round_trip() {
         "logo_font_size": "xl",
         "backdrop_font_size": "xs",
         "episode_font_size": "s",
+        "season_font_size": "xl",
     });
     let req = authed_request("PUT", &format!("/api/keys/{key_id}/settings"), &token, Some(update));
     let res = app.clone().oneshot(req).await.unwrap();
@@ -290,6 +294,7 @@ async fn per_key_settings_round_trip() {
     assert_eq!(settings["logo_font_size"], "xl");
     assert_eq!(settings["backdrop_font_size"], "xs");
     assert_eq!(settings["episode_font_size"], "s");
+    assert_eq!(settings["season_font_size"], "xl");
     assert_eq!(settings["logo_ratings_limit"], 4);
     assert_eq!(settings["backdrop_ratings_limit"], 6);
 }

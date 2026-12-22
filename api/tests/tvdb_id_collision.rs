@@ -152,7 +152,7 @@ async fn setup() -> (Arc<AppState>, tempfile::TempDir) {
     // Fanart metadata already fetched, and its assets already downloaded.
     for (tvdb, name, rgb) in [(FRIENDS_TVDB, "friends", GREEN), (QUANTUM_LEAP_TVDB, "ql", RED)] {
         let (logo, backdrop) = (format!("{name}-logo"), format!("{name}-backdrop"));
-        let images = FanartImages { posters: vec![], logos: fanart_art(&logo), backdrops: fanart_art(&backdrop) };
+        let images = FanartImages { posters: vec![], logos: fanart_art(&logo), backdrops: fanart_art(&backdrop), season_posters: vec![] };
         state.fanart_cache.insert(format!("tv:{tvdb}"), Arc::new(images)).await;
         let p = cache::base_fanart_path(&state.config.cache_dir, &logo, "png").unwrap();
         cache::write(&p, &logo_png(rgb)).await.unwrap();
