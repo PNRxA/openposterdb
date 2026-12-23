@@ -156,7 +156,8 @@ imdb/tt0959621_e@i.ptr.sv.lo.dv.bm.blur.zm
 
 When a poster is generated via one ID type (e.g. IMDB), the rendered image is also written to the filesystem cache under all resolved alternate IDs (TMDB, TVDB). This avoids redundant image generation when the same content is requested via different ID types.
 
-- Alternate IDs are determined from the moka-cached `ResolvedId` (no extra API calls)
+- Alternate IDs are determined from the moka-cached `ResolvedId`, plus any IDs in MDBList's ratings response (no extra API calls)
+- A movie's TVDB ID from MDBList is not used. TVDB numbers movies and series separately, so the copy could be served for an unrelated series, and TMDB usually can't look a movie up by its TVDB ID
 - Writes are best-effort and parallelized — errors are logged but not propagated
 - Only the filesystem cache and DB metadata are populated; the in-memory cache is not — alternate keys get promoted to memory on their first actual request
 - Applies to all image types: posters, logos, and backdrops
@@ -225,7 +226,7 @@ When `EXTERNAL_CACHE_ONLY=true`, the server skips image file writes to disk (ren
 - The cache directory is not created on startup
 - Filesystem reads naturally return misses (no files on disk), so every request either hits the in-memory cache or regenerates the image
 - The admin pages show thumbnails only for images in memory. Opening an image tries the server's memory, then the CDN's copy (loaded by the browser from the recorded `/c/` URL), then has the server make the image again from its cache key. This last step stores nothing in the database. The rating values and the artwork can differ from the original, and the preview says so when other rating sources are available, or a fanart poster now uses another kind of artwork. It is not possible for keys that don't record all settings, such as those from older versions
-- One request can add a row for each of the title's IDs (IMDb, TMDB, TVDB). Only the row of the ID that was requested gets an address. Images of the other rows are made again when opened
+- One request can add a row for each of the title's IDs (IMDb, TMDB, TVDB; a movie gets a TVDB row only when requested by that ID). Only the row of the ID that was requested gets an address. Images of the other rows are made again when opened
 - The preview gets the CDN's copy only when the admin pages are opened through the CDN's hostname. Otherwise the `/c/` request goes straight to the origin, which renders the image
 - The CDN must send the `Age` header (Cloudflare does), or a copy from before a purge can't be told from a new one
 - Best used together with `ENABLE_CDN_REDIRECTS=true` so the CDN absorbs the vast majority of traffic

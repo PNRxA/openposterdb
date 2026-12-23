@@ -10,7 +10,8 @@
 //! One thing is seeded: TMDB's `/find` doesn't report a series' TVDB ID when
 //! asked by IMDb ID. In production that comes with MDBList's ratings. There
 //! is no mock of MDBList here, so for IMDb requests the ratings cache is
-//! pre-filled with what it would have added.
+//! pre-filled with what it would have added. The same goes for the movie, whose
+//! TVDB ID must not be used.
 //!
 //! The last tests use the same mock to check when a title's images are refreshed,
 //! which depends on its release date.
@@ -43,6 +44,8 @@ use tower::ServiceExt;
 /// The same series, and the same episode, by each ID type.
 const SERIES: [&str; 3] = ["imdb/tt0903747", "tmdb/series-1396", "tvdb/81189"];
 const EPISODE: [&str; 3] = ["imdb/tt0959621", "tmdb/episode-1396-S1E1", "tvdb/349232"];
+/// A movie, by the IDs its images are cached under.
+const MOVIE: [&str; 2] = ["imdb/tt0133093", "tmdb/movie-603"];
 
 /// Everything after the variant in a poster's cache key, under default settings
 /// and with a TMDB rating only.
@@ -121,6 +124,7 @@ async fn mock_upstream(release_date: &str) -> (String, Arc<AtomicUsize>) {
                 Json(match id.as_str() {
                     "tt0903747" | "81189" => json!({"tv_results": [{"id": 1396, "poster_path": "/default.jpg", "first_air_date": find_date}]}),
                     "tt0959621" | "349232" => json!({"tv_episode_results": [{"show_id": 1396, "season_number": 1, "episode_number": 1, "still_path": "/still.jpg"}]}),
+                    "tt0133093" => json!({"movie_results": [{"id": 603, "poster_path": "/default.jpg", "release_date": find_date}]}),
                     _ => json!({}),
                 })
             }),
@@ -216,13 +220,14 @@ impl Server {
             .with_api_base(&base)
             .with_image_base(&format!("{base}/t/p"));
         st.fanart = Some(FanartClient::new("test".into(), http).with_api_base(&format!("{base}/fanart")));
-        if first_id == SERIES[0] {
+        let from_mdblist = [(SERIES[0], "1396/tv", 81189), (MOVIE[0], "603/movie", 169)];
+        if let Some((_, ratings_key, tvdb_id)) = from_mdblist.into_iter().find(|m| m.0 == first_id) {
             let ratings = RatingsResult {
                 badges: vec![RatingBadge { source: RatingSource::Tmdb, value: "84%".into() }],
-                tvdb_id: Some(81189),
+                tvdb_id: Some(tvdb_id),
                 ..Default::default()
             };
-            st.ratings_cache.insert("1396/tv".into(), ratings).await;
+            st.ratings_cache.insert(ratings_key.into(), ratings).await;
         }
         let state = Arc::new(st);
         Self { app: openposterdb_api::build_app(state.clone()), state, downloads, dir }
@@ -342,6 +347,23 @@ async fn default_poster_is_cached_under_the_known_keys_of_all_ids() {
         checks.eq(id, colour(&s.poster(id, &DEFAULT).await).as_str(), "default");
         checks.eq(&format!("{id}: files"), s.files("poster"), expected.clone());
         checks.eq(&format!("{id}: rows"), s.rows().await, expected.clone());
+    }
+    checks.finish();
+}
+
+/// MDBList reports a TVDB ID for the movie too, but TVDB numbers movies and series
+/// separately: under `tvdb/169` the poster could be served for another title.
+#[tokio::test]
+async fn movie_poster_is_not_cached_under_the_tvdb_id_from_mdblist() {
+    let mut checks = Checks::default();
+    let expected: BTreeSet<String> = MOVIE.iter().map(|id| key(id, &DEFAULT)).collect();
+    for external_cache_only in [false, true] {
+        let case = format!("external cache only: {external_cache_only}");
+        let s = Server::start(MOVIE[0], external_cache_only).await;
+        checks.eq(&case, colour(&s.poster(MOVIE[0], &DEFAULT).await).as_str(), "default");
+        let files = if external_cache_only { BTreeSet::new() } else { expected.clone() };
+        checks.eq(&format!("{case}: files"), s.files("poster"), files);
+        checks.eq(&format!("{case}: rows"), s.rows().await, expected.clone());
     }
     checks.finish();
 }
