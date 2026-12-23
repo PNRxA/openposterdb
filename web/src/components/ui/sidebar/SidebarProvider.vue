@@ -2,7 +2,7 @@
 import type { HTMLAttributes, Ref } from "vue"
 import { defaultDocument, useEventListener, useMediaQuery, useVModel } from "@vueuse/core"
 import { TooltipProvider } from "reka-ui"
-import { computed, ref } from "vue"
+import { computed, ref, watch } from "vue"
 import { cn } from "@/lib/utils"
 import { provideSidebarContext, SIDEBAR_COOKIE_MAX_AGE, SIDEBAR_COOKIE_NAME, SIDEBAR_KEYBOARD_SHORTCUT } from "./utils"
 
@@ -20,7 +20,8 @@ const emits = defineEmits<{
 }>()
 
 const isMobile = useMediaQuery("(max-width: 767.98px)")
-// Tablet widths always show the icon rail; the open preference applies above them.
+// Tablet widths always show the icon rail, with the full sidebar in a sheet over
+// the page; the open preference applies above them.
 const isTablet = useMediaQuery("(min-width: 768px) and (max-width: 1023.98px)")
 const openMobile = ref(false)
 
@@ -40,10 +41,12 @@ function setOpenMobile(value: boolean) {
   openMobile.value = value
 }
 
+// The sheet belongs to the width it was opened at.
+watch([isMobile, isTablet], () => setOpenMobile(false))
+
 // Helper to toggle the sidebar.
 function toggleSidebar() {
-  if (isTablet.value) return
-  return isMobile.value ? setOpenMobile(!openMobile.value) : setOpen(!open.value)
+  return isMobile.value || isTablet.value ? setOpenMobile(!openMobile.value) : setOpen(!open.value)
 }
 
 useEventListener("keydown", (event: KeyboardEvent) => {
@@ -70,7 +73,7 @@ provideSidebarContext({
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="0">
+  <TooltipProvider :delay-duration="0" ignore-non-keyboard-focus>
     <div
       data-slot="sidebar-wrapper"
       :class="cn('group/sidebar-wrapper [--sidebar-width:13.5rem] [--sidebar-width-icon:4.25rem] wide:[--sidebar-width:15.5rem] has-data-[variant=inset]:bg-sidebar flex min-h-svh w-full', props.class)"

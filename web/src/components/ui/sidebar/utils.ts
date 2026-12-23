@@ -11,8 +11,9 @@ export const [useSidebar, provideSidebarContext] = createContext<{
   open: Ref<boolean>
   setOpen: (value: boolean) => void
   isMobile: Ref<boolean>
-  /** 768 to 1023px: the sidebar is forced to its icon rail. */
+  /** 768 to 1023px: the sidebar is forced to its icon rail, and expands into a sheet. */
   isTablet: Ref<boolean>
+  /** Whether the sheet is open, below 1024px. Not remembered. */
   openMobile: Ref<boolean>
   setOpenMobile: (value: boolean) => void
   toggleSidebar: () => void

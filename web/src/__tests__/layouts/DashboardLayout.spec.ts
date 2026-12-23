@@ -18,13 +18,32 @@ const stats = {
   total_episodes: 281,
 }
 
-/** Answers the sidebar's min/max-width queries as a window of this width would. */
+const mediaQueries = new Set<{ update: () => void }>()
+let windowWidth = 1440
+
+/** Answers the sidebar's min/max-width queries as a window of this width would, now and after a resize. */
 function setWidth(width: number) {
+  windowWidth = width
   vi.stubGlobal('matchMedia', (query: string) => {
     const min = Number(query.match(/min-width: ([\d.]+)px/)?.[1] ?? 0)
     const max = Number(query.match(/max-width: ([\d.]+)px/)?.[1] ?? Infinity)
-    return { matches: width >= min && width <= max, addEventListener() {}, removeEventListener() {} }
+    const list = Object.assign(new EventTarget(), { matches: false, update() {} })
+    const read = () => windowWidth >= min && windowWidth <= max
+    list.matches = read()
+    list.update = () => {
+      if (list.matches === read()) return
+      list.matches = read()
+      list.dispatchEvent(Object.assign(new Event('change'), { matches: list.matches }))
+    }
+    mediaQueries.add(list)
+    return list
   })
+}
+
+async function resize(width: number) {
+  windowWidth = width
+  mediaQueries.forEach((list) => list.update())
+  await flushPromises()
 }
 
 async function mountLayout(path = '/admin/posters') {
@@ -47,6 +66,7 @@ async function mountLayout(path = '/admin/posters') {
   return { wrapper, router }
 }
 
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
 const counts = () => [...document.querySelectorAll('[data-testid="nav-count"]')].map((e) => e.textContent)
 
 describe('DashboardLayout', () => {
@@ -56,10 +76,12 @@ describe('DashboardLayout', () => {
     auth = useAuthStore()
     vi.spyOn(auth, 'checkSetupRequired').mockResolvedValue(false)
     getStats.mockReset().mockResolvedValue({ ok: true, json: async () => stats })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     setWidth(1440)
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+    mediaQueries.clear()
     document.body.innerHTML = ''
   })
 
@@ -128,7 +150,7 @@ describe('DashboardLayout', () => {
     wrapper.unmount()
   })
 
-  it('collapses and expands from a button on desktop only', async () => {
+  it('collapses and expands in place on desktop', async () => {
     const { wrapper } = await mountLayout()
     const toggle = wrapper.get('[data-testid="sidebar-toggle"]')
     expect(toggle.text()).toBe('Collapse sidebar')
@@ -137,12 +159,98 @@ describe('DashboardLayout', () => {
     expect(toggle.text()).toBe('Expand sidebar')
     await toggle.trigger('click')
     expect(wrapper.get('[data-slot="sidebar"]').attributes('data-state')).toBe('expanded')
+    expect(toggle.attributes('aria-haspopup')).toBeUndefined()
+    expect(dialog()).toBeNull()
     wrapper.unmount()
+  })
 
-    setWidth(820)
-    const tablet = await mountLayout()
-    expect(tablet.wrapper.find('[data-testid="sidebar-toggle"]').exists()).toBe(false)
-    tablet.wrapper.unmount()
+  describe('expanded from the rail on tablets', () => {
+    async function openSheet() {
+      setWidth(820)
+      const mounted = await mountLayout()
+      const toggle = mounted.wrapper.get<HTMLElement>('[data-testid="sidebar-toggle"]')
+      await toggle.trigger('click')
+      await flushPromises()
+      return { ...mounted, toggle }
+    }
+    // The focus scope hands focus back in a timeout.
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
+
+    it('opens the full sidebar over the rail', async () => {
+      auth.disablePublicPages = true
+      document.cookie = 'sidebar_state=; max-age=0'
+      const { wrapper, toggle } = await openSheet()
+      expect(toggle.text()).toBe('Expand sidebar')
+      expect(toggle.attributes('aria-haspopup')).toBe('dialog')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(wrapper.get('[data-slot="sidebar"]').attributes('data-state')).toBe('collapsed')
+
+      const sheet = dialog()!
+      expect(document.getElementById(sheet.getAttribute('aria-labelledby')!)?.textContent).toBe('Menu')
+      expect(sheet.className).toContain('left-0')
+      expect(sheet.querySelectorAll('nav a')).toHaveLength(7)
+      expect(sheet.querySelectorAll('[data-testid="nav-count"]')).toHaveLength(5)
+      expect(sheet.querySelector('a[href="/admin"]')?.textContent).toMatch(/OpenPosterDB\s*v\d/)
+      expect(sheet.querySelector('a[href="/docs"]')).not.toBeNull()
+      expect(sheet.textContent).toContain('Sign out')
+      expect(sheet.querySelector('[data-testid="sidebar-toggle"]')).toBeNull()
+      expect(document.cookie).not.toContain('sidebar_state')
+      wrapper.unmount()
+    })
+
+    it.each(['/admin/logos', '/admin/posters'])('closes on choosing %s from Posters', async (path) => {
+      const { wrapper, router } = await openSheet()
+      dialog()!.querySelector<HTMLElement>(`a[href="${path}"]`)!.click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      expect(router.currentRoute.value.path).toBe(path)
+      wrapper.unmount()
+    })
+
+    it('returns focus to the button on Escape and on Close', async () => {
+      const { wrapper, toggle } = await openSheet()
+      dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await settle()
+      expect(dialog()).toBeNull()
+      expect(document.activeElement).toBe(toggle.element)
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+
+      await toggle.trigger('click')
+      await flushPromises()
+      ;[...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'Close')!.click()
+      await settle()
+      expect(dialog()).toBeNull()
+      expect(document.activeElement).toBe(toggle.element)
+      wrapper.unmount()
+    })
+
+    it('toggles with the keyboard shortcut', async () => {
+      setWidth(820)
+      const { wrapper } = await mountLayout()
+      const press = async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true }))
+        await settle()
+      }
+      await press()
+      expect(dialog()).not.toBeNull()
+      await press()
+      expect(dialog()).toBeNull()
+      expect(document.activeElement).toBe(wrapper.get('[data-testid="sidebar-toggle"]').element)
+      wrapper.unmount()
+    })
+
+    it.each([390, 1440])('closes for good when resized to %ipx', async (width) => {
+      const { wrapper } = await openSheet()
+      await resize(width)
+      await settle()
+      expect(dialog()).toBeNull()
+      expect(document.body.style.pointerEvents).not.toBe('none')
+      expect(document.body.style.overflow).not.toBe('hidden')
+      expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(width < 768 ? 0 : 1)
+      await resize(820)
+      expect(dialog()).toBeNull()
+      wrapper.unmount()
+    })
   })
 
   it('is a sheet behind a menu button on phones', async () => {
@@ -152,6 +260,7 @@ describe('DashboardLayout', () => {
     await wrapper.get('button[aria-label="Open menu"]').trigger('click')
     await flushPromises()
     expect(document.querySelector('[role="dialog"] nav[aria-label="Main"]')).not.toBeNull()
+    expect(dialog()!.className).toContain('right-0')
     expect(counts()).toHaveLength(5)
     wrapper.unmount()
   })

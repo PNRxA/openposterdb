@@ -40,7 +40,7 @@ interface NavItem {
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const { state, isMobile, isTablet, setOpenMobile, toggleSidebar } = useSidebar()
+const { state, isTablet, openMobile, setOpenMobile, toggleSidebar } = useSidebar()
 const { data: stats } = useAdminStats()
 
 // The docs link depends on the server status, which the router only fetches on
@@ -49,8 +49,7 @@ onMounted(() => {
   auth.checkSetupRequired().catch(() => {})
 })
 
-const collapsed = computed(() => state.value === 'collapsed' && !isMobile.value)
-const toggleLabel = computed(() => (collapsed.value ? 'Expand sidebar' : 'Collapse sidebar'))
+const toggleLabel = computed(() => (state.value === 'collapsed' ? 'Expand sidebar' : 'Collapse sidebar'))
 
 const groups = computed<NavItem[][]>(() => [
   [{ title: 'Dashboard', icon: LayoutDashboard, to: '/admin' }],
@@ -67,23 +66,26 @@ const groups = computed<NavItem[][]>(() => [
 ])
 
 function onNavigate() {
-  if (isMobile.value) setOpenMobile(false)
+  setOpenMobile(false)
 }
 
 function handleLogout() {
-  if (isMobile.value) setOpenMobile(false)
+  setOpenMobile(false)
   auth.logout()
   router.push('/login')
 }
 </script>
 
 <template>
-  <Sidebar collapsible="icon" mobile-side="right">
-    <SidebarHeader class="h-14 justify-center p-0 px-4 md:h-18 md:px-2.5 lg:h-17 lg:px-3 wide:px-4">
+  <Sidebar v-slot="{ collapsed, sheet }" collapsible="icon" mobile-side="right">
+    <SidebarHeader
+      class="justify-center p-0"
+      :class="sheet ? 'h-14 px-4' : 'h-18 px-2.5 lg:h-17 lg:px-3 wide:px-4'"
+    >
       <router-link
         to="/admin"
         class="flex min-h-11 items-center rounded-md lg:min-h-9"
-        :class="collapsed ? 'justify-center' : 'gap-2.5 md:justify-between md:px-2.5'"
+        :class="collapsed ? 'justify-center' : sheet ? 'gap-2.5' : 'justify-between gap-2.5 px-2.5'"
         @click="onNavigate"
       >
         <img v-if="collapsed" src="/apple-touch-icon.png" alt="OpenPosterDB" class="size-9 rounded-md">
@@ -134,12 +136,15 @@ function handleLogout() {
             <span :class="collapsed && 'sr-only'">Sign out</span>
           </SidebarMenuButton>
         </SidebarMenuItem>
-        <!-- Tablets always show the rail, phones a sheet. -->
-        <SidebarMenuItem v-if="!isMobile && !isTablet">
+        <!-- Tablets expand into a sheet, which has its own close button. -->
+        <SidebarMenuItem v-if="!sheet">
           <SidebarMenuButton
             class="text-muted-foreground"
             :tooltip="toggleLabel"
             data-testid="sidebar-toggle"
+            data-sidebar-trigger
+            :aria-haspopup="isTablet ? 'dialog' : undefined"
+            :aria-expanded="isTablet ? openMobile : undefined"
             @click="toggleSidebar"
           >
             <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" aria-hidden="true" />

@@ -47,8 +47,8 @@ export const sidebarMenuButtonVariants = cva(
           "bg-background shadow-[0_0_0_1px_hsl(var(--sidebar-border))] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_hsl(var(--sidebar-accent))]",
       },
       size: {
-        default: "h-11 md:h-9",
-        sm: "h-11 text-sm md:h-8",
+        default: "h-11 lg:h-9",
+        sm: "h-11 text-sm lg:h-8",
         lg: "h-12",
       },
     },
