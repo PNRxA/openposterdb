@@ -607,11 +607,19 @@ struct CrossIdInfo {
 
 impl CrossIdInfo {
     /// Build from a resolved ID, merging in any extra IDs from the ratings response.
+    ///
+    /// A movie's TVDB id is not taken from the ratings. TVDB numbers movies and
+    /// series separately, so the copy could be served for an unrelated series,
+    /// and TMDB usually can't look a movie up by its TVDB id.
     fn from_resolved(resolved: &id::ResolvedId, ratings: &ratings::RatingsResult) -> Self {
+        let ratings_tvdb_id = match resolved.media_type {
+            MediaType::Movie => None,
+            MediaType::Tv | MediaType::Episode => ratings.tvdb_id,
+        };
         Self {
             imdb_id: resolved.imdb_id.clone().or_else(|| ratings.imdb_id.clone()),
             tmdb_id: resolved.tmdb_id,
-            tvdb_id: resolved.tvdb_id.or(ratings.tvdb_id),
+            tvdb_id: resolved.tvdb_id.or(ratings_tvdb_id),
             media_type: resolved.media_type,
             release_date: resolved.release_date.clone(),
             episode: resolved.episode.clone(),
@@ -2989,7 +2997,7 @@ mod tests {
             imdb_id: Some("tt1234567".into()),
             tmdb_id: 100,
             tvdb_id: None,
-            media_type: MediaType::Movie,
+            media_type: MediaType::Tv,
             poster_path: None,
             release_date: Some("2020-01-01".into()),
             episode: None,
@@ -3249,7 +3257,7 @@ mod tests {
             imdb_id: None,
             tmdb_id: 300,
             tvdb_id: None,
-            media_type: MediaType::Movie,
+            media_type: MediaType::Tv,
             poster_path: None,
             release_date: None,
             episode: None,
@@ -3265,6 +3273,27 @@ mod tests {
         // Both backfilled from ratings
         assert_eq!(info.imdb_id.as_deref(), Some("tt9999999"));
         assert_eq!(info.tvdb_id, Some(777));
+    }
+
+    #[test]
+    fn cross_id_info_backfills_tvdb_from_ratings_except_for_movies() {
+        let info = |media_type, tvdb_id| {
+            let resolved = id::ResolvedId {
+                imdb_id: Some("tt0133093".into()),
+                tmdb_id: 603,
+                tvdb_id,
+                media_type,
+                poster_path: None,
+                release_date: None,
+                episode: None,
+            };
+            let ratings = ratings::RatingsResult { tvdb_id: Some(169), ..Default::default() };
+            CrossIdInfo::from_resolved(&resolved, &ratings)
+        };
+        assert_eq!(info(MediaType::Movie, None).tvdb_id, None);
+        assert_eq!(info(MediaType::Tv, None).tvdb_id, Some(169));
+        // An id the movie was resolved with is kept.
+        assert_eq!(info(MediaType::Movie, Some(500)).tvdb_id, Some(500));
     }
 
     #[test]
