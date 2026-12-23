@@ -26,8 +26,13 @@ const error = ref('')
 watch(open, (isOpen) => {
   if (isOpen) error.value = ''
 })
+// Stays open while it runs, so the result is not lost.
+function onOpenChange(value: boolean) {
+  if (!loading.value) open.value = value
+}
 
 async function confirm() {
+  if (loading.value) return
   loading.value = true
   error.value = ''
   try {
@@ -50,8 +55,8 @@ async function confirm() {
 </script>
 
 <template>
-  <Dialog v-model:open="open">
-    <DialogContent class="sm:max-w-sm" @close-auto-focus="returnFocus">
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent class="sm:max-w-sm" :show-close-button="!loading" @close-auto-focus="returnFocus">
       <DialogHeader>
         <DialogTitle>Clear {{ KINDS[kind].plural }}</DialogTitle>
         <DialogDescription>
@@ -62,7 +67,8 @@ async function confirm() {
       <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
-        <Button variant="destructive" :disabled="loading" @click="confirm">
+        <!-- Not `disabled` while it runs: with nothing left to focus, Tab would leave the dialog. -->
+        <Button variant="destructive" class="aria-disabled:opacity-50" :aria-disabled="loading" @click="confirm">
           <Loader2 v-if="loading" class="animate-spin" />
           Clear {{ KINDS[kind].plural }}
         </Button>

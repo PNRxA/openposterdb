@@ -67,6 +67,7 @@ function makeRouter() {
     routes: [
       { path: '/', component },
       { path: '/other', component },
+      { path: '/admin/posters', component },
     ],
   })
 }
@@ -603,6 +604,23 @@ describe('ImageListView', () => {
       await router.push('/other')
       await flushPromises()
       expect(mocks.listFn).toHaveBeenCalledTimes(1)
+    })
+
+    // The router accepts these, then writes the path its own way on the first change.
+    it.each(['/admin/posters/', '/admin/Posters'])('keeps working when opened as %s', async (path) => {
+      const mocks = makeMocks()
+      mocks.listFn.mockResolvedValue(ok(list(['imdb/tt1'], 250, 3)))
+      const router = makeRouter()
+      await router.push(`${path}?page=3`)
+      const wrapper = mountView(mocks, 'poster', router)
+      await flushPromises()
+
+      for (const page of [4, 5]) {
+        await button(wrapper, 'Next page').trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe(`/admin/posters?page=${page}`)
+        expect(mocks.listFn).toHaveBeenLastCalledWith(expect.objectContaining({ page }))
+      }
     })
   })
 

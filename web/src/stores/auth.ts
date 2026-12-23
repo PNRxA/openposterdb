@@ -34,22 +34,26 @@ export const useAuthStore = defineStore('auth', () => {
   // Global default render settings the free key serves with. Fetched lazily and
   // memoized so the card (rendered on both the landing and login pages) reads it
   // once per session; the backend serves it from cache, so no repeat DB reads.
+  // Logging out drops it: the settings may have been changed while signed in.
   const freeKeyDefaults = ref<FreeKeyDefaults | null>(null)
   let freeKeyDefaultsPromise: Promise<void> | null = null
+  let logouts = 0
 
   async function loadFreeKeyDefaults(): Promise<void> {
     if (freeKeyDefaults.value) return
     if (freeKeyDefaultsPromise) return freeKeyDefaultsPromise
+    const before = logouts
     freeKeyDefaultsPromise = (async () => {
       try {
         const res = await authApi.freeKeySettings()
         if (res.ok) {
-          freeKeyDefaults.value = await res.json()
+          const defaults = await res.json()
+          if (logouts === before) freeKeyDefaults.value = defaults
         }
       } catch {
         // Non-fatal: the card falls back to its built-in defaults.
       } finally {
-        freeKeyDefaultsPromise = null
+        if (logouts === before) freeKeyDefaultsPromise = null
       }
     })()
     return freeKeyDefaultsPromise
@@ -161,6 +165,9 @@ export const useAuthStore = defineStore('auth', () => {
     clearToken()
     logoutApiKey()
     setupRequired.value = null
+    logouts++
+    freeKeyDefaults.value = null
+    freeKeyDefaultsPromise = null
   }
 
   return {

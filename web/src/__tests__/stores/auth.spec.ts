@@ -133,6 +133,41 @@ describe('auth store', () => {
     expect(auth.setupRequired).toBeNull()
   })
 
+  it('loads the free key defaults again after logout', async () => {
+    vi.stubGlobal('fetch', mockFetchSuccess({ lang: 'en' }))
+    const auth = useAuthStore()
+    await auth.loadFreeKeyDefaults()
+    auth.logout()
+    expect(auth.freeKeyDefaults).toBeNull()
+
+    vi.stubGlobal('fetch', mockFetchSuccess({ lang: 'de' }))
+    await auth.loadFreeKeyDefaults()
+    expect(auth.freeKeyDefaults).toEqual({ lang: 'de' })
+  })
+
+  it('ignores free key defaults requested before logout', async () => {
+    const answers: ((lang: string) => void)[] = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+      answers.push((lang) => resolve(new Response(JSON.stringify({ lang }))))
+    })))
+    const auth = useAuthStore()
+    const before = auth.loadFreeKeyDefaults()
+    auth.logout()
+    const after = auth.loadFreeKeyDefaults()
+    expect(answers).toHaveLength(2)
+
+    answers[0]!('en')
+    await before
+    expect(auth.freeKeyDefaults).toBeNull()
+    // The newer request is still the shared one.
+    void auth.loadFreeKeyDefaults()
+    expect(answers).toHaveLength(2)
+
+    answers[1]!('de')
+    await after
+    expect(auth.freeKeyDefaults).toEqual({ lang: 'de' })
+  })
+
   it('checkSetupRequired caches result on second call', async () => {
     const fetchMock = mockFetchSuccess({ setup_required: true })
     vi.stubGlobal('fetch', fetchMock)
