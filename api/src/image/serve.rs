@@ -582,6 +582,8 @@ impl CrossIdInfo {
 
 /// Spawn a background task to write cache entries for all alternate IDs.
 /// Uses `CrossIdInfo` to determine alternate ID paths.
+/// `cache_suffix` is everything after the ID in the image's own cache key,
+/// including any variant (e.g. `_t_de`), not just the settings suffix.
 /// All writes are best-effort — errors are logged but not propagated.
 /// Does NOT populate memory cache; alternate keys get promoted on first actual request.
 fn spawn_cross_id_cache(
@@ -791,11 +793,14 @@ pub async fn handle_inner(
             let available_ratings_ms = fast_path_start.elapsed().as_millis() as u64;
             let ratings_suffix = ratings::badges_suffix_from_available(&available, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
             let suffix = settings_cache_suffix_with_ratings(&settings, cache::ImageType::Poster, image_size, &ratings_suffix);
-            let cache_value = format!("{id_value}{variant}{suffix}");
+            // Everything after the ID, variant included. This poster's own key and
+            // its copies under the title's other IDs are both built from it, so
+            // they can't differ in anything but the ID.
+            let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
+            let cache_value = format!("{id_value}{cache_suffix}");
             let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Poster, id_type_str, &cache_value)?;
             let cache_key = format!("{id_type_str}/{cache_value}");
 
-            let cache_suffix: Arc<str> = suffix.into();
             {
                 let id_value = id_value.to_string();
                 let cache_suffix = cache_suffix.clone();
@@ -886,12 +891,12 @@ pub async fn handle_inner(
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
     let suffix = settings_cache_suffix_with_ratings(settings, cache::ImageType::Poster, image_size, &ratings_suffix);
-    let cache_value = format!("{id_value}{variant}{suffix}");
+    let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
+    let cache_value = format!("{id_value}{cache_suffix}");
     let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Poster, id_type_str, &cache_value)?;
     let cache_key = format!("{id_type_str}/{cache_value}");
 
     // Check caches (memory → filesystem)
-    let cache_suffix: Arc<str> = suffix.into();
     let release_date = cross_ids.release_date.clone();
     {
         let id_type = id_type;
