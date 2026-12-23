@@ -6,6 +6,7 @@ use crate::services::tmdb::TmdbClient;
 use crate::services::trakt::TraktClient;
 use image::Rgba;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Threshold (ms) above which ratings fetches are logged as slow.
 const SLOW_RATINGS_MS: u64 = 2000;
@@ -136,6 +137,22 @@ pub struct RatingsResult {
     pub tmdb_id: Option<u64>,
     pub tvdb_id: Option<u64>,
     pub imdb_id: Option<String>,
+    /// A provider failed, so ratings that the title has may be missing.
+    pub incomplete: bool,
+}
+
+/// Set `failed` if `e` means that a provider couldn't answer. A 404 doesn't: the
+/// provider just doesn't have the title.
+fn note_failure(failed: &AtomicBool, e: &AppError) {
+    let not_found = match e {
+        // How the TMDB client reports a 404.
+        AppError::IdNotFound(_) => true,
+        AppError::Api(e) => e.status() == Some(reqwest::StatusCode::NOT_FOUND),
+        _ => false,
+    };
+    if !not_found {
+        failed.store(true, Ordering::Relaxed);
+    }
 }
 
 pub async fn fetch_ratings(
@@ -186,25 +203,26 @@ async fn fetch_ratings_inner(
     trakt: Option<&TraktClient>,
 ) -> RatingsResult {
     let ratings_start = std::time::Instant::now();
+    let failed = AtomicBool::new(false);
 
     let tmdb_fut = async {
         let start = std::time::Instant::now();
-        let result = fetch_tmdb_rating(resolved, tmdb).await;
+        let result = fetch_tmdb_rating(resolved, tmdb, &failed).await;
         (result, start.elapsed())
     };
     let omdb_fut = async {
         let start = std::time::Instant::now();
-        let result = fetch_omdb_ratings(resolved.imdb_id.as_deref(), omdb).await;
+        let result = fetch_omdb_ratings(resolved.imdb_id.as_deref(), omdb, &failed).await;
         (result, start.elapsed())
     };
     let mdblist_fut = async {
         let start = std::time::Instant::now();
-        let result = fetch_mdblist_ratings(resolved, mdblist).await;
+        let result = fetch_mdblist_ratings(resolved, mdblist, &failed).await;
         (result, start.elapsed())
     };
     let trakt_fut = async {
         let start = std::time::Instant::now();
-        let result = fetch_trakt_rating(resolved, tmdb, trakt).await;
+        let result = fetch_trakt_rating(resolved, tmdb, trakt, &failed).await;
         (result, start.elapsed())
     };
 
@@ -270,10 +288,11 @@ async fn fetch_ratings_inner(
         tmdb_id: mdb_tmdb_id,
         tvdb_id: mdb_tvdb_id,
         imdb_id: mdb_imdb_id,
+        incomplete: failed.into_inner(),
     }
 }
 
-async fn fetch_tmdb_rating(resolved: &ResolvedId, tmdb: &TmdbClient) -> Option<RatingBadge> {
+async fn fetch_tmdb_rating(resolved: &ResolvedId, tmdb: &TmdbClient, failed: &AtomicBool) -> Option<RatingBadge> {
     #[derive(Deserialize)]
     struct Details {
         vote_average: Option<f64>,
@@ -291,6 +310,7 @@ async fn fetch_tmdb_rating(resolved: &ResolvedId, tmdb: &TmdbClient) -> Option<R
     let details: Details = match tmdb.get(&path, &[]).await {
         Ok(d) => d,
         Err(e) => {
+            note_failure(failed, &e);
             tracing::warn!(tmdb_id = resolved.tmdb_id, "tmdb rating fetch failed: {e}");
             return None;
         }
@@ -306,12 +326,13 @@ async fn fetch_tmdb_rating(resolved: &ResolvedId, tmdb: &TmdbClient) -> Option<R
     })
 }
 
-async fn fetch_omdb_ratings(imdb_id: Option<&str>, omdb: Option<&OmdbClient>) -> Option<Vec<RatingBadge>> {
+async fn fetch_omdb_ratings(imdb_id: Option<&str>, omdb: Option<&OmdbClient>, failed: &AtomicBool) -> Option<Vec<RatingBadge>> {
     let client = omdb?;
     let imdb_id = imdb_id?;
     let resp = match client.get_ratings(imdb_id).await {
         Ok(r) => r,
         Err(e) => {
+            note_failure(failed, &e);
             tracing::warn!(imdb_id, "omdb rating fetch failed: {e}");
             return None;
         }
@@ -355,6 +376,7 @@ async fn fetch_trakt_rating(
     resolved: &ResolvedId,
     tmdb: &TmdbClient,
     trakt: Option<&TraktClient>,
+    failed: &AtomicBool,
 ) -> Option<RatingBadge> {
     let client = trakt?;
 
@@ -372,7 +394,7 @@ async fn fetch_trakt_rating(
             // Trakt's episode ratings endpoint is keyed by the show's IMDb ID.
             // Resolve it lazily here (only when Trakt is configured) so that
             // non-Trakt deployments never pay for the extra TMDB lookup.
-            let show_imdb_id = fetch_show_imdb_id(tmdb, ep.show_tmdb_id).await?;
+            let show_imdb_id = fetch_show_imdb_id(tmdb, ep.show_tmdb_id, failed).await?;
             client
                 .get_episode_rating(&show_imdb_id, ep.season_number, ep.episode_number)
                 .await
@@ -384,6 +406,7 @@ async fn fetch_trakt_rating(
         // 404 — the title/episode isn't on Trakt. Expected; no rating to show.
         Ok(None) => return None,
         Err(e) => {
+            note_failure(failed, &e);
             tracing::warn!(
                 tmdb_id = resolved.tmdb_id,
                 imdb_id = ?resolved.imdb_id,
@@ -414,7 +437,7 @@ fn trakt_badge(rating: f64, votes: u64) -> Option<RatingBadge> {
 
 /// Look up a show's IMDb ID from its TMDB ID via TMDB's `external_ids` endpoint.
 /// Used only on the episode Trakt path, which keys ratings by show IMDb ID.
-async fn fetch_show_imdb_id(tmdb: &TmdbClient, show_tmdb_id: u64) -> Option<String> {
+async fn fetch_show_imdb_id(tmdb: &TmdbClient, show_tmdb_id: u64, failed: &AtomicBool) -> Option<String> {
     #[derive(Deserialize)]
     struct ShowExternalIds {
         imdb_id: Option<String>,
@@ -426,6 +449,7 @@ async fn fetch_show_imdb_id(tmdb: &TmdbClient, show_tmdb_id: u64) -> Option<Stri
     {
         Ok(ids) => ids,
         Err(e) => {
+            note_failure(failed, &e);
             tracing::warn!(show_tmdb_id, "trakt: show external_ids fetch failed: {e}");
             return None;
         }
@@ -1198,6 +1222,7 @@ fn mdblist_lookup_for(resolved: &ResolvedId) -> Option<MdblistLookup<'_>> {
 async fn fetch_mdblist_ratings(
     resolved: &ResolvedId,
     mdblist: Option<&MdblistClient>,
+    failed: &AtomicBool,
 ) -> Option<(Vec<RatingBadge>, Option<u64>, Option<u64>, Option<String>)> {
     let client = mdblist?;
 
@@ -1205,6 +1230,7 @@ async fn fetch_mdblist_ratings(
         MdblistLookup::Imdb(imdb_id) => match client.get_ratings(imdb_id, &resolved.media_type).await {
             Ok(r) => r,
             Err(e) => {
+                note_failure(failed, &e);
                 tracing::warn!(imdb_id, media_type = ?resolved.media_type, "mdblist rating fetch failed: {e}");
                 return None;
             }
@@ -1212,6 +1238,7 @@ async fn fetch_mdblist_ratings(
         MdblistLookup::Tmdb(tmdb_id) => match client.get_ratings_by_tmdb(tmdb_id, &resolved.media_type).await {
             Ok(r) => r,
             Err(e) => {
+                note_failure(failed, &e);
                 tracing::warn!(tmdb_id, media_type = ?resolved.media_type, "mdblist tmdb rating fetch failed: {e}");
                 return None;
             }

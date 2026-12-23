@@ -494,6 +494,32 @@ async fn upsert_available_ratings_cached(
         .await;
 }
 
+/// Store which rating sources a title has.
+///
+/// If a provider failed and the title is known to have ratings that are missing
+/// now, the stored row is left as it is and its sources are returned: the images
+/// made with them are better than anything that could be rendered now. They are
+/// put in memory even if the row has expired, so that the next requests find
+/// those images without looking up the title.
+async fn store_available_ratings(
+    state: &AppState,
+    id_key: &str,
+    result: &ratings::RatingsResult,
+    release_date: Option<&str>,
+) -> Option<String> {
+    let sources = ratings::available_sources_string(&result.badges);
+    if result.incomplete
+        && let Some(stored) = cache::read_stored_ratings(&state.db, id_key).await
+        && stored.chars().any(|c| !sources.contains(c))
+    {
+        let entry = AvailableRatingsEntry { sources: Some(stored.clone()), persisted: None };
+        state.available_ratings_cache.insert(id_key.to_string(), entry).await;
+        return Some(stored);
+    }
+    upsert_available_ratings_cached(state, id_key, &sources, release_date).await;
+    None
+}
+
 /// Resolve an ID and fetch ratings.
 ///
 /// `preference` is the caller's intent: `Series` for poster, logo and backdrop
@@ -755,6 +781,63 @@ async fn check_caches(
     Ok(None)
 }
 
+/// What is needed to look for an image in the caches, or refresh it.
+struct ImageRequest<'a> {
+    state: &'a AppState,
+    kind: cache::ImageType,
+    id_type: IdType,
+    id_value: &'a str,
+    /// Token between the ID and the settings in the cache key.
+    variant: &'a str,
+    settings: &'a RenderSettings,
+    ratings_limit: i32,
+    image_size: Option<ImageSize>,
+}
+
+/// Where an image is cached. This depends on the badges it shows.
+struct CacheSlot {
+    key: String,
+    path: std::path::PathBuf,
+    /// Everything after the ID, variant included. The image's own key and its
+    /// copies under the title's other IDs are both built from it, so they can't
+    /// differ in anything but the ID.
+    suffix: Arc<str>,
+}
+
+impl ImageRequest<'_> {
+    fn slot(&self, ratings_suffix: &str) -> Result<CacheSlot, AppError> {
+        let id_type = self.id_type.as_str();
+        let suffix = settings_cache_suffix_with_ratings(self.settings, self.kind, self.image_size, ratings_suffix);
+        let suffix: Arc<str> = format!("{}{suffix}", self.variant).into();
+        let cache_value = format!("{}{suffix}", self.id_value);
+        let path = cache::typed_cache_path(&self.state.config.cache_dir, self.kind, id_type, &cache_value)?;
+        Ok(CacheSlot { key: format!("{id_type}/{cache_value}"), path, suffix })
+    }
+
+    /// The cached image, which is refreshed in the background if it is stale.
+    async fn cached(&self, slot: &CacheSlot) -> Result<Option<MemCacheEntry>, AppError> {
+        let Self { id_type, id_value, settings, image_size, .. } = *self;
+        check_caches(self.state, &slot.key, &slot.path, |s, k, p| match self.kind {
+            cache::ImageType::Poster => trigger_background_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
+            cache::ImageType::Episode => trigger_episode_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
+            cache::ImageType::Logo => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Logo, image_size),
+            cache::ImageType::Backdrop => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Backdrop, image_size),
+        })
+        .await
+    }
+
+    /// The cached image for a title with these rating sources.
+    async fn cached_for_sources(&self, sources: &str) -> Result<Option<Served>, AppError> {
+        let slot = self.slot(&ratings::badges_suffix_from_available(
+            sources,
+            &self.settings.ratings_order,
+            &self.settings.ratings_exclude,
+            self.ratings_limit,
+        ))?;
+        Ok(self.cached(&slot).await?.map(|entry| Served::new(entry, slot.key)))
+    }
+}
+
 pub async fn handle_inner(
     state: &AppState,
     id_type_str: &str,
@@ -777,6 +860,16 @@ pub async fn handle_inner(
     let use_fanart = settings.image_source.is_fanart() && state.fanart.is_some();
     let id_key = format!("{id_type_str}/{id_value}");
     let variant = tmdb_poster_variant(&settings.lang, settings.textless);
+    let request = ImageRequest {
+        state,
+        kind: cache::ImageType::Poster,
+        id_type,
+        id_value,
+        variant: &variant,
+        settings: &settings,
+        ratings_limit: settings.ratings_limit,
+        image_size,
+    };
 
     // Fast path (non-fanart): try to reconstruct the cache key from SQLite-stored
     // available sources, avoiding external API calls entirely on cache hits.
@@ -791,37 +884,20 @@ pub async fn handle_inner(
         };
         if let Some(available) = fast_path_available {
             let available_ratings_ms = fast_path_start.elapsed().as_millis() as u64;
-            let ratings_suffix = ratings::badges_suffix_from_available(&available, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
-            let suffix = settings_cache_suffix_with_ratings(&settings, cache::ImageType::Poster, image_size, &ratings_suffix);
-            // Everything after the ID, variant included. This poster's own key and
-            // its copies under the title's other IDs are both built from it, so
-            // they can't differ in anything but the ID.
-            let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
-            let cache_value = format!("{id_value}{cache_suffix}");
-            let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Poster, id_type_str, &cache_value)?;
-            let cache_key = format!("{id_type_str}/{cache_value}");
-
-            {
-                let id_value = id_value.to_string();
-                let cache_suffix = cache_suffix.clone();
-                let settings = settings.clone();
-                let cache_check_start = Instant::now();
-                if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-                    trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
-                }).await? {
-                    let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
-                    let total_ms = request_start.elapsed().as_millis() as u64;
-                    if total_ms > SLOW_REQUEST_MS {
-                        tracing::warn!(
-                            id = %id_key,
-                            total_ms,
-                            available_ratings_ms,
-                            cache_check_ms,
-                            "slow poster request (fast path hit)"
-                        );
-                    }
-                    return Ok(Served::new(entry, cache_key));
+            let cache_check_start = Instant::now();
+            if let Some(served) = request.cached_for_sources(&available).await? {
+                let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
+                let total_ms = request_start.elapsed().as_millis() as u64;
+                if total_ms > SLOW_REQUEST_MS {
+                    tracing::warn!(
+                        id = %id_key,
+                        total_ms,
+                        available_ratings_ms,
+                        cache_check_ms,
+                        "slow poster request (fast path hit)"
+                    );
                 }
+                return Ok(served);
             }
             let total_fast_path_ms = fast_path_start.elapsed().as_millis() as u64;
             if total_fast_path_ms > SLOW_REQUEST_MS {
@@ -850,10 +926,11 @@ pub async fn handle_inner(
     // disk cache, and the fast path depends on it).
     // Skip when ratings are disabled: we have no real source data to store,
     // and writing "" would erase any previously cached good data.
-    if !skip_ratings {
-        let sources = ratings::available_sources_string(&ratings_result.badges);
-        upsert_available_ratings_cached(state, &id_key, &sources, cross_ids.release_date.as_deref()).await;
-    }
+    let kept_sources = if skip_ratings {
+        None
+    } else {
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+    };
 
     // Fanart-preferred requests are served entirely by `try_fanart_path`: a
     // cached fanart render, else a cached fallback render (with fanart retried in
@@ -884,29 +961,26 @@ pub async fn handle_inner(
         }
     }
 
+    // A provider failed: rather than an image with fewer badges, serve the one
+    // from before if there is one.
+    if let Some(ref sources) = kept_sources
+        && let Some(served) = request.cached_for_sources(sources).await?
+    {
+        return Ok(Served { release_date: cross_ids.release_date, ..served });
+    }
+
     // TMDB path (default, or fanart fallback)
     let settings = &settings;
-
     let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
-    let suffix = settings_cache_suffix_with_ratings(settings, cache::ImageType::Poster, image_size, &ratings_suffix);
-    let cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
-    let cache_value = format!("{id_value}{cache_suffix}");
-    let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Poster, id_type_str, &cache_value)?;
-    let cache_key = format!("{id_type_str}/{cache_value}");
+    let slot = request.slot(&ratings_suffix)?;
 
     // Check caches (memory → filesystem)
     let release_date = cross_ids.release_date.clone();
     {
-        let id_type = id_type;
-        let id_value = id_value.to_string();
-        let cache_suffix = cache_suffix.clone();
-        let settings = settings.clone();
         let slow_cache_check_start = Instant::now();
-        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-            trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
-        }).await? {
+        if let Some(entry) = request.cached(&slot).await? {
             let total_ms = request_start.elapsed().as_millis() as u64;
             if total_ms > SLOW_REQUEST_MS {
                 tracing::warn!(
@@ -917,9 +991,10 @@ pub async fn handle_inner(
                     "slow poster request (slow path cache hit)"
                 );
             }
-            return Ok(Served { release_date, ..Served::new(entry, cache_key) });
+            return Ok(Served { release_date, ..Served::new(entry, slot.key) });
         }
     }
+    let CacheSlot { key: cache_key, path: cache_path, suffix: cache_suffix } = slot;
 
     if let Some(e) = fanart_gen_error {
         return Err(e);
@@ -1325,6 +1400,7 @@ async fn try_fanart_path(
 /// Spawn a background refresh task. The `generate` future produces
 /// `(image_bytes, release_date, image_type, cross_id_info)` on success.
 /// `cross_id` optionally provides (id_type, cache_suffix) for cross-ID cache writes.
+/// On an error the cached image stays as it is, and a later request tries again.
 fn spawn_background_refresh<F>(
     state: &AppState,
     cache_key: &str,
@@ -1364,6 +1440,11 @@ where
                 }
                 insert_rendered(&state, cache_key.clone(), bytes, rd.as_deref()).await;
             }
+            // The failure itself was logged, and until the provider is asked again
+            // this happens at every staleness check of every image it affects.
+            Err(e @ AppError::RatingsIncomplete) => {
+                tracing::debug!(key = %cache_key, "background refresh skipped: {e}");
+            }
             Err(e) => {
                 tracing::error!(error = %e, "background refresh failed");
             }
@@ -1392,8 +1473,9 @@ fn trigger_background_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            let sources = ratings::available_sources_string(&ratings_result.badges);
-            upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+                return Err(AppError::RatingsIncomplete);
+            }
         }
         let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
         let (bytes, rd, _tier, cross_ids) =
@@ -1427,8 +1509,9 @@ fn trigger_logo_backdrop_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            let sources = ratings::available_sources_string(&ratings_result.badges);
-            upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+                return Err(AppError::RatingsIncomplete);
+            }
         }
         let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
         let (bytes, _) = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value, true).await?;
@@ -1610,8 +1693,9 @@ fn trigger_episode_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Episode, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            let sources = ratings::available_sources_string(&ratings_result.badges);
-            upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+                return Err(AppError::RatingsIncomplete);
+            }
         }
         let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
         let bytes = generate_episode(&state2, &resolved, badges, &settings, image_size).await?;
@@ -2391,6 +2475,16 @@ pub async fn handle_episode_inner(
     settings.resolve_episode_defaults();
 
     let id_key = format!("{id_type_str}/{id_value}");
+    let request = ImageRequest {
+        state,
+        kind: cache::ImageType::Episode,
+        id_type,
+        id_value,
+        variant: "",
+        settings: &settings,
+        ratings_limit: settings.episode_ratings_limit,
+        image_size,
+    };
 
     // Fast path: try to reconstruct the cache key from SQLite-stored available
     // sources, avoiding external API calls entirely on cache hits.
@@ -2400,19 +2494,10 @@ pub async fn handle_episode_inner(
     } else {
         read_available_ratings_cached(state, &id_key).await
     };
-    if let Some(available) = fast_path_available {
-        let ratings_suffix = ratings::badges_suffix_from_available(&available, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
-        let suffix = settings_cache_suffix_with_ratings(&settings, cache::ImageType::Episode, image_size, &ratings_suffix);
-        let cache_value = format!("{id_value}{suffix}");
-        let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Episode, id_type_str, &cache_value)?;
-        let cache_key = format!("{id_type_str}/{cache_value}");
-
-        let cache_suffix: Arc<str> = suffix.into();
-        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-            trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
-        }).await? {
-            return Ok(Served::new(entry, cache_key));
-        }
+    if let Some(available) = fast_path_available
+        && let Some(served) = request.cached_for_sources(&available).await?
+    {
+        return Ok(served);
     }
 
     // Slow path: resolve ID and fetch ratings (no episode uplift — this IS the episode endpoint)
@@ -2423,27 +2508,31 @@ pub async fn handle_episode_inner(
     require_episode(&resolved, id_value)?;
 
     // Persist available sources for fast-path lookups.
-    if !skip_ratings {
-        let sources = ratings::available_sources_string(&ratings_result.badges);
-        upsert_available_ratings_cached(state, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+    let kept_sources = if skip_ratings {
+        None
+    } else {
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+    };
+
+    // A provider failed: rather than an image with fewer badges, serve the one
+    // from before if there is one.
+    if let Some(ref sources) = kept_sources
+        && let Some(served) = request.cached_for_sources(sources).await?
+    {
+        return Ok(Served { release_date: cross_ids.release_date, ..served });
     }
 
     let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
-    let suffix = settings_cache_suffix_with_ratings(&settings, cache::ImageType::Episode, image_size, &ratings_suffix);
-    let cache_value = format!("{id_value}{suffix}");
-    let cache_path = cache::typed_cache_path(&state.config.cache_dir, cache::ImageType::Episode, id_type_str, &cache_value)?;
-    let cache_key = format!("{id_type_str}/{cache_value}");
+    let slot = request.slot(&ratings_suffix)?;
 
     // Check caches (memory → filesystem) — may hit now if fast-path suffix
     // differed from actual badges (e.g. a rating source appeared/disappeared).
-    let cache_suffix: Arc<str> = suffix.into();
     let release_date = cross_ids.release_date.clone();
-    if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-        trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
-    }).await? {
-        return Ok(Served { release_date, ..Served::new(entry, cache_key) });
+    if let Some(entry) = request.cached(&slot).await? {
+        return Ok(Served { release_date, ..Served::new(entry, slot.key) });
     }
+    let CacheSlot { key: cache_key, path: cache_path, suffix: cache_suffix } = slot;
 
     // Request coalescing — concurrent requests for the same episode share one generation
     let rd = release_date.clone();
@@ -2531,6 +2620,16 @@ pub async fn handle_logo_backdrop_inner(
     let image_type: cache::ImageType = lb_kind.into();
 
     let id_key = format!("{id_type_str}/{id_value}");
+    let request = ImageRequest {
+        state,
+        kind,
+        id_type,
+        id_value,
+        variant: &variant,
+        settings,
+        ratings_limit: type_ratings_limit,
+        image_size,
+    };
 
     // Fast path: try to reconstruct the cache key from SQLite-stored available
     // sources, avoiding external API calls on cache hits.
@@ -2540,24 +2639,10 @@ pub async fn handle_logo_backdrop_inner(
     } else {
         read_available_ratings_cached(state, &id_key).await
     };
-    if let Some(available) = fast_path_available {
-        let ratings_suffix = ratings::badges_suffix_from_available(&available, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
-        let suffix = settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix);
-        let cache_key = format!("{id_type_str}/{id_value}{variant}{suffix}");
-        let cache_path_base = format!("{id_value}{variant}{suffix}");
-        let cache_path = cache::typed_cache_path(&state.config.cache_dir, image_type, id_type_str, &cache_path_base)?;
-
-        let lb_cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
-        {
-            let id_value = id_value.to_string();
-            let lb_cache_suffix = lb_cache_suffix.clone();
-            let settings = settings.clone();
-            if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-                trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
-            }).await? {
-                return Ok(Served::new(entry, cache_key));
-            }
-        }
+    if let Some(available) = fast_path_available
+        && let Some(served) = request.cached_for_sources(&available).await?
+    {
+        return Ok(served);
     }
 
     // Slow path: resolve ID and fetch ratings. Episodes are uplifted to
@@ -2572,32 +2657,31 @@ pub async fn handle_logo_backdrop_inner(
     // even with external_cache_only — this is an optimization index, not a
     // disk cache, and the fast path depends on it).
     // Skip when ratings are disabled: no real source data to store.
-    if !skip_ratings {
-        let sources = ratings::available_sources_string(&ratings_result.badges);
-        upsert_available_ratings_cached(state, &id_key, &sources, cross_ids.release_date.as_deref()).await;
+    let kept_sources = if skip_ratings {
+        None
+    } else {
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+    };
+
+    // A provider failed: rather than an image with fewer badges, serve the one
+    // from before if there is one.
+    if let Some(ref sources) = kept_sources
+        && let Some(served) = request.cached_for_sources(sources).await?
+    {
+        return Ok(Served { release_date: cross_ids.release_date, ..served });
     }
 
     let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
-    let suffix = settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix);
-    let cache_key = format!("{id_type_str}/{id_value}{variant}{suffix}");
-    let cache_path_base = format!("{id_value}{variant}{suffix}");
-    let cache_path = cache::typed_cache_path(&state.config.cache_dir, image_type, id_type_str, &cache_path_base)?;
+    let slot = request.slot(&ratings_suffix)?;
 
     // Check caches (memory → filesystem) — may hit if SQLite was stale but
     // the correct cache entry already exists under the updated key.
-    let lb_cache_suffix: Arc<str> = format!("{variant}{suffix}").into();
-    {
-        let id_value = id_value.to_string();
-        let lb_cache_suffix = lb_cache_suffix.clone();
-        let settings = settings.clone();
-        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
-            trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
-        }).await? {
-            return Ok(Served { release_date: cross_ids.release_date, ..Served::new(entry, cache_key) });
-        }
+    if let Some(entry) = request.cached(&slot).await? {
+        return Ok(Served { release_date: cross_ids.release_date, ..Served::new(entry, slot.key) });
     }
+    let CacheSlot { key: cache_key, path: cache_path, suffix: lb_cache_suffix } = slot;
 
     // Request coalescing — concurrent requests for the same logo/backdrop share one generation
     let generate_start = Instant::now();
@@ -2865,6 +2949,7 @@ mod tests {
             tmdb_id: Some(100),
             tvdb_id: Some(999),
             imdb_id: Some("tt1234567".into()),
+            incomplete: false,
         };
         let info = CrossIdInfo::from_resolved(&resolved, &ratings);
         assert_eq!(info.imdb_id.as_deref(), Some("tt1234567"));
@@ -2890,6 +2975,7 @@ mod tests {
             tmdb_id: Some(200),
             tvdb_id: Some(999),
             imdb_id: Some("tt2222222".into()),
+            incomplete: false,
         };
         let info = CrossIdInfo::from_resolved(&resolved, &ratings);
         // Resolved values take precedence over ratings
@@ -3123,6 +3209,7 @@ mod tests {
             tmdb_id: None,
             tvdb_id: Some(777),
             imdb_id: Some("tt9999999".into()),
+            incomplete: false,
         };
         let info = CrossIdInfo::from_resolved(&resolved, &ratings);
         // Both backfilled from ratings

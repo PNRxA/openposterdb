@@ -174,6 +174,14 @@ The in-memory cache keeps each image's release date next to its bytes, so a memo
 
 The `available_ratings` row is not rewritten when the same sources and release date were already stored within the last 10 minutes (or `RATINGS_STALE_SECS`, if shorter), so its `updated_at` can lag by that much.
 
+When a ratings provider fails (quota used up, server error, timeout), the badges it supplies are missing from the result. If the title's `available_ratings` row, whatever its age, lists a source that is missing now, the existing image is kept:
+
+- A background refresh stops before rendering. The image, its `image_meta` row and the `available_ratings` row stay as they are
+- A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
+- Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
+
+A provider that doesn't have the title (404) hasn't failed, so its badges do go away. Posters with fanart.tv as the preferred source are always looked up by the badges available now. During a failure they show fewer badges, but the complete image stays on disk and is used again afterwards.
+
 ### CDN caching
 
 When `ENABLE_CDN_REDIRECTS=true`, authenticated poster requests (`/{api_key}/...`) return a **302 redirect** to a content-addressed URL (`/c/{settings_hash}/...`) instead of serving the image directly. This is designed for deployments behind Cloudflare or another CDN:

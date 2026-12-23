@@ -8,9 +8,9 @@
 //! own solid colour, so the pixels show which one was served.
 //!
 //! One thing is seeded: TMDB's `/find` doesn't report a series' TVDB ID when
-//! asked by IMDb ID. In production that comes with MDBList's ratings, whose
-//! client can't be pointed at a mock, so for IMDb requests the ratings cache is
-//! pre-filled with what MDBList would have added.
+//! asked by IMDb ID. In production that comes with MDBList's ratings. There
+//! is no mock of MDBList here, so for IMDb requests the ratings cache is
+//! pre-filled with what it would have added.
 //!
 //! The last tests use the same mock to check when a title's images are refreshed,
 //! which depends on its release date.
