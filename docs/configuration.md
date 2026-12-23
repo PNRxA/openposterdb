@@ -55,7 +55,7 @@ Invalid or out-of-range values are logged and replaced by the default. A fanart.
 
 | Variable | Default | Description |
 |---|---|---|
-| `RATINGS_STALE_SECS` | `86400` | Min ratings cache lifetime |
+| `RATINGS_STALE_SECS` | `86400` | Min ratings cache lifetime. For released titles a quarter of the film's age is added (see [Architecture](architecture.md#staleness-and-background-refresh)) |
 | `RATINGS_MAX_AGE_SECS` | `31536000` | Film age after which ratings stop refreshing |
 | `IMAGE_STALE_SECS` | `0` | Base image cache lifetime (0 = never re-fetch) |
 | `ENABLE_CDN_REDIRECTS` | `false` | Enable content-addressed CDN redirects (see [Deployment](deployment.md#cloudflare)) |

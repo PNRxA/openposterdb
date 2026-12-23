@@ -165,14 +165,24 @@ When a poster is generated via one ID type (e.g. IMDB), the rendered image is al
 
 Cache entries are checked for staleness based on the film's release date:
 - **Unreleased / unknown**: uses `RATINGS_STALE_SECS` (default 24h)
-- **Recent films**: linearly increasing stale time from `RATINGS_STALE_SECS` to `RATINGS_MAX_AGE_SECS`
-- **Old films** (age > `RATINGS_MAX_AGE_SECS`): never stale (ratings are stable)
+- **Recent films**: `RATINGS_STALE_SECS` plus a quarter of the film's age. With the defaults that is about 3 days a week after release, 8.5 days after a month, 46 days after six months and 92 days just before a year
+- **Old films** (age > `RATINGS_MAX_AGE_SECS`): never stale (ratings are stable). An image keeps the ratings it was made with if it was made shortly before this age (from about nine months after release by default), or wasn't requested after it went stale
 
 When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. Request coalescing ensures concurrent requests for the same image share a single generation task.
 
 The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
 
 The `available_ratings` row is not rewritten when the same sources and release date were already stored within the last 10 minutes (or `RATINGS_STALE_SECS`, if shorter), so its `updated_at` can lag by that much.
+
+When a ratings provider fails (quota used up, server error, timeout), the badges it supplies are missing from the result. If the title's `available_ratings` row, whatever its age, lists a source that is missing now, the existing image is kept:
+
+- A background refresh stops before rendering. The image, its `image_meta` row and the `available_ratings` row stay as they are
+- A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
+- Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
+
+If the title itself can't be looked up because TMDB is failing, a request with an expired row is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
+
+A provider that doesn't have the title (404) hasn't failed, so its badges do go away. Posters with fanart.tv as the preferred source are always looked up by the badges available now. During a failure they show fewer badges, but the complete image stays on disk and is used again afterwards.
 
 ### CDN caching
 
@@ -192,10 +202,10 @@ The redirect response uses `Cache-Control: public, max-age=300, stale-while-reva
 | Film age | `max-age` | Why |
 |---|---|---|
 | Unreleased / unknown | `RATINGS_STALE_SECS` (default 1 day) | Ratings are volatile, may change daily |
-| Recently released | Scales linearly from 1 day to 1 year | Ratings stabilize over time |
+| Recently released | `RATINGS_STALE_SECS` plus a quarter of the film's age (1 to about 92 days by default) | Ratings stabilize over time |
 | Older than `RATINGS_MAX_AGE_SECS` (default 1 year) | 1 year | Ratings are settled |
 
-The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge nodes can serve slightly stale content while revalidating in the background. The `/c/` routes are rate-limited by IP.
+The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge nodes can serve slightly stale content while revalidating in the background. When the CDN revalidates an image that is stale at the origin too, it gets the old image and keeps it for another `max-age`, while the origin makes the new one. So behind a CDN, ratings can be older than the interval above, up to about twice as old for titles requested all the time. The `/c/` routes are rate-limited by IP.
 
 **Settings behind a hash:** The origin keeps the settings hash → settings mapping in memory for 5 minutes. When a `/c/` request is answered with an image, the settings are also stored in the `cdn_settings` table, and the image's `image_meta` row refers to them. So a `/c/` URL that has served an image keeps working at the origin after those 5 minutes and after a restart. Details:
 
@@ -239,7 +249,7 @@ Clearing one image type deletes its rows in short batches, so that image request
 A per-title purge is scoped to **rendered output**. A couple of things it deliberately does not reach, because they self-heal:
 
 - **Upstream source caches** (the TMDB/Fanart.tv image lists and aggregated ratings) are keyed by the resolved TMDB id and expire on their own short TTL (~30–60 min). A re-render right after a per-title purge may briefly reuse them, so for an immediate clean re-fetch of changed upstream art/ratings use **Clear cache** instead.
-- **Cross-ID copies** — the same title cached under a different id form (e.g. an `imdb` request and a `tmdb` request resolving to the same movie) live under a different `id_type`. A purge targets the id form you pass; purge the title under each of its ids to replace every copy. Don't rely on the alternate copy refreshing by itself: one made after the title's release normally never goes stale.
+- **Cross-ID copies** — the same title cached under a different id form (e.g. an `imdb` request and a `tmdb` request resolving to the same movie) live under a different `id_type`. A purge targets the id form you pass; purge the title under each of its ids to replace every copy. Don't rely on the alternate copy refreshing by itself: it does so only when requested after it has gone stale, which can take up to about three months (see [Staleness and background refresh](#staleness-and-background-refresh)), and never for titles older than `RATINGS_MAX_AGE_SECS`.
 
 The matching API endpoints (behind the admin auth middleware) are `POST /api/admin/cache/purge` (clear everything), `DELETE /api/admin/{posters,logos,backdrops,episodes}` (clear one kind), and `DELETE /api/admin/{posters,logos,backdrops,episodes}/{id_type}/{id_value}` (purge one title — or a single variant with `?scope=variant`, in which case `{id_value}` is the full cache value rather than the bare title id).
 

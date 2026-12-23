@@ -10,7 +10,10 @@ use zeroize::Zeroizing;
 pub struct MdblistClient {
     api_key: Arc<Zeroizing<String>>,
     http: reqwest::Client,
+    api_base: Arc<str>,
 }
+
+const MDBLIST_API_BASE: &str = "https://api.mdblist.com";
 
 #[derive(Debug, Deserialize)]
 pub struct MdblistResponse {
@@ -49,8 +52,8 @@ fn mdblist_kind(media_type: &MediaType) -> Result<&'static str, AppError> {
 }
 
 /// Build the MDBList ratings URL for an IMDb-keyed lookup.
-fn imdb_ratings_url(kind: &str, imdb_id: &str) -> String {
-    format!("https://api.mdblist.com/imdb/{kind}/{imdb_id}")
+fn imdb_ratings_url(api_base: &str, kind: &str, imdb_id: &str) -> String {
+    format!("{api_base}/imdb/{kind}/{imdb_id}")
 }
 
 /// Build the MDBList ratings URL for a TMDB-keyed lookup.
@@ -59,13 +62,20 @@ fn imdb_ratings_url(kind: &str, imdb_id: &str) -> String {
 /// cross-referenced to IMDb. The TMDB endpoint returns the same full rating set
 /// as the IMDb endpoint — including MyAnimeList — so titles with no IMDb id keep
 /// their badges instead of collapsing to the TMDB vote_average alone. (issue #14)
-fn tmdb_ratings_url(kind: &str, tmdb_id: u64) -> String {
-    format!("https://api.mdblist.com/tmdb/{kind}/{tmdb_id}")
+fn tmdb_ratings_url(api_base: &str, kind: &str, tmdb_id: u64) -> String {
+    format!("{api_base}/tmdb/{kind}/{tmdb_id}")
 }
 
 impl MdblistClient {
     pub fn new(api_key: String, http: reqwest::Client) -> Self {
-        Self { api_key: Arc::new(Zeroizing::new(api_key)), http }
+        Self { api_key: Arc::new(Zeroizing::new(api_key)), http, api_base: MDBLIST_API_BASE.into() }
+    }
+
+    /// Point API calls at a different root, e.g. a local mock server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_api_base(mut self, api_base: &str) -> Self {
+        self.api_base = api_base.into();
+        self
     }
 
     /// Fetch and deserialize an MDBList ratings response from a fully-built URL.
@@ -89,7 +99,7 @@ impl MdblistClient {
         media_type: &MediaType,
     ) -> Result<MdblistResponse, AppError> {
         let kind = mdblist_kind(media_type)?;
-        self.fetch(&imdb_ratings_url(kind, imdb_id)).await
+        self.fetch(&imdb_ratings_url(&self.api_base, kind, imdb_id)).await
     }
 
     /// Fetch ratings keyed by TMDB id. Used when a title has no IMDb id so the
@@ -100,7 +110,7 @@ impl MdblistClient {
         media_type: &MediaType,
     ) -> Result<MdblistResponse, AppError> {
         let kind = mdblist_kind(media_type)?;
-        self.fetch(&tmdb_ratings_url(kind, tmdb_id)).await
+        self.fetch(&tmdb_ratings_url(&self.api_base, kind, tmdb_id)).await
     }
 }
 
@@ -121,14 +131,14 @@ mod tests {
 
     #[test]
     fn imdb_ratings_url_format() {
-        assert_eq!(imdb_ratings_url("show", "tt2560140"), "https://api.mdblist.com/imdb/show/tt2560140");
-        assert_eq!(imdb_ratings_url("movie", "tt0111161"), "https://api.mdblist.com/imdb/movie/tt0111161");
+        assert_eq!(imdb_ratings_url(MDBLIST_API_BASE, "show", "tt2560140"), "https://api.mdblist.com/imdb/show/tt2560140");
+        assert_eq!(imdb_ratings_url(MDBLIST_API_BASE, "movie", "tt0111161"), "https://api.mdblist.com/imdb/movie/tt0111161");
     }
 
     #[test]
     fn tmdb_ratings_url_format() {
         // The TMDB fallback endpoint that restores ratings for IMDb-less titles.
-        assert_eq!(tmdb_ratings_url("show", 1429), "https://api.mdblist.com/tmdb/show/1429");
-        assert_eq!(tmdb_ratings_url("movie", 550), "https://api.mdblist.com/tmdb/movie/550");
+        assert_eq!(tmdb_ratings_url(MDBLIST_API_BASE, "show", 1429), "https://api.mdblist.com/tmdb/show/1429");
+        assert_eq!(tmdb_ratings_url(MDBLIST_API_BASE, "movie", 550), "https://api.mdblist.com/tmdb/movie/550");
     }
 }

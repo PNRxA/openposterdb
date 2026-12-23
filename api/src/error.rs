@@ -36,6 +36,10 @@ pub enum AppError {
     #[error("database error: {0}")]
     DbError(String),
 
+    /// A background refresh gave up, as the new image would lack badges.
+    #[error("a ratings provider failed, keeping the existing image")]
+    RatingsIncomplete,
+
     #[error("{0}")]
     Other(String),
 }
