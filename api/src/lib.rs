@@ -16,7 +16,7 @@ use dashmap::DashMap;
 use sea_orm::DatabaseConnection;
 use zeroize::Zeroizing;
 
-use cache::MemCacheEntry;
+use cache::{AvailableRatingsEntry, MemCacheEntry};
 use config::Config;
 use id::ResolvedId;
 use services::db::RenderSettings;
@@ -71,7 +71,7 @@ pub struct AppState {
     pub settings_hash_registry: moka::future::Cache<String, Arc<RenderSettings>>,
     /// In-memory cache for `available_ratings` SQLite lookups.
     /// Avoids hitting the database on every image request when the entry is already known.
-    pub available_ratings_cache: moka::future::Cache<String, Option<String>>,
+    pub available_ratings_cache: moka::future::Cache<String, AvailableRatingsEntry>,
     /// Purged titles waiting for their leftover files to be removed.
     pub title_sweeps: Arc<cache::TitleSweeps>,
 }
@@ -275,8 +275,9 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "duplicate column",
     ),
     (
-        "CREATE INDEX IF NOT EXISTS idx_available_ratings_updated_at ON available_ratings(updated_at)",
-        "already exists",
+        // No query filters or sorts by this column, so the index only slowed writes.
+        "DROP INDEX IF EXISTS idx_available_ratings_updated_at",
+        "no such index",
     ),
     (
         "ALTER TABLE api_key_settings ADD COLUMN poster_badge_size TEXT NOT NULL DEFAULT 'm'",

@@ -1,4 +1,4 @@
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, Set, TransactionTrait};
 use zeroize::Zeroizing;
 
 use std::collections::HashMap;
@@ -1757,6 +1757,21 @@ mod tests {
 
 // --- Admin user CRUD ---
 
+/// Begin a transaction that reads and then writes based on what it read.
+///
+/// A plain `begin()` only takes SQLite's write lock at the first write. If the
+/// transaction has read something by then, and another writer holds the lock or
+/// has committed since, SQLite fails at once with "database is locked" instead of
+/// waiting, because the data read may be out of date. Writing first, even to no
+/// rows, takes the lock up front, where the busy timeout does apply.
+pub async fn begin_write(db: &DatabaseConnection) -> Result<DatabaseTransaction, AppError> {
+    let txn = db.begin().await.map_err(|e| AppError::DbError(e.to_string()))?;
+    txn.execute_unprepared("UPDATE refresh_tokens SET id = id WHERE 0")
+        .await
+        .map_err(|e| AppError::DbError(e.to_string()))?;
+    Ok(txn)
+}
+
 pub async fn count_admin_users(db: &impl ConnectionTrait) -> Result<u64, AppError> {
     use sea_orm::PaginatorTrait;
     admin_user::Entity::find()
@@ -1796,10 +1811,7 @@ pub async fn create_first_admin_user(
 ) -> Result<admin_user::Model, AppError> {
     use sea_orm::PaginatorTrait;
 
-    let txn = db
-        .begin()
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
+    let txn = begin_write(db).await?;
 
     let count = admin_user::Entity::find()
         .count(&txn)
@@ -2277,20 +2289,223 @@ pub async fn delete_available_ratings(
     Ok(result.rows_affected)
 }
 
+/// Finds the next row of a kind that a clear should delete. The unary `+` keeps
+/// SQLite off the `image_type` index, so rows come back in rowid order.
+pub const NEXT_IMAGE_META_OF_KIND_SQL: &str = "SELECT rowid AS next_rowid FROM image_meta \
+     WHERE rowid > ? AND rowid <= ? AND +image_type = ? AND updated_at <= ? \
+     ORDER BY rowid LIMIT 1";
+
+/// Deletes one rowid range of a kind. The unary `+` keeps SQLite off the
+/// `image_type` index, which would visit every row of the kind for each range.
+pub const DELETE_IMAGE_META_BATCH_SQL: &str = "DELETE FROM image_meta \
+     WHERE rowid > ? AND rowid <= ? AND +image_type = ? AND updated_at <= ?";
+
+/// SQLite's default for `wal_autocheckpoint`, which the app leaves alone.
+const DEFAULT_WAL_AUTOCHECKPOINT: i64 = 1000;
+
+/// Run a `PRAGMA name = value`. SQLite applies these while *preparing* the
+/// statement, so it must not come from the statement cache: re-running a cached
+/// one would silently change nothing.
+async fn set_pragma(conn: &mut sqlx::SqliteConnection, name: &str, value: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!("PRAGMA {name} = {value}")).persistent(false).execute(conn).await?;
+    Ok(())
+}
+
+/// Run a WAL checkpoint and return SQLite's `(busy, log, checkpointed)` row; the
+/// last two count WAL frames, and are -1 when there is no WAL.
+///
+/// Only one connection can checkpoint at a time, and SQLite reports busy at once,
+/// ignoring the busy timeout, while another one does, as writes by requests do
+/// when the WAL is large. Wait for it, which holds no lock: deleting more in the
+/// meantime would add to the WAL faster than it can be copied out.
+async fn wal_checkpoint(conn: &mut sqlx::SqliteConnection, mode: &str) -> Result<(i64, i64, i64), sqlx::Error> {
+    const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let sql = format!("PRAGMA wal_checkpoint({mode})");
+    let start = std::time::Instant::now();
+    loop {
+        let row = sqlx::query_as(&sql).persistent(false).fetch_one(&mut *conn).await?;
+        // Busy without frame counts: it never got to start.
+        if !matches!(row, (1, -1, _)) || start.elapsed() > MAX_WAIT {
+            return Ok(row);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// Copy what the last batches wrote from the WAL into the database, and once the WAL has
+/// grown large, have the next writer start it over. Without that it keeps growing
+/// while other writers append during the checkpoints, until some request has to
+/// pay for checkpointing all of it. Returns how long the first part took, during
+/// which other writers could run. Problems are only logged: the next batch, or
+/// any later write, checkpoints again.
+async fn checkpoint_after_batches(mut conn: sqlx::pool::PoolConnection<sqlx::Sqlite>) -> std::time::Duration {
+    /// About 64 MB of WAL.
+    const RESTART_FRAMES: i64 = 16_384;
+    /// A restart copies the remaining frames with writers locked out, so leave it
+    /// for a later batch if a reader held back more than this.
+    const MAX_REMAINING_FRAMES: i64 = 4096;
+    /// A restart also waits for readers with writers locked out, so it gives up
+    /// far sooner than the usual busy timeout.
+    const RESTART_BUSY_TIMEOUT_MS: i64 = 100;
+
+    let start = std::time::Instant::now();
+    let passive = wal_checkpoint(&mut conn, "PASSIVE").await;
+    let took = start.elapsed();
+    let (log, checkpointed) = match passive {
+        Ok((_, log, checkpointed)) => (log, checkpointed),
+        Err(e) => {
+            tracing::warn!(error = %e, "WAL checkpoint failed");
+            return took;
+        }
+    };
+    if log <= RESTART_FRAMES || log - checkpointed > MAX_REMAINING_FRAMES {
+        return took;
+    }
+
+    let busy_timeout = sqlx::query_scalar::<_, i64>("PRAGMA busy_timeout")
+        .persistent(false)
+        .fetch_one(&mut *conn)
+        .await;
+    let Ok(busy_timeout) = busy_timeout else { return took };
+    if set_pragma(&mut conn, "busy_timeout", RESTART_BUSY_TIMEOUT_MS).await.is_ok() {
+        match wal_checkpoint(&mut conn, "RESTART").await {
+            Ok((0, ..)) => {}
+            Ok(_) => tracing::debug!(log, "WAL restart was blocked, retrying after the next batch"),
+            Err(e) => tracing::warn!(error = %e, "WAL restart failed"),
+        }
+    }
+    if let Err(e) = set_pragma(&mut conn, "busy_timeout", busy_timeout).await {
+        tracing::warn!(error = %e, "failed to restore busy_timeout, closing the connection");
+        let _ = conn.close().await;
+    }
+    took
+}
+
 /// Delete all `image_meta` rows of one image kind (clear-by-kind purge).
 /// Returns the number of rows removed.
+///
+/// SQLite allows one writer at a time, and a single statement over a large table
+/// would hold that lock long enough for every other write to time out. So this
+/// walks the table in rowid ranges sized to keep each statement short, pausing
+/// after each one so that waiting writers get a turn. Takes the pool itself, not
+/// any connection, because a surrounding transaction would hold the lock
+/// throughout.
+///
+/// Automatic checkpoints are off during each delete and run separately after it
+/// (see [`checkpoint_after_batches`]). They happen after the lock is released, so
+/// counting them would make a batch look slow and shrink the ranges needlessly.
+///
+/// Rows written after the clear began are kept: they describe images rendered
+/// since. An error part-way leaves the earlier batches deleted.
 pub async fn delete_image_meta_by_kind(
-    db: &impl ConnectionTrait,
+    db: &DatabaseConnection,
     image_type: crate::cache::ImageType,
 ) -> Result<u64, AppError> {
-    use crate::entity::image_meta;
-    use sea_orm::{ColumnTrait, QueryFilter};
-    let result = image_meta::Entity::delete_many()
-        .filter(image_meta::Column::ImageType.eq(image_type.db_value()))
-        .exec(db)
+    use sea_orm::{DbBackend, Statement};
+    use std::time::{Duration, Instant};
+
+    const MIN_RANGE: i64 = 100;
+    const MAX_RANGE: i64 = 20_000;
+    const MIN_PAUSE: Duration = Duration::from_millis(5);
+    /// Batches rewrite many of the same index pages, and a checkpoint copies each
+    /// page once, so sharing one between batches saves a lot of disk writes.
+    const CHECKPOINT_EVERY: u64 = 4;
+
+    let pool = db.get_sqlite_connection_pool();
+    let sqlx_err = |e: sqlx::Error| AppError::DbError(e.to_string());
+
+    let started_at = chrono::Utc::now().timestamp();
+    let db_err = |e: sea_orm::DbErr| AppError::DbError(e.to_string());
+    let statement = |sql: &str, after: i64, up_to: i64| {
+        Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            sql,
+            [after.into(), up_to.into(), image_type.db_value().into(), started_at.into()],
+        )
+    };
+
+    // `max(rowid)` of the whole table would be a single lookup, but then finding
+    // the first row, and that none are left, would scan the whole table for a kind
+    // with few or no rows. The kind's own bounds come from its index entries alone,
+    // all of which the delete has to visit anyway.
+    let bounds = db
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT min(rowid) AS min_rowid, max(rowid) AS max_rowid FROM image_meta WHERE image_type = ?",
+            [image_type.db_value().into()],
+        ))
         .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
-    Ok(result.rows_affected)
+        .map_err(db_err)?;
+    let Some(bounds) = bounds else { return Ok(0) };
+    let min_rowid: Option<i64> = bounds.try_get("", "min_rowid").map_err(db_err)?;
+    let max_rowid: Option<i64> = bounds.try_get("", "max_rowid").map_err(db_err)?;
+    let (Some(min_rowid), Some(max_rowid)) = (min_rowid, max_rowid) else { return Ok(0) };
+
+    let mut range = 1000;
+    let mut after = min_rowid.saturating_sub(1);
+    let mut deleted = 0;
+    let mut batches = 0u64;
+    while after < max_rowid {
+        // Jump to the next matching row with a read, which blocks nobody. A delete
+        // takes the write lock even when it matches nothing, so walking through
+        // gaps and other kinds' rows with deletes would keep writers waiting.
+        let next = db
+            .query_one(statement(NEXT_IMAGE_META_OF_KIND_SQL, after, max_rowid))
+            .await
+            .map_err(db_err)?;
+        let Some(next) = next else { break };
+        let next: i64 = next.try_get("", "next_rowid").map_err(db_err)?;
+
+        let first = next - 1; // can't overflow: `next` is greater than `after`
+        let last = first.saturating_add(range).min(max_rowid);
+        let mut conn = pool.acquire().await.map_err(sqlx_err)?;
+        let autocheckpoint_off = set_pragma(&mut conn, "wal_autocheckpoint", 0).await;
+        let batch_start = Instant::now();
+        let result = match autocheckpoint_off {
+            Ok(()) => {
+                sqlx::query(DELETE_IMAGE_META_BATCH_SQL)
+                    .bind(first)
+                    .bind(last)
+                    .bind(image_type.db_value())
+                    .bind(started_at)
+                    .execute(&mut *conn)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let took = batch_start.elapsed();
+        batches += 1;
+        // Restore before looking at the result: the pool hands this connection to
+        // others, which rely on automatic checkpoints.
+        let restored = set_pragma(&mut conn, "wal_autocheckpoint", DEFAULT_WAL_AUTOCHECKPOINT).await;
+        let checkpoint_took = match restored {
+            Ok(()) if result.is_ok() && (batches % CHECKPOINT_EVERY == 0 || last == max_rowid) => {
+                checkpoint_after_batches(conn).await
+            }
+            Ok(()) => Duration::ZERO,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to restore wal_autocheckpoint, closing the connection");
+                let _ = conn.close().await;
+                Duration::ZERO
+            }
+        };
+        deleted += result.map_err(sqlx_err)?.rows_affected();
+        after = last;
+
+        if took < Duration::from_millis(25) {
+            range = (range * 2).min(MAX_RANGE);
+        } else if took > Duration::from_millis(100) {
+            range = (range / 2).max(MIN_RANGE);
+        }
+        if after < max_rowid {
+            // Waiting writers poll for the lock rather than queue for it, so the
+            // gap has to be long enough for one of them to look. The checkpoint
+            // didn't hold the lock, so it counts towards the gap.
+            let gap = (took / 2).clamp(MIN_PAUSE, Duration::from_millis(100));
+            tokio::time::sleep(gap.saturating_sub(checkpoint_took).max(MIN_PAUSE)).await;
+        }
+    }
+    Ok(deleted)
 }
 
 /// Delete all `image_meta` rows (clear-all purge). Returns the number removed.

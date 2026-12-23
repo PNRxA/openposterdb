@@ -760,11 +760,11 @@ async fn purge_poster_clears_all_layers_and_spares_siblings() {
     // In-memory render cache.
     state
         .image_mem_cache
-        .insert(target_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() })
+        .insert(target_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() })
         .await;
     state
         .image_mem_cache
-        .insert(sibling_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() })
+        .insert(sibling_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() })
         .await;
     state.image_mem_cache.run_pending_tasks().await;
 
@@ -869,7 +869,7 @@ async fn purge_title_removes_files_without_a_row_in_the_background() {
 
     // Before the sweep, a leftover gets into memory and the purged one is rendered again.
     let orphan_key = "imdb/tt1_t_de@orphan";
-    let entry = MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() };
+    let entry = MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() };
     state.image_mem_cache.insert(orphan_key.into(), entry).await;
     state.title_sweeps.write(&path("tt1@i.zm"), "new".into()).await.unwrap();
 
@@ -917,7 +917,7 @@ async fn purge_all_clears_disk_db_and_memory() {
     cache::upsert_available_ratings(&state.db, "imdb/tt1", "i", None).await.unwrap();
     state
         .image_mem_cache
-        .insert("imdb/tt1@i".to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() })
+        .insert("imdb/tt1@i".to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() })
         .await;
     state.image_mem_cache.run_pending_tasks().await;
     state.fanart_negative.insert("imdb/tt1_f_en_neg".to_string(), ()).await;
@@ -1023,11 +1023,11 @@ async fn purge_poster_variant_clears_only_that_key() {
     cache::upsert_available_ratings(&state.db, "imdb/tt0111161", "imc", None).await.unwrap();
     state
         .image_mem_cache
-        .insert(target_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() })
+        .insert(target_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() })
         .await;
     state
         .image_mem_cache
-        .insert(sibling_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() })
+        .insert(sibling_key.to_string(), MemCacheEntry { bytes: vec![0u8; 4].into(), release_date: None, last_checked: Instant::now() })
         .await;
     state.image_mem_cache.run_pending_tasks().await;
     state.image_inflight.insert(target_key.to_string(), vec![0u8; 4].into()).await;

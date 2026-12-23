@@ -285,3 +285,28 @@ pub fn extract_refresh_token(set_cookie: &str) -> Option<String> {
         .and_then(|s| s.strip_prefix("refresh_token="))
         .map(|s| s.to_string())
 }
+
+/// A migrated WAL database on disk with four connections, set up as in
+/// production. Unlike the in-memory one, its connections can lock each other out.
+pub async fn file_backed_pool(dir: &tempfile::TempDir) -> sqlx::SqlitePool {
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("test.db"))
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .pragma("busy_timeout", "5000")
+        .pragma("synchronous", "NORMAL")
+        .pragma("foreign_keys", "ON");
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .min_connections(4)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    for sql in SCHEMA_SQL {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    }
+    for (sql, _) in MIGRATIONS {
+        let _ = sqlx::raw_sql(sql).execute(&pool).await;
+    }
+    pool
+}

@@ -170,6 +170,10 @@ Cache entries are checked for staleness based on the film's release date:
 
 When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. Request coalescing ensures concurrent requests for the same image share a single generation task.
 
+The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
+
+The `available_ratings` row is not rewritten when the same sources and release date were already stored within the last 10 minutes (or `RATINGS_STALE_SECS`, if shorter), so its `updated_at` can lag by that much.
+
 ### CDN caching
 
 When `ENABLE_CDN_REDIRECTS=true`, authenticated poster requests (`/{api_key}/...`) return a **302 redirect** to a content-addressed URL (`/c/{settings_hash}/...`) instead of serving the image directly. This is designed for deployments behind Cloudflare or another CDN:
@@ -218,6 +222,8 @@ The admin panel can purge cached images without touching the database volume or 
   - **This variant** removes only the single rendered entry the row represents (one exact cache key), leaving the title's other variants and its shared `available_ratings` index untouched.
 
 Each purge clears the relevant layers consistently: the in-memory render caches, the rendered files on disk, and the SQLite metadata (`image_meta` plus the title's `available_ratings` index, so the next request re-resolves its sources).
+
+Clearing one image type deletes its rows in short batches, so that image requests can still write to the database meanwhile. With millions of images the request can take a minute or more, but the clear completes even if the client disconnects. Images re-rendered during the clear keep their rows.
 
 A per-title purge is scoped to **rendered output**. A couple of things it deliberately does not reach, because they self-heal:
 

@@ -907,7 +907,28 @@ pub struct PurgeKindResponse {
 /// kinds simply re-render from their still-intact disk/DB layers (the in-memory
 /// cache is a size-bounded hot path, capped by `IMAGE_MEM_CACHE_MB`). The shared
 /// `available_ratings` index and upstream source caches are left untouched.
+///
+/// The work runs in its own task, because the request future is dropped when the
+/// client disconnects and that must not leave the clear half done.
 async fn clear_kind(
+    state: Arc<AppState>,
+    image_type: cache::ImageType,
+) -> Result<Json<PurgeKindResponse>, AppError> {
+    let task = tokio::spawn(async move {
+        let result = run_clear_kind(&state, image_type).await;
+        // Logged here because the client may be gone by now.
+        let kind = image_type.label();
+        match &result {
+            Ok(Json(cleared)) => tracing::info!(kind, meta_deleted = cleared.meta_deleted, "cleared cached images"),
+            Err(e) => tracing::error!(kind, error = %e, "failed to clear cached images"),
+        }
+        result
+    });
+    task.await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+async fn run_clear_kind(
     state: &AppState,
     image_type: cache::ImageType,
 ) -> Result<Json<PurgeKindResponse>, AppError> {
@@ -923,11 +944,14 @@ async fn clear_kind(
         }
     };
 
-    let meta_deleted = db::delete_image_meta_by_kind(&state.db, image_type).await?;
+    let meta_deleted = db::delete_image_meta_by_kind(&state.db, image_type).await;
 
+    // Even if the delete failed part-way: the files are already gone, so memory
+    // must not keep serving the images.
     state.image_mem_cache.invalidate_all();
     state.image_inflight.invalidate_all();
     state.image_mem_cache.run_pending_tasks().await;
+    let meta_deleted = meta_deleted?;
 
     Ok(Json(PurgeKindResponse {
         ok: true,
@@ -938,19 +962,19 @@ async fn clear_kind(
 }
 
 pub async fn clear_posters(State(state): State<Arc<AppState>>) -> Result<Json<PurgeKindResponse>, AppError> {
-    clear_kind(&state, cache::ImageType::Poster).await
+    clear_kind(state, cache::ImageType::Poster).await
 }
 
 pub async fn clear_logos(State(state): State<Arc<AppState>>) -> Result<Json<PurgeKindResponse>, AppError> {
-    clear_kind(&state, cache::ImageType::Logo).await
+    clear_kind(state, cache::ImageType::Logo).await
 }
 
 pub async fn clear_backdrops(State(state): State<Arc<AppState>>) -> Result<Json<PurgeKindResponse>, AppError> {
-    clear_kind(&state, cache::ImageType::Backdrop).await
+    clear_kind(state, cache::ImageType::Backdrop).await
 }
 
 pub async fn clear_episodes(State(state): State<Arc<AppState>>) -> Result<Json<PurgeKindResponse>, AppError> {
-    clear_kind(&state, cache::ImageType::Episode).await
+    clear_kind(state, cache::ImageType::Episode).await
 }
 
 /// Clear the entire image cache: all rendered files + raw downloads on disk,

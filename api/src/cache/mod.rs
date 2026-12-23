@@ -18,7 +18,38 @@ pub struct CacheEntry {
 #[derive(Clone)]
 pub struct MemCacheEntry {
     pub bytes: bytes::Bytes,
+    /// Release date stored in `image_meta` for this image. Used to work out the
+    /// CDN `max-age`, and in the staleness check when a recheck can't read the
+    /// database. Kept here so a memory hit needs no database read.
+    pub release_date: Option<std::sync::Arc<str>>,
     pub last_checked: Instant,
+}
+
+/// In-memory copy of a title's `available_ratings` row.
+#[derive(Clone, Debug)]
+pub struct AvailableRatingsEntry {
+    /// `None` when the title has no usable row (missing or too old).
+    pub sources: Option<String>,
+    /// The last successful write by this process. `None` when the entry was
+    /// loaded from the database or the write failed.
+    pub persisted: Option<PersistedRatings>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PersistedRatings {
+    pub release_date: Option<String>,
+    pub at: Instant,
+}
+
+impl AvailableRatingsEntry {
+    /// Whether this process wrote exactly these values less than `window` ago.
+    pub fn persisted_within(&self, sources: &str, release_date: Option<&str>, window: std::time::Duration) -> bool {
+        self.sources.as_deref() == Some(sources)
+            && self
+                .persisted
+                .as_ref()
+                .is_some_and(|p| p.release_date.as_deref() == release_date && p.at.elapsed() < window)
+    }
 }
 
 fn is_safe_path_component(s: &str) -> bool {
@@ -164,17 +195,25 @@ pub fn preview_path(cache_dir: &str, image_type: ImageType, suffix: &str, ext: &
 /// Read a cached file. `stale_secs = 0` means never stale.
 pub async fn read(path: &Path, stale_secs: u64) -> Option<CacheEntry> {
     let bytes = fs::read(path).await.ok()?;
-    let metadata = fs::metadata(path).await.ok()?;
-    let modified = metadata.modified().ok()?;
-    let age = SystemTime::now()
-        .duration_since(modified)
-        .unwrap_or_default()
-        .as_secs();
+    let age = file_age_secs(path).await?;
 
     Some(CacheEntry {
         bytes,
         is_stale: stale_secs > 0 && age > stale_secs,
     })
+}
+
+/// Whether a cached file is stale, judged from its metadata alone, for callers
+/// that already hold its contents. A missing file is not stale.
+/// `stale_secs = 0` means never stale, and skips the filesystem altogether.
+pub async fn is_stale(path: &Path, stale_secs: u64) -> bool {
+    stale_secs > 0 && file_age_secs(path).await.is_some_and(|age| age > stale_secs)
+}
+
+/// Seconds since a file was last modified, or `None` if it can't be read.
+async fn file_age_secs(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).await.ok()?.modified().ok()?;
+    Some(SystemTime::now().duration_since(modified).unwrap_or_default().as_secs())
 }
 
 pub async fn write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
@@ -506,13 +545,16 @@ pub async fn cleanup_staged_dirs(cache_dir: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The stored release date for a cache key, treating a failed read as no date.
 pub async fn read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Option<String> {
-    image_meta::Entity::find_by_id(cache_key)
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|m| m.release_date)
+    try_read_meta_db(db, cache_key).await.ok().flatten()
+}
+
+/// Like [`read_meta_db`], for callers that must tell a failed read apart from a
+/// missing row or date.
+pub async fn try_read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Result<Option<String>, AppError> {
+    let row = image_meta::Entity::find_by_id(cache_key).one(db).await?;
+    Ok(row.and_then(|m| m.release_date))
 }
 
 pub async fn upsert_meta_db(
