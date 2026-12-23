@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::extract::{Path, Query, State};
 use axum::http::header;
@@ -574,6 +573,9 @@ async fn image_from_cache_key(
     // Replace colons with underscores to get the filesystem filename base.
     let file_base = id_value.replace(':', "_");
     let path = cache::typed_cache_path(&state.config.cache_dir, image_type, id_type, &file_base)?;
+    if state.title_sweeps.is_purged(&path) {
+        return Err(AppError::IdNotFound(format!("Image not found: {id_type}/{id_value}")));
+    }
 
     let canonical_cache_dir = tokio::fs::canonicalize(&state.config.cache_dir)
         .await
@@ -717,20 +719,20 @@ async fn purge_title(
 
     let id_key = format!("{id_type}/{id_value}");
 
-    let purged_at = SystemTime::now();
     let rows = db::title_cache_keys(&state.db, id_type, id_value).await?;
 
     // 1. On-disk rendered variants. Skipped under EXTERNAL_CACHE_ONLY (no files
     //    exist on disk — images are served from a CDN we can't purge from here).
     //    The rows name the files, except for the few that never got a row; finding
-    //    those takes a read of the whole directory, so it is left to a sweep.
+    //    those takes a read of the whole directory, so it is left to a sweep. That
+    //    is queued first: from here on, no file from before the purge is served.
     //    Keys of the title's other kinds name no file in this kind's directory.
     let mut files_deleted = 0;
     if !state.config.external_cache_only {
+        sweep_leftover_files(state, image_type, id_type, id_value)?;
         for cache_value in rows.iter().filter_map(|(key, _)| key.split_once('/')).map(|(_, value)| value) {
             files_deleted += cache::purge_variant_file(&state.config.cache_dir, image_type, id_type, cache_value).await?;
         }
-        sweep_leftover_files(state, image_type, parsed_id_type, id_value, purged_at);
     }
 
     // 2. SQLite: this kind's rendered-variant rows, plus the title's shared
@@ -786,20 +788,18 @@ async fn purge_title(
 fn sweep_leftover_files(
     state: &AppState,
     image_type: cache::ImageType,
-    id_type: IdType,
+    id_type: &str,
     id_value: &str,
-    purged_at: SystemTime,
-) {
-    if !state.title_sweeps.add(image_type, id_type, id_value, purged_at) {
-        return;
+) -> Result<(), AppError> {
+    let path = cache::typed_cache_path(&state.config.cache_dir, image_type, id_type, id_value)?;
+    let dir = path.parent().unwrap_or(&path).to_path_buf();
+    if state.title_sweeps.add(&dir, id_value) {
+        let state = state.clone();
+        tokio::spawn(async move {
+            state.title_sweeps.run(&dir, image_type.ext(), &state.image_mem_cache).await;
+        });
     }
-    let state = state.clone();
-    tokio::spawn(async move {
-        state
-            .title_sweeps
-            .run(&state.config.cache_dir, image_type, id_type, &state.image_mem_cache)
-            .await;
-    });
+    Ok(())
 }
 
 /// Purge a single rendered variant — one exact cache key (one row in the admin

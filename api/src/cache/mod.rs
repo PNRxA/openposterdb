@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use sea_orm::*;
@@ -8,7 +9,6 @@ use tokio::fs;
 
 use crate::entity::{available_ratings, image_meta};
 use crate::error::AppError;
-use crate::id::IdType;
 
 pub struct CacheEntry {
     pub bytes: Vec<u8>,
@@ -201,27 +201,175 @@ pub fn title_file_match(cache_value: &str, id_value: &str) -> bool {
     }
 }
 
-/// How far a file's modification time may lag behind the clock: some milliseconds
-/// on Linux, up to two seconds on filesystems that store it coarsely.
-const MTIME_SLACK: Duration = Duration::from_secs(2);
+/// How long a sweep waits for more titles, so that purging many in a row takes a
+/// few directory reads instead of one each.
+const SWEEP_DELAY: Duration = Duration::from_secs(2);
 
-/// Delete the rendered files of the given logical titles under
-/// `{cache_dir}/{subdir}/{id_type}/`, except those written since the title was
-/// purged (or just before, see [`MTIME_SLACK`]). Returns the `cache_value`s of the files removed; a missing directory
-/// yields none.
+/// Purged titles whose files without an `image_meta` row are still to be
+/// removed. A purge deletes the files its rows name at once; a file can lack a row
+/// when the database was busy or replaced, and only reading the directory finds it.
+/// All titles of an id type share one directory, so that takes about half a second
+/// per million files when the OS has it cached, far longer from a slow disk. Hence
+/// it happens in the background, many titles in one pass.
 ///
-/// `titles` maps each bare id to the time of its purge. All titles of an
-/// `id_type` share one directory, so this reads the whole of it: about half a
-/// second per million files when the OS has it cached, far longer from a slow
-/// disk. Hence [`TitleSweeps`], which keeps it off the request path and does many
-/// titles in one pass.
-pub async fn sweep_title_files(
-    cache_dir: &str,
-    image_type: ImageType,
-    id_type: IdType,
-    titles: HashMap<String, SystemTime>,
-) -> Result<Vec<String>, AppError> {
-    let dir = Path::new(cache_dir).join(image_type.subdir()).join(id_type.as_str());
+/// Until then such a file must not be served, nor may a new render be mistaken for
+/// it. So rendered files are read and written through here: while its title is
+/// pending, a file counts as absent unless it was written since the purge.
+#[derive(Default)]
+pub struct TitleSweeps {
+    /// Whether `dirs` has any entry, so that nothing is locked when it has none.
+    active: AtomicBool,
+    /// Directory (`{cache_dir}/{subdir}/{id_type}`) to bare title id. A directory
+    /// is present while a sweep of it is scheduled or running.
+    dirs: Mutex<HashMap<PathBuf, Titles>>,
+}
+
+type Titles = HashMap<String, Arc<Mutex<PurgedTitle>>>;
+
+struct PurgedTitle {
+    /// Purged since the last sweep of the directory started.
+    queued: bool,
+    /// Filename bases written since the purge, and whether that write has finished.
+    written: HashMap<String, bool>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl TitleSweeps {
+    /// Queue a title of the directory `dir`. Returns true when nothing is sweeping
+    /// that directory yet, in which case the caller must start [`Self::run`].
+    #[must_use]
+    pub fn add(&self, dir: &Path, id_value: &str) -> bool {
+        let mut dirs = lock(&self.dirs);
+        let start = !dirs.contains_key(dir);
+        let title = dirs
+            .entry(dir.to_path_buf())
+            .or_default()
+            .entry(id_value.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(PurgedTitle { queued: true, written: HashMap::new() })));
+        let mut title = lock(title);
+        title.queued = true;
+        title.written.retain(|_, finished| !*finished);
+        self.active.store(true, Ordering::Release);
+        start
+    }
+
+    /// The pending titles that the rendered file `path` belongs to, and its filename base.
+    fn titles_of<'a>(&self, path: &'a Path) -> Option<(Vec<Arc<Mutex<PurgedTitle>>>, &'a str)> {
+        if !self.active.load(Ordering::Acquire) {
+            return None;
+        }
+        let base = path.file_stem()?.to_str()?;
+        let dirs = lock(&self.dirs);
+        let titles = dirs.get(path.parent()?)?;
+        // The ids that `title_file_match` accepts, looked up rather than searched for.
+        let ends = base.match_indices(['_', '@']).map(|(end, _)| end).chain([base.len()]);
+        Some((ends.filter_map(|end| titles.get(&base[..end]).cloned()).collect(), base))
+    }
+
+    /// Whether the rendered file `path`, if there is one, dates from before a purge
+    /// of its title and only awaits removal.
+    pub fn is_purged(&self, path: &Path) -> bool {
+        self.titles_of(path).is_some_and(|(titles, base)| {
+            titles.iter().any(|title| lock(title).written.get(base) != Some(&true))
+        })
+    }
+
+    /// [`read`] a rendered file, unless it [`is purged`](Self::is_purged).
+    pub async fn read(&self, path: &Path, stale_secs: u64) -> Option<CacheEntry> {
+        if self.is_purged(path) {
+            return None;
+        }
+        read(path, stale_secs).await
+    }
+
+    /// Write a rendered file, keeping it safe from a sweep of its title.
+    pub async fn write(self: &Arc<Self>, path: &Path, bytes: bytes::Bytes) -> Result<(), AppError> {
+        let sweeps = self.clone();
+        let path = path.to_path_buf();
+        // One blocking task, which runs to its end even if the request is dropped.
+        tokio::task::spawn_blocking(move || {
+            let pending = sweeps.titles_of(&path);
+            let mark = |finished: Option<bool>| {
+                if let Some((titles, base)) = &pending {
+                    for title in titles {
+                        let written = &mut lock(title).written;
+                        match finished {
+                            Some(finished) => written.insert((*base).to_owned(), finished),
+                            None => written.remove(*base),
+                        };
+                    }
+                }
+            };
+            mark(Some(false));
+            let result = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, &bytes));
+            mark(result.is_ok().then_some(true));
+            result.map_err(AppError::Io)
+        })
+        .await
+        .map_err(|e| AppError::Other(format!("cache write panicked: {e}")))?
+    }
+
+    /// Sweep one directory until no titles are queued for it. `ext` is that of its
+    /// images. A file read into `mem_cache` just before its title was purged is
+    /// dropped from there too.
+    pub async fn run(&self, dir: &Path, ext: &'static str, mem_cache: &moka::future::Cache<String, MemCacheEntry>) {
+        let id_type = dir.file_name().unwrap_or_default().to_string_lossy();
+        loop {
+            tokio::time::sleep(SWEEP_DELAY).await;
+            match sweep_title_files(dir, ext, self.begin(dir)).await {
+                Ok(removed) => {
+                    for cache_value in removed {
+                        mem_cache.invalidate(&format!("{id_type}/{cache_value}")).await;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, dir = %dir.display(), "failed to sweep files of purged titles"),
+            }
+            if self.finish(dir) {
+                return;
+            }
+        }
+    }
+
+    /// The titles for a sweep of `dir` that starts now.
+    fn begin(&self, dir: &Path) -> Titles {
+        let titles = lock(&self.dirs).get(dir).cloned().unwrap_or_default();
+        for title in titles.values() {
+            lock(title).queued = false;
+        }
+        titles
+    }
+
+    /// Forget the titles that the sweep of `dir` has dealt with: all but those purged
+    /// again meanwhile, and those with a write under way, whose file may still be the
+    /// old one. Returns true if none are left, which ends the sweep.
+    fn finish(&self, dir: &Path) -> bool {
+        let mut dirs = lock(&self.dirs);
+        if let Some(titles) = dirs.get_mut(dir) {
+            titles.retain(|_, title| {
+                let title = lock(title);
+                title.queued || title.written.values().any(|finished| !finished)
+            });
+            if !titles.is_empty() {
+                return false;
+            }
+            dirs.remove(dir);
+        }
+        self.active.store(!dirs.is_empty(), Ordering::Release);
+        true
+    }
+}
+
+/// Delete the files of the given purged titles in `dir`, except those written since
+/// the purge. Returns the filename bases of the files removed; a missing directory
+/// yields none.
+async fn sweep_title_files(dir: &Path, ext: &'static str, titles: Titles) -> Result<Vec<String>, AppError> {
+    let dir = dir.to_path_buf();
     // One blocking task, since `tokio::fs` changes threads every few entries.
     tokio::task::spawn_blocking(move || {
         let entries = match std::fs::read_dir(&dir) {
@@ -229,91 +377,30 @@ pub async fn sweep_title_files(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(AppError::Io(e)),
         };
-        let ext_suffix = format!(".{}", image_type.ext());
         let mut removed = Vec::new();
         for entry in entries {
-            let entry = entry?;
-            let file_name = entry.file_name();
+            let file_name = entry?.file_name();
             let Some(name) = file_name.to_str() else { continue };
             // Only consider this kind's image files; skips subdirectories/stray files.
-            let Some(base) = name.strip_suffix(&ext_suffix) else { continue };
-            let Some((_, purged_at)) = titles.iter().find(|(id, _)| title_file_match(base, id)) else { continue };
-            let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-            match entry.metadata().and_then(|m| m.modified()) {
-                Ok(modified) if modified + MTIME_SLACK >= *purged_at => continue,
-                Err(e) if gone(&e) => continue,
-                _ => {}
-            }
-            match std::fs::remove_file(entry.path()) {
-                Ok(()) => removed.push(base.to_string()),
-                Err(e) if gone(&e) => {}
-                Err(e) => return Err(AppError::Io(e)),
+            let Some(base) = name.strip_suffix(ext).and_then(|name| name.strip_suffix('.')) else { continue };
+            for (_, title) in titles.iter().filter(|(id, _)| title_file_match(base, id)) {
+                // Held while deleting, so that a new render of this title is written
+                // either before (and is spared) or after.
+                let title = lock(title);
+                if title.written.contains_key(base) {
+                    continue;
+                }
+                match std::fs::remove_file(dir.join(name)) {
+                    Ok(()) => removed.push(base.to_string()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(AppError::Io(e)),
+                }
             }
         }
         Ok(removed)
     })
     .await
     .map_err(|e| AppError::Other(format!("title sweep panicked: {e}")))?
-}
-
-/// How long a sweep waits for more titles, so that purging many in a row takes a
-/// few directory reads instead of one each.
-const SWEEP_DELAY: Duration = Duration::from_secs(2);
-
-type SweepDir = (ImageType, IdType);
-
-/// Purged titles whose files without an `image_meta` row are still to be
-/// removed. A purge deletes the files its rows name at once; a file can lack a row
-/// when the database was busy or replaced, and only reading the directory finds it.
-#[derive(Default)]
-pub struct TitleSweeps {
-    /// An entry exists while a sweep of that directory is scheduled or running.
-    pending: Mutex<HashMap<SweepDir, HashMap<String, SystemTime>>>,
-}
-
-impl TitleSweeps {
-    /// Queue a title purged at `purged_at`. Returns true when nothing is sweeping
-    /// that directory yet, in which case the caller must start [`Self::run`].
-    #[must_use]
-    pub fn add(&self, image_type: ImageType, id_type: IdType, id_value: &str, purged_at: SystemTime) -> bool {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let start = !pending.contains_key(&(image_type, id_type));
-        pending.entry((image_type, id_type)).or_default().insert(id_value.to_string(), purged_at);
-        start
-    }
-
-    /// Titles queued since the last call, or `None` (ending the sweep) if there are none.
-    fn take(&self, dir: SweepDir) -> Option<HashMap<String, SystemTime>> {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let titles = pending.get_mut(&dir).map(std::mem::take).filter(|titles| !titles.is_empty());
-        if titles.is_none() {
-            pending.remove(&dir);
-        }
-        titles
-    }
-
-    /// Sweep one directory until no titles are queued for it. A file read back
-    /// into `mem_cache` before it was removed is dropped from there too.
-    pub async fn run(
-        &self,
-        cache_dir: &str,
-        image_type: ImageType,
-        id_type: IdType,
-        mem_cache: &moka::future::Cache<String, MemCacheEntry>,
-    ) {
-        loop {
-            tokio::time::sleep(SWEEP_DELAY).await;
-            let Some(titles) = self.take((image_type, id_type)) else { return };
-            match sweep_title_files(cache_dir, image_type, id_type, titles).await {
-                Ok(removed) => {
-                    for cache_value in removed {
-                        mem_cache.invalidate(&format!("{}/{cache_value}", id_type.as_str())).await;
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, kind = image_type.label(), "failed to sweep files of purged titles"),
-            }
-        }
-    }
 }
 
 /// Delete a single rendered-variant file:
@@ -348,7 +435,7 @@ const PURGE_PREFIX: &str = ".purging.";
 /// A process-unique token for staged-removal directory names. Combines wall
 /// time with a monotonic counter so concurrent clear-alls never collide.
 fn purge_stamp() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -854,5 +941,102 @@ mod tests {
         assert!(!title_file_match("tt124@imc", "tt123"));
         // Unrelated value.
         assert!(!title_file_match("tt999@imc", "tt123"));
+    }
+
+    fn poster(dir: &Path, value: &str) -> PathBuf {
+        dir.join(format!("{value}.jpg"))
+    }
+
+    #[tokio::test]
+    async fn purged_file_counts_as_absent_until_rendered_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let sweeps = Arc::new(TitleSweeps::default());
+        let (old, other) = (poster(dir, "tt1@i.zm"), poster(dir, "tt12@i.zm"));
+        for path in [&old, &other] {
+            std::fs::write(path, b"old").unwrap();
+            assert!(sweeps.read(path, 0).await.is_some(), "nothing purged");
+        }
+
+        assert!(sweeps.add(dir, "tt1"), "starts the sweep");
+        assert!(sweeps.read(&old, 0).await.is_none());
+        assert!(sweeps.read(&other, 0).await.is_some(), "another title");
+        sweeps.write(&old, "new".into()).await.unwrap();
+        assert_eq!(sweeps.read(&old, 0).await.unwrap().bytes, b"new");
+
+        assert!(!sweeps.add(dir, "tt1"), "joins the sweep");
+        assert!(sweeps.is_purged(&old), "purged again");
+    }
+
+    #[tokio::test]
+    async fn purge_stays_in_effect_until_its_sweep_has_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let sweeps = Arc::new(TitleSweeps::default());
+        let (one, two) = (poster(dir, "tt1@i"), poster(dir, "tt2@i"));
+        for path in [&one, &two] {
+            std::fs::write(path, b"old").unwrap();
+        }
+
+        assert!(sweeps.add(dir, "tt1"));
+        let titles = sweeps.begin(dir);
+        assert!(sweeps.is_purged(&one), "being swept");
+        assert!(!sweeps.add(dir, "tt2"), "queued during the sweep");
+        assert_eq!(sweep_title_files(dir, "jpg", titles).await.unwrap(), ["tt1@i"]);
+        assert!(!sweeps.finish(dir), "tt2 is left");
+        assert!(two.exists() && sweeps.is_purged(&two));
+
+        let titles = sweeps.begin(dir);
+        assert_eq!(sweep_title_files(dir, "jpg", titles).await.unwrap(), ["tt2@i"]);
+        assert!(sweeps.finish(dir));
+        assert!(!sweeps.active.load(Ordering::Acquire), "no more locking");
+        assert!(sweeps.add(dir, "tt1"), "starts a new sweep");
+    }
+
+    /// A file being written may still hold the old image, so its title stays pending.
+    #[tokio::test]
+    async fn sweep_waits_for_a_write_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let sweeps = Arc::new(TitleSweeps::default());
+        let path = poster(dir, "tt1@i");
+        std::fs::write(&path, b"old").unwrap();
+        assert!(sweeps.add(dir, "tt1"));
+
+        let mark = |finished| {
+            let (titles, base) = sweeps.titles_of(&path).unwrap();
+            lock(&titles[0]).written.insert(base.to_owned(), finished);
+        };
+        mark(false);
+        assert!(sweep_title_files(dir, "jpg", sweeps.begin(dir)).await.unwrap().is_empty());
+        assert!(!sweeps.finish(dir));
+        assert!(sweeps.is_purged(&path));
+        mark(true);
+        assert!(!sweeps.is_purged(&path));
+        assert!(sweeps.finish(dir));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sweep_never_deletes_a_file_written_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let sweeps = Arc::new(TitleSweeps::default());
+        let paths: Vec<_> = (0..200).map(|n| poster(dir, &format!("tt1@{n}"))).collect();
+        for _ in 0..10 {
+            for path in &paths {
+                std::fs::write(path, b"old").unwrap();
+            }
+            let _ = sweeps.add(dir, "tt1");
+            let titles = sweeps.begin(dir);
+            let dir = dir.to_path_buf();
+            let sweep = tokio::spawn(async move { sweep_title_files(&dir, "jpg", titles).await });
+            for path in &paths {
+                sweeps.write(path, "new".into()).await.unwrap();
+            }
+            sweep.await.unwrap().unwrap();
+            for path in &paths {
+                assert_eq!(std::fs::read(path).unwrap(), b"new");
+            }
+        }
     }
 }

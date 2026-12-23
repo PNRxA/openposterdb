@@ -867,11 +867,11 @@ async fn purge_title_removes_files_without_a_row_in_the_background() {
     assert!(!path("tt1@legacy").exists());
     purge("tt2").await; // joins the sweep already scheduled
 
-    // Before the sweep, a leftover is read back into memory and the purged one rendered again.
+    // Before the sweep, a leftover gets into memory and the purged one is rendered again.
     let orphan_key = "imdb/tt1_t_de@orphan";
     let entry = MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() };
     state.image_mem_cache.insert(orphan_key.into(), entry).await;
-    cache::write(&path("tt1@i.zm"), b"new").await.unwrap();
+    state.title_sweeps.write(&path("tt1@i.zm"), "new".into()).await.unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while path("tt1_t_de@orphan").exists() || path("tt2@orphan").exists() || state.image_mem_cache.contains_key(orphan_key) {
