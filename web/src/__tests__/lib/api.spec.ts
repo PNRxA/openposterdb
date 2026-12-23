@@ -203,6 +203,20 @@ describe('api', () => {
     expect(options.method).toBe('POST')
   })
 
+  it.each([
+    ['posters', adminApi.renderPoster],
+    ['logos', adminApi.renderLogo],
+    ['backdrops', adminApi.renderBackdrop],
+    ['episodes', adminApi.renderEpisode],
+  ])('renders %s by their encoded key', async (path, render) => {
+    const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    await render('imdb/tt1%40i.zm')
+    const [url, options] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`/api/admin/${path}/imdb/tt1%40i.zm/render`)
+    expect(options.method).toBe('POST')
+  })
+
   it('adminApi.clearPosters calls DELETE on the posters collection', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)

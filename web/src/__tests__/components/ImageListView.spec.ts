@@ -54,6 +54,7 @@ function makeMocks() {
     listFn: vi.fn(),
     imageFn: vi.fn(),
     thumbFn: vi.fn().mockResolvedValue({ ok: false, status: 404 }),
+    renderFn: vi.fn(),
     fetchFn: vi.fn(),
     deleteFn: vi.fn(),
     clearAllFn: vi.fn(),
@@ -84,6 +85,7 @@ function mountView(mocks: ReturnType<typeof makeMocks>, kind: Kind = 'poster', r
       listFn: mocks.listFn,
       imageFn: mocks.imageFn,
       thumbFn: mocks.thumbFn,
+      renderFn: mocks.renderFn,
       fetchFn: mocks.fetchFn,
       deleteFn: mocks.deleteFn,
       clearAllFn: mocks.clearAllFn,
@@ -858,12 +860,39 @@ describe('ImageListView', () => {
   it('previews a row by its key', async () => {
     const mocks = makeMocks()
     mocks.listFn.mockResolvedValue(ok(list(['imdb/tt1@i.zm'])))
-    mocks.imageFn.mockResolvedValue({ ok: false, status: 404 })
+    mocks.imageFn.mockResolvedValue(new Response(null, { status: 404 }))
     const wrapper = mountView(mocks)
     await flushPromises()
     await button(wrapper, 'View poster').trigger('click')
     await flushPromises()
     expect(mocks.imageFn).toHaveBeenCalledWith('imdb/tt1%40i.zm')
     expect(wrapper.get('[role="dialog"]').text()).toContain('This poster is not stored on the server.')
+  })
+
+  it.each([
+    ['', 'View poster'],
+    ['?view=grid', 'View poster tt1'],
+  ])('opens an image that is not in memory, without asking for its thumbnail (%s)', async (query, label) => {
+    const mocks = makeMocks()
+    const response = list(['imdb/tt1@i.zm'])
+    mocks.listFn.mockResolvedValue(ok({ ...response, items: [{ ...response.items[0], in_memory: false }] }))
+    mocks.imageFn.mockResolvedValue({
+      ok: false,
+      status: 404,
+      headers: new Headers(),
+      json: async () => ({ external_cache_only: true, cdn_url: null, created_at: null }),
+    })
+    mocks.renderFn.mockResolvedValue({ ok: false, status: 400, json: async () => ({ error: 'too old to make again' }) })
+    const router = makeRouter()
+    await router.push(`/admin/posters${query}`)
+    const wrapper = mountView(mocks, 'poster', router)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Open to load')
+    expect(mocks.thumbFn).not.toHaveBeenCalled()
+
+    await button(wrapper, label).trigger('click')
+    await flushPromises()
+    expect(mocks.renderFn).toHaveBeenCalledWith('imdb/tt1%40i.zm')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('too old to make again')
   })
 })

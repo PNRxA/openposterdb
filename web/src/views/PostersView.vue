@@ -9,6 +9,7 @@ import ImageListView from '@/components/ImageListView.vue'
     :list-fn="adminApi.getPosters"
     :image-fn="adminApi.getPosterImage"
     :thumb-fn="adminApi.getPosterThumb"
+    :render-fn="adminApi.renderPoster"
     :fetch-fn="adminApi.fetchPoster"
     :delete-fn="adminApi.purgePoster"
     :clear-all-fn="adminApi.clearPosters"

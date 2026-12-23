@@ -10,6 +10,7 @@ use tracing_subscriber::EnvFilter;
 use openposterdb_api::cache::MemCacheEntry;
 use openposterdb_api::config::Config;
 use openposterdb_api::handlers;
+use openposterdb_api::image::cdn;
 use openposterdb_api::services::db;
 use openposterdb_api::services::fanart::FanartClient;
 use openposterdb_api::services::image_download::ImageDownloadLimits;
@@ -297,6 +298,11 @@ async fn main() {
         .time_to_live(Duration::from_secs(300))
         .build();
 
+    let cdn_settings_ids = moka::future::Cache::builder()
+        .max_capacity(10_000)
+        .time_to_live(Duration::from_secs(24 * 3600))
+        .build();
+
     let available_ratings_cache = moka::future::Cache::builder()
         .max_capacity(50_000)
         .time_to_live(Duration::from_secs(3600))
@@ -353,6 +359,7 @@ async fn main() {
         render_semaphore,
         cross_id_semaphore,
         settings_hash_registry,
+        cdn_settings_ids,
         available_ratings_cache,
         title_sweeps: Default::default(),
         config: config.clone(),
@@ -374,6 +381,20 @@ async fn main() {
                 {
                     tracing::warn!(error = %e, "failed to batch update last_used_at");
                 }
+            }
+        });
+    }
+
+    // Remove stored CDN settings that nothing needs any more
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut cleanup = db::CdnSettingsCleanup::default();
+            let mut interval = tokio::time::interval(Duration::from_secs(600));
+            interval.tick().await; // skip immediate first tick
+            loop {
+                interval.tick().await;
+                cdn::clean_up_settings(&state, &mut cleanup).await;
             }
         });
     }

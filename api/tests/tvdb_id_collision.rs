@@ -197,14 +197,14 @@ fn assert_opaque_colour(bytes: &[u8], rgb: [u8; 3], what: &str) {
 #[tokio::test]
 async fn poster_endpoint_prefers_series_for_colliding_tvdb_id() {
     let (state, _dir) = setup().await;
-    let (bytes, _) = serve::handle_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes, .. } = serve::handle_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
     assert_centre(&bytes, GREEN, "tvdb/79168 poster should be Friends");
 }
 
 #[tokio::test]
 async fn episode_endpoint_prefers_episode_for_colliding_tvdb_id() {
     let (state, _dir) = setup().await;
-    let (bytes, _) = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes, .. } = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
     assert_centre(&bytes, BLUE, "tvdb/79168 episode should be the Quantum Leap S4E1 still");
 }
 
@@ -212,25 +212,25 @@ async fn episode_endpoint_prefers_episode_for_colliding_tvdb_id() {
 async fn poster_and_episode_endpoints_share_state_without_crosstalk() {
     let (state, _dir) = setup().await;
     // Episode first, so its resolution is cached before the poster request.
-    let (ep, _) = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes: ep, .. } = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
     assert_centre(&ep, BLUE, "episode");
-    let (poster, _) = serve::handle_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes: poster, .. } = serve::handle_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
     assert_centre(&poster, GREEN, "poster after episode");
-    let (ep, _) = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes: ep, .. } = serve::handle_episode_inner(&state, "tvdb", "79168.jpg", settings(), None).await.unwrap();
     assert_centre(&ep, BLUE, "episode after poster");
 }
 
 #[tokio::test]
 async fn poster_endpoint_still_uplifts_non_colliding_tvdb_episode_id() {
     let (state, _dir) = setup().await;
-    let (bytes, _) = serve::handle_inner(&state, "tvdb", "555.jpg", settings(), None).await.unwrap();
+    let serve::Served { bytes, .. } = serve::handle_inner(&state, "tvdb", "555.jpg", settings(), None).await.unwrap();
     assert_centre(&bytes, RED, "tvdb/555 poster should be the parent series (Quantum Leap)");
 }
 
 #[tokio::test]
 async fn logo_endpoint_prefers_series_for_colliding_tvdb_id() {
     let (state, _dir) = setup().await;
-    let (bytes, _) =
+    let serve::Served { bytes, .. } =
         serve::handle_logo_backdrop_inner(&state, "tvdb", "79168.png", &settings(), LogoBackdropKind::Logo, None).await.unwrap();
     assert_opaque_colour(&bytes, GREEN, "tvdb/79168 logo should be Friends");
 }
@@ -238,7 +238,7 @@ async fn logo_endpoint_prefers_series_for_colliding_tvdb_id() {
 #[tokio::test]
 async fn backdrop_endpoint_prefers_series_for_colliding_tvdb_id() {
     let (state, _dir) = setup().await;
-    let (bytes, _) =
+    let serve::Served { bytes, .. } =
         serve::handle_logo_backdrop_inner(&state, "tvdb", "79168.jpg", &settings(), LogoBackdropKind::Backdrop, None).await.unwrap();
     assert_centre(&bytes, GREEN, "tvdb/79168 backdrop should be Friends");
 }

@@ -177,7 +177,7 @@ async fn series_without_tvdb_id_skips_fanart_and_serves_tmdb_art() {
     let (state, requested, _dir) = setup().await;
     let id = format!("series-{NO_TVDB_TMDB}");
 
-    let (bytes, _) = serve::handle_inner(
+    let serve::Served { bytes, .. } = serve::handle_inner(
         &state,
         "tmdb",
         &format!("{id}.jpg"),
@@ -219,7 +219,7 @@ async fn series_without_tvdb_id_skips_fanart_and_serves_tmdb_art() {
 async fn series_with_tvdb_id_uses_fanart() {
     let (state, requested, _dir) = setup().await;
 
-    let (bytes, _) = serve::handle_inner(
+    let serve::Served { bytes, .. } = serve::handle_inner(
         &state,
         "tmdb",
         &format!("series-{WITH_TVDB_TMDB}.jpg"),
@@ -244,7 +244,7 @@ async fn series_with_tvdb_id_uses_fanart() {
 async fn failed_tvdb_id_lookup_is_a_transient_fanart_failure() {
     let (state, requested, _dir) = setup().await;
 
-    let (bytes, _) = serve::handle_inner(
+    let serve::Served { bytes, .. } = serve::handle_inner(
         &state,
         "imdb",
         &format!("{IMDB_ID}.jpg"),

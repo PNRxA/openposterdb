@@ -79,4 +79,55 @@ describe('ImageThumb', () => {
     finish.forEach((done) => done())
     await flushPromises()
   })
+
+  describe('without image files on the server', () => {
+    const OPEN = '[data-testid="thumb-open-to-load"]'
+
+    it('makes no request for an image that is not in memory', async () => {
+      const load = vi.fn()
+      const wrapper = mount(ImageThumb, { props: { ...props, load, inMemory: false } })
+      await flushPromises()
+      expect(load).not.toHaveBeenCalled()
+      expect(wrapper.get(OPEN).text()).toBe('Open to load')
+      expect(wrapper.get(OPEN).attributes('title')).toContain('Open to load')
+      expect(wrapper.find('[data-testid="thumb-missing"]').exists()).toBe(false)
+    })
+
+    it('says the same when the image has left the memory since', async () => {
+      const load = vi.fn().mockResolvedValue({ ok: false, status: 404 })
+      const wrapper = mount(ImageThumb, { props: { ...props, load, inMemory: true } })
+      expect(wrapper.find(OPEN).exists()).toBe(false)
+      await flushPromises()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(wrapper.find(OPEN).exists()).toBe(true)
+    })
+
+    it('still reports other errors as such', async () => {
+      const load = vi.fn().mockResolvedValue({ ok: false, status: 500 })
+      const wrapper = mount(ImageThumb, { props: { ...props, load, inMemory: true } })
+      await flushPromises()
+      expect(wrapper.find(OPEN).exists()).toBe(false)
+      expect(wrapper.find('[data-testid="thumb-missing"]').exists()).toBe(true)
+    })
+
+    it('loads once the image is in memory, and keeps it when it leaves again', async () => {
+      const load = vi.fn().mockResolvedValue(image())
+      const wrapper = mount(ImageThumb, { props: { ...props, load, inMemory: false } })
+      await wrapper.setProps({ inMemory: true })
+      await flushPromises()
+      expect(wrapper.get('img').attributes('src')).toBe('blob:1')
+
+      await wrapper.setProps({ inMemory: false })
+      await flushPromises()
+      expect(wrapper.find('img').exists()).toBe(true)
+      expect(load).toHaveBeenCalledTimes(1)
+
+      // New bytes under the same key: the old picture would be wrong.
+      await wrapper.setProps({ version: 2 })
+      await flushPromises()
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(wrapper.find(OPEN).exists()).toBe(true)
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+    })
+  })
 })

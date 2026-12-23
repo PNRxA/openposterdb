@@ -230,7 +230,7 @@ async fn cdn_endpoint_unknown_hash_returns_404() {
 }
 
 #[tokio::test]
-async fn cdn_endpoint_404_has_short_cache_ttl() {
+async fn cdn_endpoint_unknown_hash_has_short_cache_ttl() {
     let (app, _state) = setup_cdn_app().await;
 
     let req = Request::builder()
@@ -243,7 +243,7 @@ async fn cdn_endpoint_404_has_short_cache_ttl() {
 
     let cc = res.headers().get("cache-control").unwrap().to_str().unwrap();
     assert!(cc.contains("public"), "404 should be publicly cacheable: {cc}");
-    assert!(cc.contains("max-age=3600"), "404 should cache for 1 hour: {cc}");
+    assert_eq!(cc, "public, max-age=60", "the next redirect can make the hash known");
 }
 
 #[tokio::test]

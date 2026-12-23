@@ -39,6 +39,7 @@ const props = defineProps<{
   listFn: ImageListFn
   imageFn: (key: string) => Promise<Response>
   thumbFn: (key: string) => Promise<Response>
+  renderFn: (key: string) => Promise<Response>
   fetchFn: FetchFn
   deleteFn: DeleteFn
   clearAllFn: () => Promise<Response>
@@ -304,13 +305,14 @@ function openClearAll() {
       </Button>
     </nav>
 
-    <PreviewDialog v-model:open="previewOpen" :kind="kind" :target="previewTarget" :image-fn="imageFn" />
+    <PreviewDialog v-model:open="previewOpen" :kind="kind" :target="previewTarget" :image-fn="imageFn" :render-fn="renderFn" />
     <FetchDialog v-model:open="fetchOpen" :kind="kind" :fetch-fn="fetchFn" @fetched="openPreview" />
     <ClearAllDialog
       v-model:open="clearAllOpen"
       :kind="kind"
       :total="cachedTotal"
       :filtered="isFiltered"
+      :rows="rows"
       :clear-all-fn="clearAllFn"
       @cleared="onCleared"
     />

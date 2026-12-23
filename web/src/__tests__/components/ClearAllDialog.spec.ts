@@ -67,9 +67,18 @@ describe('ClearAllDialog', () => {
     await confirm()
     expect(buttons()).toEqual(['Cancel', 'Clear posters'])
 
-    finish({ ok: true, json: () => Promise.resolve({ meta_deleted: 2 }) })
+    finish({ ok: true, json: () => Promise.resolve({ meta_deleted: 2, external_cache_only: false }) })
     await flushPromises()
     expect(dialog()).toBeNull()
     expect(wrapper.emitted('cleared')).toEqual([['Cleared 2 cached posters.']])
+  })
+
+  it('says afterwards that the CDN keeps its copies, also without rows that tell', async () => {
+    await confirm()
+    finish({ ok: true, json: () => Promise.resolve({ meta_deleted: 2, external_cache_only: true }) })
+    await flushPromises()
+    expect(wrapper.emitted('cleared')).toEqual([
+      ['Cleared 2 cached posters. The CDN keeps its old copies until they expire or are purged there.'],
+    ])
   })
 })

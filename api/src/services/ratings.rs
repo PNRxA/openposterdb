@@ -480,6 +480,12 @@ pub fn exclude_cache_token(exclude: &str) -> String {
 /// Canonical order of all rating sources, used for deterministic cache keys.
 const CANONICAL_ORDER: &[&str] = &["mal", "imdb", "lb", "rt", "rta", "mc", "tmdb", "trakt", "mdblist", "ebert"];
 
+/// A comma-separated list of source keys without spaces and unknown keys. It has
+/// the same effect as the original.
+pub fn normalize_sources(list: &str) -> String {
+    parse_order(list).iter().map(|source| source.key()).collect::<Vec<_>>().join(",")
+}
+
 /// Parse a comma-separated order string into a vec of known `RatingSource`s.
 fn parse_order(order: &str) -> Vec<RatingSource> {
     order

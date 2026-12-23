@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::header;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::cache;
+use crate::cache::{self, MemCacheEntry};
 use crate::error::AppError;
 use crate::id::IdType;
-use crate::image::generate;
+use crate::image::{cache_key, cdn, generate};
 use crate::image::serve::{self, LogoBackdropKind};
 use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, ImageMetaFilter, ImageMetaSort, ImageSize, LabelStyle, BadgePosition, ImageSource, PosterFit, SortOrder};
 use crate::AppState;
@@ -111,6 +111,10 @@ pub struct ImageMetaItem {
     pub release_date: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Whether the image is in memory and so can be shown at once. Only with
+    /// `EXTERNAL_CACHE_ONLY`; without it the images are on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_memory: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +139,7 @@ async fn list_images(
     let items = items
         .into_iter()
         .map(|m| ImageMetaItem {
+            in_memory: state.config.external_cache_only.then(|| state.image_mem_cache.contains_key(&m.cache_key)),
             cache_key: m.cache_key,
             release_date: m.release_date,
             created_at: m.created_at,
@@ -506,8 +511,8 @@ pub async fn fetch_poster(
         .await
         .map_err(|e| AppError::Other(e.to_string()))?;
 
-    let (bytes, _) = serve::handle_inner(&state, &id_type, &id_value, (*settings).clone(), None).await?;
-    Ok(serve::image_response(bytes, "image/jpeg"))
+    let served = serve::handle_inner(&state, &id_type, &id_value, (*settings).clone(), None).await?;
+    Ok(serve::image_response(served.bytes, "image/jpeg"))
 }
 
 // --- Logos ---
@@ -591,8 +596,8 @@ pub async fn fetch_episode(
         .await
         .map_err(|e| AppError::Other(e.to_string()))?;
 
-    let (bytes, _) = serve::handle_episode_inner(&state, &id_type, &id_value, (*settings).clone(), None).await?;
-    Ok(serve::image_response(bytes, "image/jpeg"))
+    let served = serve::handle_episode_inner(&state, &id_type, &id_value, (*settings).clone(), None).await?;
+    Ok(serve::image_response(served.bytes, "image/jpeg"))
 }
 
 // --- Helpers ---
@@ -605,6 +610,9 @@ async fn image_from_cache_key(
     thumb: bool,
 ) -> Result<Response, AppError> {
     crate::id::IdType::parse(id_type)?;
+    if state.config.external_cache_only {
+        return image_without_files(state, id_type, id_value, image_type, thumb).await;
+    }
 
     // id_value contains colons (e.g. "tt123:logo:fanart:en:r_imdb").
     // Replace colons with underscores to get the filesystem filename base.
@@ -643,21 +651,7 @@ async fn image_from_cache_key(
         return Ok(([(header::CONTENT_TYPE, content_type)], bytes).into_response());
     }
 
-    let thumb = generate::generate_thumbnail(
-        bytes,
-        image_type,
-        state.config.image_quality,
-        state.render_semaphore.clone(),
-    )
-    .await
-    .map_err(|e| match e {
-        // An undecodable file is as good as absent: same 404 as a missing one.
-        AppError::Image(e) => {
-            tracing::warn!(error = %e, path = %canonical_path.display(), "cached image could not be decoded");
-            AppError::IdNotFound(format!("Image not found: {id_type}/{id_value}"))
-        }
-        other => other,
-    })?;
+    let thumb = thumbnail(state, bytes, image_type, id_type, id_value).await?;
 
     // `no-cache`: a purge and refetch reuses the same URL, so a thumbnail held by
     // the browser must never be shown without asking again.
@@ -668,6 +662,157 @@ async fn image_from_cache_key(
         ],
         thumb,
     ).into_response())
+}
+
+async fn thumbnail(
+    state: &AppState,
+    bytes: Vec<u8>,
+    image_type: cache::ImageType,
+    id_type: &str,
+    id_value: &str,
+) -> Result<Vec<u8>, AppError> {
+    generate::generate_thumbnail(
+        bytes,
+        image_type,
+        state.config.image_quality,
+        state.render_semaphore.clone(),
+    )
+    .await
+    .map_err(|e| match e {
+        // An undecodable image is as good as absent: same 404 as a missing one.
+        AppError::Image(e) => {
+            tracing::warn!(error = %e, key = %format!("{id_type}/{id_value}"), "cached image could not be decoded");
+            AppError::IdNotFound(format!("Image not found: {id_type}/{id_value}"))
+        }
+        other => other,
+    })
+}
+
+/// An image under `EXTERNAL_CACHE_ONLY`: from memory, or else a 404 that says where
+/// the CDN has it. For a thumbnail that is a plain 404, as a list would only load
+/// many images from the CDN.
+async fn image_without_files(
+    state: &AppState,
+    id_type: &str,
+    id_value: &str,
+    image_type: cache::ImageType,
+    thumb: bool,
+) -> Result<Response, AppError> {
+    cache::validate_id_value(id_value)?;
+    let cache_key = format!("{id_type}/{id_value}");
+    if let Some(entry) = state.image_mem_cache.get(&cache_key).await {
+        let bytes = if thumb {
+            thumbnail(state, entry.bytes.to_vec(), image_type, id_type, id_value).await?.into()
+        } else {
+            entry.bytes
+        };
+        return Ok((
+            [
+                (header::CONTENT_TYPE, image_type.content_type()),
+                (header::CACHE_CONTROL, "private, no-cache"),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
+    if thumb {
+        return Err(AppError::IdNotFound(format!("Image not found: {id_type}/{id_value}")));
+    }
+
+    let row = db::find_image_meta(&state.db, image_type, &cache_key).await?;
+    // Without redirects there are no `/c/` routes.
+    let cdn_url = match &row {
+        Some(row) if state.config.enable_cdn_redirects => cdn::recorded_address(state, image_type, row).await?,
+        _ => None,
+    };
+    let body = serde_json::json!({
+        "error": format!("Image not found: {id_type}/{id_value}"),
+        "external_cache_only": true,
+        "cdn_url": cdn_url,
+        "created_at": row.map(|row| row.created_at),
+    });
+    Ok((StatusCode::NOT_FOUND, Json(body)).into_response())
+}
+
+/// Tells whether an image that was made again belongs under the requested cache key
+/// (`exact`) or not (`changed`, see [`serve::Rendered::cache_value`]).
+pub const IMAGE_MATCH_HEADER: &str = "x-image-match";
+
+/// Make an image again from its cache key, for the preview when neither the server
+/// nor the CDN has it any more. Nothing is stored in the database.
+async fn render_image(
+    state: &AppState,
+    id_type: &str,
+    id_value: &str,
+    image_type: cache::ImageType,
+) -> Result<Response, AppError> {
+    let parsed_id_type = IdType::parse(id_type)?;
+    cache::validate_id_value(id_value)?;
+    if !state.config.external_cache_only {
+        return Err(AppError::BadRequest("Images are only made again when EXTERNAL_CACHE_ONLY is on".into()));
+    }
+    let cache_key = format!("{id_type}/{id_value}");
+    let row = db::find_image_meta(&state.db, image_type, &cache_key)
+        .await?
+        .ok_or_else(|| AppError::IdNotFound(format!("Image not found: {cache_key}")))?;
+    let parsed = cache_key::parse(image_type, id_value).ok_or_else(|| {
+        AppError::BadRequest(
+            "This image can't be made again: its cache key doesn't record all of its settings, \
+             for example because it was made by an older version"
+                .into(),
+        )
+    })?;
+
+    let serve::Rendered { bytes, cache_value, fanart_failed } =
+        serve::render_from_key(state, image_type, parsed_id_type, parsed).await?;
+    let exact = cache_value == id_value;
+    // The same image a user would get, so keep it in memory for the next time. Not if
+    // it was purged meanwhile, or that would be undone.
+    if exact
+        && !fanart_failed
+        && let Ok(Some(now)) = db::find_image_meta(&state.db, image_type, &cache_key).await
+        && now.created_at == row.created_at
+    {
+        let entry = MemCacheEntry::new(bytes.clone(), row.release_date.as_deref());
+        state.image_mem_cache.insert(cache_key, entry).await;
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE.as_str(), image_type.content_type()),
+            (header::CACHE_CONTROL.as_str(), "private, no-store"),
+            (IMAGE_MATCH_HEADER, if exact { "exact" } else { "changed" }),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+pub async fn render_poster(
+    State(state): State<Arc<AppState>>,
+    Path((id_type, id_value)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    render_image(&state, &id_type, &id_value, cache::ImageType::Poster).await
+}
+
+pub async fn render_logo(
+    State(state): State<Arc<AppState>>,
+    Path((id_type, id_value)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    render_image(&state, &id_type, &id_value, cache::ImageType::Logo).await
+}
+
+pub async fn render_backdrop(
+    State(state): State<Arc<AppState>>,
+    Path((id_type, id_value)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    render_image(&state, &id_type, &id_value, cache::ImageType::Backdrop).await
+}
+
+pub async fn render_episode(
+    State(state): State<Arc<AppState>>,
+    Path((id_type, id_value)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    render_image(&state, &id_type, &id_value, cache::ImageType::Episode).await
 }
 
 async fn fetch_logo_backdrop_image(
@@ -689,11 +834,11 @@ async fn fetch_logo_backdrop_image(
         .await
         .map_err(|e| AppError::Other(e.to_string()))?;
 
-    let (bytes, _) = serve::handle_logo_backdrop_inner(state, id_type, id_value, &settings, lb_kind, None).await?;
+    let served = serve::handle_logo_backdrop_inner(state, id_type, id_value, &settings, lb_kind, None).await?;
 
     Ok((
         [(header::CONTENT_TYPE, content_type)],
-        bytes,
+        served.bytes,
     ).into_response())
 }
 

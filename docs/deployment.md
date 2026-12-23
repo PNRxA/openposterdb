@@ -70,6 +70,7 @@ Use the same Caddy + OpenPosterDB compose setup from the [reverse proxy section]
      - **When**: URI Path starts with `/c/`
      - **Then**: **Eligible for cache**, set **Edge TTL** to **Respect origin**
    - This ensures new releases get short edge TTLs (so updated ratings propagate quickly) while old films stay cached for up to a year.
+   - The rule must cover all of `/c/`: URLs without a file extension are not cached by default, and the image preview in the admin pages loads the CDN's copies from there.
 
 4. **Tiered Cache**: Go to **Caching > Tiered Cache** and enable **Smart Tiered Caching**. This reduces origin hits by allowing Cloudflare's upper-tier data centers to serve cache hits to lower-tier ones.
 
@@ -84,7 +85,18 @@ Use the same Caddy + OpenPosterDB compose setup from the [reverse proxy section]
    - **Then**: **Eligible for cache**, **Edge TTL** = **Respect origin**
    - This keeps `index.html` fresh (60 s browser TTL) during normal operation, but allows Cloudflare to serve a stale copy for up to 24 hours (`stale-if-error`) when the origin is unreachable — making the full web console available from cache during outages. Hashed `/assets/` files are already cached by the rule above.
 
-7. **Browser TTL** (optional): Under **Caching > Configuration**, set **Browser Cache TTL** to **Respect Existing Headers** so the origin's `Cache-Control` headers are passed through to clients.
+7. **Rate limit** (optional): `/c/` URLs need no API key, and keep working after a key is deleted or the free key is turned off (see [Architecture → CDN caching](architecture.md#cdn-caching)). The origin limits requests per IP. To be stricter, add a rate limiting rule in Cloudflare for URI Path starts with `/c/`.
+
+8. **Browser TTL** (optional): Under **Caching > Configuration**, set **Browser Cache TTL** to **Respect Existing Headers** so the origin's `Cache-Control` headers are passed through to clients.
+
+### Image preview in the admin pages
+
+With `EXTERNAL_CACHE_ONLY` the server has no image files, so the preview shows the CDN's copy of an image that is no longer in memory. For this to work:
+
+- Open the admin pages through the CDN's hostname. On any other address (such as the server's IP) the preview can't reach the CDN, and the server renders the image instead.
+- With a CDN other than Cloudflare, check that it sends the `Age` header with cached responses. The preview needs it to recognise a copy from before a purge.
+
+Purging in the admin pages does not purge Cloudflare. To remove its copies as well, use **Caching > Configuration > Purge Cache** in the Cloudflare dashboard.
 
 ### How the CDN flow works
 

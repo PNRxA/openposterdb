@@ -68,7 +68,9 @@ describe('ClearCacheButton', () => {
 
     await openAndConfirm(wrapper)
 
-    expect(wrapper.emitted('cleared')![0]![0]).toContain('external CDN')
+    expect(wrapper.emitted('cleared')![0]![0]).toBe(
+      'Cache cleared on the server. The CDN keeps its old copies until they expire or are purged there.',
+    )
   })
 
   it('shows an error and does not emit cleared on failure', async () => {

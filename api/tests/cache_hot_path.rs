@@ -105,6 +105,7 @@ async fn insert_old_mem_entry(state: &AppState, key: &str, release_date: Option<
         bytes: bytes::Bytes::from_static(b"in memory"),
         release_date: release_date.map(Into::into),
         last_checked: Instant::now().checked_sub(Duration::from_secs(120)).unwrap(),
+        address_known: Default::default(),
     };
     state.image_mem_cache.insert(key.to_string(), entry).await;
 }

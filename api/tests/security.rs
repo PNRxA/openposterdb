@@ -51,6 +51,26 @@ async fn cors_preflight_with_correct_origin_allowed() {
     assert_eq!(acao, Some("https://example.com"));
 }
 
+/// Without this a browser hides them from a web app on another origin, and the
+/// image preview needs them.
+#[tokio::test]
+async fn cors_exposes_the_headers_the_preview_reads() {
+    let (app, _state) =
+        common::setup_test_app_with_cors(Some("https://example.com".into())).await;
+
+    let req = Request::builder()
+        .uri("/api/auth/status")
+        .header("origin", "https://example.com")
+        .body(Body::empty())
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    let exposed = res.headers()["access-control-expose-headers"].to_str().unwrap().to_lowercase();
+    let mut exposed: Vec<_> = exposed.split(',').map(str::trim).collect();
+    exposed.sort();
+    assert_eq!(exposed, ["age", "date", "x-image-match"]);
+}
+
 #[tokio::test]
 async fn cors_preflight_with_wrong_origin_rejected() {
     let (app, _state) =

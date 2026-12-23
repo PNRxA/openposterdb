@@ -6,7 +6,7 @@ import type { ImageKind } from '@/lib/cacheKey'
 import BulkProgress from './BulkProgress.vue'
 import { KINDS, useInvalidateImages } from './kinds'
 import { canRefetch, refetchTitle, titlesOf, type DeleteFn, type FetchFn, type Title } from './operations'
-import type { ImageRow } from './rows'
+import { cdnNote, type ImageRow } from './rows'
 import { useBulkRun } from './useBulkRun'
 import { useReturnFocus } from './useReturnFocus'
 
@@ -88,7 +88,7 @@ async function run(targets: Title[]) {
           This removes <strong>every</strong> cached {{ kind }} of
           {{ eligible.length === 1 ? 'this title' : `these ${eligible.length} titles` }}, not only the
           {{ rows.length === 1 ? 'one' : 'ones' }} you picked, then renders one new {{ kind }}
-          {{ eligible.length === 1 ? '' : 'for each ' }}with the global default settings. Other variants regenerate when they are next requested.
+          {{ eligible.length === 1 ? '' : 'for each ' }}with the global default settings. Other variants regenerate when they are next requested.{{ cdnNote(rows) }}
         </DialogDescription>
         <DialogDescription v-else>
           The server can't fetch {{ KINDS[kind].plural }} by {{ titles.length === 1 ? 'this ID' : 'these IDs' }}, so nothing will be changed.

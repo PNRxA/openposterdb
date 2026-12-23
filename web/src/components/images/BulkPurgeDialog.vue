@@ -6,7 +6,7 @@ import type { ImageKind } from '@/lib/cacheKey'
 import BulkProgress from './BulkProgress.vue'
 import { countOf, KINDS, useInvalidateImages } from './kinds'
 import { purgeVariant, titlesOf, type DeleteFn } from './operations'
-import type { ImageRow } from './rows'
+import { cdnNote, type ImageRow } from './rows'
 import { useBulkRun } from './useBulkRun'
 import { useReturnFocus } from './useReturnFocus'
 
@@ -48,7 +48,7 @@ async function confirm() {
         <DialogDescription v-if="phase !== 'finished'">
           This removes exactly the {{ rows.length === 1 ? 'variant' : `${rows.length} variants` }} you selected, from
           {{ titleCount === 1 ? '1 title' : `${titleCount} titles` }}. Other variants of the same
-          {{ titleCount === 1 ? 'title' : 'titles' }} stay cached. Removed {{ KINDS[kind].plural }} regenerate on the next request.
+          {{ titleCount === 1 ? 'title' : 'titles' }} stay cached. Removed {{ KINDS[kind].plural }} regenerate on the next request.{{ cdnNote(rows) }}
         </DialogDescription>
         <DialogDescription v-else role="status">
           Purged {{ finished - failures.length }} of {{ total }}.{{ notStarted ? ` ${notStarted} not started.` : '' }}{{ failures.length ? ' These went wrong:' : '' }}

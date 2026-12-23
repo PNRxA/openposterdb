@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import type { ImageKind } from '@/lib/cacheKey'
 import { countOf, KINDS, useInvalidateImages } from './kinds'
 import { clearProblem, problemOf } from './operations'
+import { CDN_KEEPS_COPIES, cdnNote, type ImageRow } from './rows'
 import { useReturnFocus } from './useReturnFocus'
 
 const props = defineProps<{
@@ -14,6 +15,8 @@ const props = defineProps<{
   total?: number
   /** The page behind shows only part of them. */
   filtered?: boolean
+  /** The rows on the page: they tell whether a CDN has copies. */
+  rows?: ImageRow[]
   clearAllFn: () => Promise<Response>
 }>()
 const emit = defineEmits<{ cleared: [message: string] }>()
@@ -44,7 +47,8 @@ async function confirm() {
     const body = await res.json().catch(() => ({}))
     const n: number = body.meta_deleted ?? 0
     open.value = false
-    emit('cleared', `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`)
+    const message = `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`
+    emit('cleared', body.external_cache_only ? `${message} ${CDN_KEEPS_COPIES}` : message)
     invalidate(props.kind)
   } catch (e) {
     error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })
@@ -61,7 +65,7 @@ async function confirm() {
         <DialogTitle>Clear {{ KINDS[kind].plural }}</DialogTitle>
         <DialogDescription>
           Remove <strong>all</strong> cached {{ KINDS[kind].plural }}<template v-if="total !== undefined"> ({{ countOf(total, kind) }})</template><template v-if="filtered">,
-          including any hidden by the current filters</template>? Other image types are unaffected. They regenerate on the next request.
+          including any hidden by the current filters</template>? Other image types are unaffected. They regenerate on the next request.{{ cdnNote(rows ?? []) }}
         </DialogDescription>
       </DialogHeader>
       <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>

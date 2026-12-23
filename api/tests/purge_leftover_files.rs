@@ -54,7 +54,7 @@ async fn request_right_after_a_purge_renders_a_leftover_file_anew() {
             state.id_cache.insert(format!("imdb/{ID}"), resolved).await;
             // No ratings, so that no provider is asked.
             let settings = RenderSettings { ratings_limit: 0, ..RenderSettings::default() };
-            serve::handle_inner(&state, "imdb", ID, settings, None).await.unwrap().0
+            serve::handle_inner(&state, "imdb", ID, settings, None).await.unwrap().bytes
         };
         let admin = async |method: &str, path: &str| {
             let req = Request::builder()

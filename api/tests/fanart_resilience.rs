@@ -183,7 +183,7 @@ async fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
 
 async fn poster_request(state: &AppState) -> (bytes::Bytes, Duration) {
     let start = Instant::now();
-    let (bytes, _) = serve::handle_inner(state, "imdb", &format!("{ID}.jpg"), fanart_settings(), None)
+    let serve::Served { bytes, .. } = serve::handle_inner(state, "imdb", &format!("{ID}.jpg"), fanart_settings(), None)
         .await
         .expect("poster should be served from the TMDB fallback");
     (bytes, start.elapsed())

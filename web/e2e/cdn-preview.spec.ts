@@ -1,0 +1,120 @@
+import { test, expect, type Page } from '@playwright/test'
+
+/**
+ * A server with EXTERNAL_CACHE_ONLY keeps no image files. The test backend does,
+ * so the answers of such a server are mocked here.
+ */
+const PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+const CDN_URL = '/c/0123456789abcdef0123456789abcdef/imdb/poster-default/tt0000001.jpg'
+const CREATED = 1_700_000_000
+
+test.describe('images that only the CDN has', () => {
+  test.beforeEach(async ({ page, request }) => {
+    await request.post('/api/auth/setup', {
+      data: { username: 'admin', password: 'testpassword123' },
+    })
+    await page.route('**/api/admin/posters?*', (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            { cache_key: 'imdb/tt0000001@i.zm', release_date: null, created_at: CREATED, updated_at: CREATED, in_memory: false },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 50,
+        },
+      }),
+    )
+
+    await page.goto('/login')
+    await page.fill('#username', 'admin')
+    await page.fill('#password', 'testpassword123')
+    await page.click('button[type="submit"]')
+    await expect(page).toHaveURL(/\/admin/)
+  })
+
+  /** Returns the paths of all image requests, in order. */
+  async function mockImage(page: Page, cdnUrl: string | null) {
+    const calls: string[] = []
+    page.on('request', (request) => {
+      const { pathname, search } = new URL(request.url())
+      if (pathname.startsWith('/c/') || pathname.startsWith('/api/admin/posters/')) calls.push(pathname + search)
+    })
+    await page.route('**/api/admin/posters/imdb/*/image*', (route) =>
+      route.fulfill({
+        status: 404,
+        json: { error: 'not in memory', external_cache_only: true, cdn_url: cdnUrl, created_at: CREATED },
+      }),
+    )
+    return calls
+  }
+
+  test('shows the copy of the CDN, opened with the keyboard', async ({ page }) => {
+    const calls = await mockImage(page, CDN_URL)
+    let headers: Record<string, string> = {}
+    await page.route('**/c/**', (route) => {
+      headers = route.request().headers()
+      return route.fulfill({ contentType: 'image/png', body: PIXEL })
+    })
+    await page.goto('/admin/posters?view=grid')
+    await expect(page.getByText('Open to load')).toBeVisible()
+    expect(calls).toEqual([])
+
+    await page.getByRole('button', { name: 'View poster tt0000001', exact: true }).press('Enter')
+    await expect(page.getByRole('dialog').getByRole('img')).toBeVisible()
+    expect(calls).toEqual(['/api/admin/posters/imdb/tt0000001%40i.zm/image', CDN_URL])
+    expect(headers.authorization).toBeUndefined()
+  })
+
+  test('has the server make the image again, and says so meanwhile', async ({ page }) => {
+    // A page instead of the image, as from a proxy that knows no such address.
+    await mockImage(page, CDN_URL)
+    await page.route('**/c/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>Hello</p>' }))
+    let finish = () => {}
+    const finished = new Promise<void>((resolve) => (finish = resolve))
+    await page.route('**/api/admin/posters/imdb/*/render', async (route) => {
+      await finished
+      await route.fulfill({ contentType: 'image/png', headers: { 'X-Image-Match': 'changed' }, body: PIXEL })
+    })
+    await page.goto('/admin/posters')
+    await page.getByTestId('thumb-open-to-load').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('status')).toContainText('The server is making this poster again.')
+
+    finish()
+    await expect(dialog.getByRole('img')).toBeVisible()
+    await expect(dialog.getByRole('status')).toContainText('have changed since this image was made')
+  })
+
+  test('says so when the CDN has an older copy', async ({ page }) => {
+    await mockImage(page, CDN_URL)
+    await page.route('**/c/**', (route) =>
+      route.fulfill({
+        contentType: 'image/png',
+        headers: { Date: new Date((CREATED - 3600) * 1000).toUTCString() },
+        body: PIXEL,
+      }),
+    )
+    await page.route('**/api/admin/posters/imdb/*/render', (route) =>
+      route.fulfill({ contentType: 'image/png', headers: { 'X-Image-Match': 'exact' }, body: PIXEL }),
+    )
+    await page.goto('/admin/posters')
+    await page.getByTestId('thumb-open-to-load').click()
+    await expect(page.getByRole('dialog').getByRole('status')).toHaveText(
+      'Made again just now. Ratings or artwork can differ from the copy users get. The CDN still has an older copy.',
+    )
+  })
+
+  test("shows the server's message when it can't make the image again", async ({ page }) => {
+    await mockImage(page, null)
+    await page.route('**/api/admin/posters/imdb/*/render', (route) =>
+      route.fulfill({ status: 400, json: { error: 'This image can not be made again.' } }),
+    )
+    await page.goto('/admin/posters')
+    await page.getByTestId('thumb-open-to-load').click()
+    await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('This image can not be made again.')
+  })
+})
