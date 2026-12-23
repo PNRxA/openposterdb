@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -15,7 +16,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use openposterdb_api::cache::{self, ImageType, MemCacheEntry};
 use openposterdb_api::id::{EpisodeInfo, MediaType, ResolvedId};
-use openposterdb_api::image::serve;
+use openposterdb_api::image::{cdn, serve};
 use openposterdb_api::services::db::{self, RenderSettings};
 use openposterdb_api::services::ratings::{RatingBadge, RatingSource, RatingsResult};
 use openposterdb_api::services::tmdb::TmdbClient;
@@ -27,6 +28,8 @@ use tower::ServiceExt;
 const MOVIE: &str = "tt7777777";
 const MOVIE_TMDB: u64 = 777_777;
 const EPISODE: &str = "tt8888888";
+/// As set up in `common`.
+const CROSS_ID_PERMITS: usize = 8;
 const KINDS: [ImageType; 4] = [ImageType::Poster, ImageType::Logo, ImageType::Backdrop, ImageType::Episode];
 
 fn picture(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
@@ -37,7 +40,7 @@ fn picture(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
 }
 
 /// Has a poster, logo and backdrop for everything, the first two also in German.
-async fn mock_tmdb() -> String {
+async fn mock_tmdb(downloads: Arc<AtomicUsize>) -> String {
     let art = |path: &str, lang: Value| json!({"file_path": path, "iso_639_1": lang, "vote_average": 5.0});
     let images = json!({
         "posters": [art("/de.jpg", "de".into()), art("/textless.jpg", Value::Null)],
@@ -46,7 +49,8 @@ async fn mock_tmdb() -> String {
     });
     let app = Router::new().route("/movie/{id}/images", get(|| async move { Json(images) })).route(
         "/t/p/{size}/{file}",
-        get(|Path((_, file)): Path<(String, String)>| async move {
+        get(move |Path((_, file)): Path<(String, String)>| async move {
+            downloads.fetch_add(1, Ordering::SeqCst);
             if file.ends_with(".png") {
                 picture(image::ImageFormat::Png, 200, 80)
             } else {
@@ -75,6 +79,8 @@ struct Setup {
     app: Router,
     state: Arc<AppState>,
     token: String,
+    /// Images downloaded from TMDB so far.
+    downloads: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
@@ -93,7 +99,8 @@ async fn setup_with(external_cache_only: bool, enable_cdn_redirects: bool) -> Se
         ..Default::default()
     })
     .await;
-    let base = mock_tmdb().await;
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let base = mock_tmdb(downloads.clone()).await;
     let mut st = (*state).clone();
     st.tmdb = TmdbClient::new("test".into(), reqwest::Client::builder().no_proxy().build().unwrap())
         .with_api_base(&base)
@@ -103,7 +110,7 @@ async fn setup_with(external_cache_only: bool, enable_cdn_redirects: bool) -> Se
     state.global_settings_cache.insert((), Arc::new(settings())).await;
     let app = build_app(state.clone());
     let token = common::setup_admin(&app).await;
-    Setup { app, state, token, _dir: dir }
+    Setup { app, state, token, downloads, _dir: dir }
 }
 
 async fn resolve_ids(state: &AppState) {
@@ -140,7 +147,7 @@ async fn restart(s: &Setup) -> Setup {
     st.image_mem_cache = moka::future::Cache::builder().max_capacity(100).support_invalidation_closures().build();
     st.available_ratings_cache = moka::future::Cache::new(100);
     let state = Arc::new(st);
-    Setup { app: build_app(state.clone()), state, token: s.token.clone(), _dir: tempfile::tempdir().unwrap() }
+    Setup { app: build_app(state.clone()), state, token: s.token.clone(), downloads: s.downloads.clone(), _dir: tempfile::tempdir().unwrap() }
 }
 
 type Answer = (StatusCode, HeaderMap, bytes::Bytes);
@@ -166,15 +173,17 @@ impl Setup {
         self.send(method, uri, Some(&self.token)).await
     }
 
-    /// Wait for addresses to be recorded. The lock is taken before the response.
+    /// Wait for addresses to be recorded and copies for other ID types to be written.
+    /// Lock and permit are taken before the response.
     async fn settle(&self) {
         for _ in 0..1000 {
-            if !self.state.refresh_locks.iter().any(|(key, _)| key.starts_with("cdn/")) {
+            let recording = self.state.refresh_locks.iter().any(|(key, _)| key.starts_with("cdn/"));
+            if !recording && self.state.cross_id_semaphore.available_permits() == CROSS_ID_PERMITS {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        panic!("address was not recorded in time");
+        panic!("background work did not finish in time");
     }
 
     /// Request an image as a user does and return where that redirects to.
@@ -190,6 +199,13 @@ impl Setup {
         let (status, _, body) = self.get(&location).await;
         assert_eq!(status, StatusCode::OK, "{location}: {body:?}");
         location
+    }
+
+    /// Give the movie ratings from these sources.
+    async fn rate(&self, sources: &[RatingSource]) {
+        let badges = sources.iter().map(|&source| RatingBadge { source, value: "80".into() }).collect();
+        let result = RatingsResult { badges, ..Default::default() };
+        self.state.ratings_cache.insert(format!("{MOVIE_TMDB}/movie"), result).await;
     }
 
     async fn sql(&self, sql: &str) {
@@ -355,6 +371,71 @@ async fn a_second_hash_for_the_same_image_is_stored_too() {
     for location in [first, second] {
         assert_eq!(s.get(&location).await.0, StatusCode::OK);
     }
+}
+
+/// Settings in use must not age out while their images stay in memory.
+#[tokio::test]
+async fn last_use_is_noted_again_once_the_id_has_expired() {
+    let s = setup().await;
+    let location = s.view(POSTER).await;
+    let key = s.key(ImageType::Poster).await;
+    s.sql("UPDATE cdn_settings SET last_used_at = 1").await;
+    s.sql("UPDATE image_meta SET cdn_settings_id = 12345").await;
+    s.state.cdn_settings_ids.invalidate_all();
+    let downloads = s.downloads.load(Ordering::SeqCst);
+    assert_eq!(s.get(&location).await.0, StatusCode::OK);
+    assert_eq!(s.downloads.load(Ordering::SeqCst), downloads, "served from memory");
+    let used = "SELECT CAST(last_used_at AS TEXT) AS r FROM cdn_settings";
+    assert_ne!(strings(&s.state.db, used).await, ["1"]);
+    // The image itself is not written again.
+    let row = db::find_image_meta(&s.state.db, ImageType::Poster, &key).await.unwrap().unwrap();
+    assert_eq!(row.cdn_settings_id, Some(12345));
+}
+
+/// The CDN has one image per address, so the preview must not take a newer one for
+/// an older one of the same title.
+#[tokio::test]
+async fn an_address_belongs_to_the_newest_image() {
+    let s = setup().await;
+    let uri = format!("{POSTER}?ratings_limit=3");
+    s.rate(&[RatingSource::Imdb]).await;
+    let location = s.view(&uri).await;
+    let old = s.key(ImageType::Poster).await;
+    s.sql("UPDATE image_meta SET updated_at = 1").await;
+    // Neither another title nor another kind takes the address away.
+    for (key, kind) in [("tt77777770@i", 'p'), ("tt7777777_l_t_en@i", 'l')] {
+        s.sql(&format!(
+            "INSERT INTO image_meta (cache_key, image_type, created_at, updated_at, cdn_settings_id) \
+             SELECT 'imdb/{key}', '{kind}', 9, 9, cdn_settings_id FROM image_meta WHERE cache_key = '{old}'"
+        ))
+        .await;
+    }
+    assert_eq!(s.missing(ImageType::Poster, &old).await["cdn_url"], *location);
+
+    s.rate(&[RatingSource::Imdb, RatingSource::Tmdb]).await;
+    assert_eq!(s.view(&uri).await, location);
+    let new = old.replace("@i.", "@it.");
+    assert_eq!(s.missing(ImageType::Poster, &new).await["cdn_url"], *location);
+    let missing = s.missing(ImageType::Poster, &old).await;
+    assert_eq!(missing["cdn_url"], Value::Null);
+    assert!(missing["created_at"].is_i64());
+}
+
+/// Validation ignores spaces around the keys, so they could make the row any size.
+#[tokio::test]
+async fn stored_rating_lists_are_normalised() {
+    let s = setup().await;
+    let padded = RenderSettings {
+        ratings_order: format!("tmdb{}, imdb", " ".repeat(5000)).into(),
+        ratings_exclude: " rt ,mc ".into(),
+        ..RenderSettings::default()
+    };
+    db::validate_ratings_order(&padded.ratings_order).unwrap();
+    let hash = serve::settings_hash(&padded, ImageType::Poster, None);
+    db::upsert_cdn_settings(&s.state.db, &hash, "", &padded).await.unwrap();
+    let stored = db::find_cdn_settings_by_hash(&s.state.db, &hash).await.unwrap().unwrap();
+    assert_eq!((&*stored.ratings_order, &*stored.ratings_exclude), ("tmdb,imdb", "rt,mc"));
+    assert_eq!(serve::settings_hash(&stored, ImageType::Poster, None), hash);
 }
 
 #[tokio::test]
@@ -546,6 +627,18 @@ async fn cleanup_keeps_a_limited_number_of_unreferenced_settings() {
     assert_eq!(ids(db).await.len() as i64, kept + 1);
 }
 
+/// It deletes in several steps, so ids that were remembered may be gone even then.
+#[tokio::test]
+async fn failed_cleanup_forgets_the_ids_too() {
+    let s = setup().await;
+    add_settings(&s.state.db, 1, 1).await;
+    s.sql("CREATE TRIGGER fail BEFORE DELETE ON cdn_settings BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+    s.state.cdn_settings_ids.insert("1".into(), 1).await;
+    cdn::clean_up_settings(&s.state, &mut Default::default()).await;
+    assert_eq!(ids(&s.state.db).await, ["1"]);
+    assert!(!s.state.cdn_settings_ids.contains_key("1"));
+}
+
 // --- admin ---
 
 #[tokio::test]
@@ -611,10 +704,6 @@ async fn render_makes_the_same_image_and_stores_nothing() {
         let location = s.view(&uri(kind, query)).await;
         let original = s.get(&location).await.2;
         let key = s.key(kind).await;
-        // Let the copies for other ID types be written first.
-        while s.state.cross_id_semaphore.available_permits() < 8 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
         s.missing(kind, &key).await;
         s.state.image_inflight.invalidate(&key).await;
         s.sql("UPDATE image_meta SET created_at = 1, updated_at = 1").await;
@@ -635,10 +724,7 @@ async fn render_makes_the_same_image_and_stores_nothing() {
 #[tokio::test]
 async fn render_tells_when_the_ratings_have_changed() {
     let s = setup().await;
-    let rate = async |sources: &[RatingSource]| {
-        let badges = sources.iter().map(|&source| RatingBadge { source, value: "80".into() }).collect();
-        s.state.ratings_cache.insert(format!("{MOVIE_TMDB}/movie"), RatingsResult { badges, ..Default::default() }).await;
-    };
+    let rate = |sources| s.rate(sources);
     rate(&[RatingSource::Imdb, RatingSource::Tmdb]).await;
     s.view(&format!("{POSTER}?ratings_limit=3")).await;
     let key = s.key(ImageType::Poster).await;
@@ -658,6 +744,60 @@ async fn render_tells_when_the_ratings_have_changed() {
     // A new rating is not part of this image.
     rate(&[RatingSource::Rt, RatingSource::Imdb, RatingSource::Tmdb]).await;
     assert_eq!(matches().await, "exact");
+}
+
+#[tokio::test]
+async fn purge_during_a_render_is_not_undone() {
+    let s = setup().await;
+    s.view(POSTER).await;
+    let key = s.key(ImageType::Poster).await;
+    s.state.image_mem_cache.invalidate(&key).await;
+
+    // Hold the render up between the download and the drawing.
+    let permits = s.state.render_semaphore.clone().acquire_many_owned(4).await.unwrap();
+    let downloads = s.downloads.load(Ordering::SeqCst);
+    let uri = render_uri(ImageType::Poster, &key);
+    let purge = async {
+        while s.downloads.load(Ordering::SeqCst) == downloads {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let (status, ..) = s.admin("DELETE", &format!("/api/admin/posters/{key}?scope=variant")).await;
+        assert_eq!(status, StatusCode::OK);
+        drop(permits);
+    };
+    let ((status, headers, _), ()) = tokio::join!(s.admin("POST", &uri), purge);
+    assert_eq!((status, &headers["x-image-match"]), (StatusCode::OK, &"exact".parse().unwrap()));
+    assert!(!s.state.image_mem_cache.contains_key(&key));
+}
+
+/// With fanart out of order, a request may get a logo in another language. So does
+/// the preview, but the next request must get to try fanart again.
+#[tokio::test]
+async fn render_makes_a_logo_while_fanart_fails_but_does_not_keep_it() {
+    let s = setup().await;
+    let mut st = (*s.state).clone();
+    let fanart = openposterdb_api::services::fanart::FanartClient::new("test".into(), reqwest::Client::builder().no_proxy().build().unwrap());
+    st.fanart = Some(fanart.with_api_base("http://127.0.0.1:9"));
+    let images = Arc::new(serde_json::from_value(json!({
+        "logos": [{"file_path": "/logo-ja.png", "iso_639_1": "ja", "vote_average": 5.0}]
+    })).unwrap());
+    for lang in ["en", "*"] {
+        st.tmdb_images_cache.insert(format!("movie:{MOVIE_TMDB}:{lang}"), Arc::clone(&images)).await;
+    }
+    let state = Arc::new(st);
+    let s = Setup { app: build_app(state.clone()), state, ..s };
+    s.view(&uri(ImageType::Logo, "")).await;
+    let key = s.key(ImageType::Logo).await;
+
+    // Once with the failure still remembered, once with fanart failing anew.
+    for _ in 0..2 {
+        s.state.image_mem_cache.invalidate(&key).await;
+        let (status, headers, body) = s.admin("POST", &render_uri(ImageType::Logo, &key)).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(headers["x-image-match"], "exact");
+        assert!(!s.state.image_mem_cache.contains_key(&key));
+        s.state.fanart_failed.invalidate_all();
+    }
 }
 
 #[tokio::test]

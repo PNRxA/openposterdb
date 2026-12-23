@@ -120,7 +120,21 @@ pub async fn record_address(
     });
 }
 
-/// The recorded address of an image, or `None` if there is none that works.
+/// Remove stored settings that nothing needs any more, if it is time to.
+pub async fn clean_up_settings(state: &AppState, cleanup: &mut db::CdnSettingsCleanup) {
+    let result = cleanup.run_if_due(&state.db).await;
+    // Also after a failure, which can come after some were deleted.
+    if !matches!(result, Ok(0)) {
+        state.cdn_settings_ids.invalidate_all();
+    }
+    match result {
+        Ok(0) => {}
+        Ok(deleted) => tracing::info!(deleted, "removed unused CDN settings"),
+        Err(e) => tracing::warn!(error = %e, "failed to remove unused CDN settings"),
+    }
+}
+
+/// The recorded address of an image, or `None` if there is none that shows it.
 pub async fn recorded_address(
     state: &AppState,
     kind: ImageType,
@@ -133,6 +147,11 @@ pub async fn recorded_address(
     let Some((id_type, cache_value)) = row.cache_key.split_once('/') else { return Ok(None) };
     // The origin can't serve an address whose settings it can't read.
     if db::parse_cdn_settings(&settings).is_none() {
+        return Ok(None);
+    }
+    // The address stays the same when the title's ratings or artwork change, but the
+    // cache key doesn't.
+    if db::is_address_reused(&state.db, row).await? {
         return Ok(None);
     }
     Ok(Some(address(&hash, id_type, kind, crate::cache::title_id(cache_value), &tail)))

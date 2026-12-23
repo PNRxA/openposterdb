@@ -1426,13 +1426,19 @@ fn trigger_logo_backdrop_refresh(
             upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
         }
         let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
-        let bytes = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value).await?;
+        let (bytes, _) = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value, true).await?;
         Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids))
     });
 }
 
 /// Fetch the art for a logo or backdrop and render rating badges on top, outside
 /// the request path: for a background refresh, or a render an admin asked for.
+/// Also returns whether fanart was needed but failed, so that the image may show
+/// other art than it should.
+///
+/// While fanart is failing it may still have the wanted logo. So a refresh then
+/// gives up rather than replace the cached render with a logo in another language.
+/// An admin has no other image to see, and gets what a request would.
 async fn generate_logo_backdrop(
     state: &AppState,
     resolved: &id::ResolvedId,
@@ -1442,7 +1448,8 @@ async fn generate_logo_backdrop(
     image_size: Option<ImageSize>,
     id_type: IdType,
     id_value: &str,
-) -> Result<Vec<u8>, AppError> {
+    is_refresh: bool,
+) -> Result<(Vec<u8>, bool), AppError> {
     let fanart = state.fanart.as_ref();
 
     let kind: cache::ImageType = lb_kind.into();
@@ -1458,11 +1465,22 @@ async fn generate_logo_backdrop(
 
     // Use the same primary/fallback pattern as the generation path
     let fanart_is_primary = settings.image_source.is_fanart() && fanart.is_some();
-    let fanart_failed = std::sync::atomic::AtomicBool::new(false);
+    let failure_key = fanart_failure_key(id_type.as_str(), id_value, kind.kind_prefix());
+    let fanart_failed = AtomicBool::new(false);
     let fetch_fanart = || async {
         let fc = fanart?;
+        if !is_refresh && state.fanart_failed.get(&failure_key).await.is_some() {
+            fanart_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
         let fetch = fetch_fanart_image(fc, &state.tmdb, &state.fanart_cache, resolved, lang, textless, kind, &state.config.cache_dir, state.config.external_cache_only).await;
-        fanart_failed.store(matches!(fetch, FanartFetch::Failed), std::sync::atomic::Ordering::Relaxed);
+        if matches!(fetch, FanartFetch::Failed) {
+            fanart_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            if !is_refresh {
+                // So that the fallback below doesn't wait for it again.
+                state.fanart_failed.insert(failure_key.clone(), ()).await;
+            }
+        }
         fetch.found().map(|r| r.bytes)
     };
     let fetch_tmdb = || try_tmdb_logo_backdrop(state, resolved, kind, lang, textless, image_size);
@@ -1470,15 +1488,15 @@ async fn generate_logo_backdrop(
     if image_bytes.is_none() {
         image_bytes = if fanart_is_primary { fetch_tmdb().await } else { fetch_fanart().await };
     }
-    // While fanart is failing it may still have the wanted logo, so keep the
-    // cached render rather than replacing it with one in another language.
-    let fanart_failed = fanart_failed.load(std::sync::atomic::Ordering::Relaxed);
-    if image_bytes.is_none() && kind == cache::ImageType::Logo && !fanart_failed {
-        let failure_key = fanart_failure_key(id_type.as_str(), id_value, kind.kind_prefix());
+    let mut fanart_failed = fanart_failed.into_inner();
+    if image_bytes.is_none() && kind == cache::ImageType::Logo && !(is_refresh && fanart_failed) {
         image_bytes = try_logo_fallback(state, resolved, lang, fanart_is_primary, &failure_key, image_size).await;
-        // Fanart failed during the fallback: likewise keep the cached render.
+        // It can also fail during the fallback.
         if state.fanart_failed.get(&failure_key).await.is_some() {
-            image_bytes = None;
+            fanart_failed = true;
+            if is_refresh {
+                image_bytes = None;
+            }
         }
     }
     let image_bytes = image_bytes.ok_or_else(not_found)?;
@@ -1501,7 +1519,7 @@ async fn generate_logo_backdrop(
         LogoBackdropKind::Backdrop => generate::generate_backdrop(image_bytes, badges, state.font.clone(), state.config.image_quality, params.position, params.badge_style, params.label_style, params.appearance, params.badge_direction, state.render_semaphore.clone(), target_width, badge_scale, params.badge_size, params.edge_inset_x, params.edge_inset_y).await?,
     };
 
-    Ok(bytes)
+    Ok((bytes, fanart_failed))
 }
 
 /// Fetch the base image for an episode and render rating badges on top.
@@ -1998,9 +2016,18 @@ pub fn image_response(bytes: Bytes, content_type: &'static str) -> Response {
 }
 
 
+/// An image made again by [`render_from_key`].
+pub struct Rendered {
+    pub bytes: Bytes,
+    /// The cache value the image belongs under. It differs from the original one if
+    /// other rating sources are available now, or a fanart poster uses another kind
+    /// of artwork. Rating values and the artwork itself can differ in any case.
+    pub cache_value: String,
+    /// Fanart failed, so the image may show other art than it should.
+    pub fanart_failed: bool,
+}
+
 /// Render an image again from what its cache key says, for an admin preview.
-/// Returns the bytes and the cache value the result belongs under, which differs
-/// from the original one if the title's ratings or artwork have changed since.
 ///
 /// Nothing is written to the database: looking at an image must not make it seem
 /// newly requested.
@@ -2009,7 +2036,7 @@ pub async fn render_from_key(
     kind: cache::ImageType,
     id_type: IdType,
     key: ParsedKey<'_>,
-) -> Result<(Bytes, String), AppError> {
+) -> Result<Rendered, AppError> {
     let ParsedKey { title_id, mut settings, image_size, fanart_fallback } = key;
     let image_size = Some(image_size);
     let (preference, ratings_limit) = match kind {
@@ -2023,7 +2050,7 @@ pub async fn render_from_key(
     let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
-    let (bytes, variant) = match kind {
+    let (bytes, variant, fanart_failed) = match kind {
         cache::ImageType::Poster => {
             settings.resolve_poster_defaults();
             let fanart = if fanart_fallback { FanartInput::Skip } else { FanartInput::Try };
@@ -2034,21 +2061,22 @@ pub async fn render_from_key(
             } else {
                 tmdb_poster_variant(&settings.lang, settings.textless)
             };
-            (bytes, variant)
+            (bytes, variant, outcome == FanartOutcome::Failed)
         }
         cache::ImageType::Logo | cache::ImageType::Backdrop => {
             let lb_kind = if kind == cache::ImageType::Logo { LogoBackdropKind::Logo } else { LogoBackdropKind::Backdrop };
-            let bytes = generate_logo_backdrop(state, &resolved, badges, &settings, lb_kind, image_size, id_type, title_id).await?;
-            (bytes, logo_backdrop_variant(&settings, lb_kind))
+            let (bytes, fanart_failed) =
+                generate_logo_backdrop(state, &resolved, badges, &settings, lb_kind, image_size, id_type, title_id, false).await?;
+            (bytes, logo_backdrop_variant(&settings, lb_kind), fanart_failed)
         }
         cache::ImageType::Episode => {
             require_episode(&resolved, title_id)?;
             settings.resolve_episode_defaults();
-            (generate_episode(state, &resolved, badges, &settings, image_size).await?, String::new())
+            (generate_episode(state, &resolved, badges, &settings, image_size).await?, String::new(), false)
         }
     };
     let suffix = settings_cache_suffix_with_ratings(&settings, kind, image_size, &ratings_suffix);
-    Ok((bytes.into(), format!("{title_id}{variant}{suffix}")))
+    Ok(Rendered { bytes: bytes.into(), cache_value: format!("{title_id}{variant}{suffix}"), fanart_failed })
 }
 
 /// Build a cache key variant for TMDB poster language/textless combinations.

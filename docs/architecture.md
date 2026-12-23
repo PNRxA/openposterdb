@@ -200,9 +200,11 @@ The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge n
 **Settings behind a hash:** The origin keeps the settings hash → settings mapping in memory for 5 minutes. When a `/c/` request is answered with an image, the settings are also stored in the `cdn_settings` table, and the image's `image_meta` row refers to them. So a `/c/` URL that has served an image keeps working at the origin after those 5 minutes and after a restart. Details:
 
 - The table has a row per hash and form of the URL (with or without file extension and `imageSize`), which makes it possible to rebuild the exact URL that the CDN has cached
-- Recording happens in the background, once each time an image enters memory. A request for an image in memory needs no database access. A redirect or an error records nothing
+- Recording happens in the background, once each time an image enters memory. A request for an image in memory needs no database access, except one read of the settings when their hash is no longer in memory (at most once per hash every 5 minutes). A redirect or an error records nothing
 - A hash the origin doesn't know gets a `404` cached for only 60 seconds, because the next redirect can make it known. Other errors are cached for an hour. If the database can't be read, the answer is an uncached `503`
 - A daily cleanup (sooner if many were added) removes settings that no image refers to: those unused for 90 days, and all but the 10,000 most recently used
+
+**`/c/` URLs need no API key.** Anyone who knows a hash can request any title with those settings. Because the settings are stored, this keeps working after the API key is deleted or the free key is turned off (without stored settings it stopped at most 5 minutes after the last redirect with them). The origin limits `/c/` requests per IP. If that isn't enough, add a rate limit for `/c/` at the CDN.
 
 ### External cache only
 
@@ -212,7 +214,7 @@ When `EXTERNAL_CACHE_ONLY=true`, the server skips image file writes to disk (ren
 - Request coalescing still prevents duplicate generation for concurrent requests
 - The cache directory is not created on startup
 - Filesystem reads naturally return misses (no files on disk), so every request either hits the in-memory cache or regenerates the image
-- The admin pages show thumbnails only for images in memory. Opening an image tries the server's memory, then the CDN's copy (loaded by the browser from the recorded `/c/` URL), then has the server make the image again from its cache key. This last step stores nothing in the database, and the result can differ if ratings or artwork have changed. It is not possible for keys that don't record all settings, such as those from older versions
+- The admin pages show thumbnails only for images in memory. Opening an image tries the server's memory, then the CDN's copy (loaded by the browser from the recorded `/c/` URL), then has the server make the image again from its cache key. This last step stores nothing in the database. The rating values and the artwork can differ from the original, and the preview says so when other rating sources are available, or a fanart poster now uses another kind of artwork. It is not possible for keys that don't record all settings, such as those from older versions
 - One request can add a row for each of the title's IDs (IMDb, TMDB, TVDB). Only the row of the ID that was requested gets an address. Images of the other rows are made again when opened
 - The preview gets the CDN's copy only when the admin pages are opened through the CDN's hostname. Otherwise the `/c/` request goes straight to the origin, which renders the image
 - The CDN must send the `Age` header (Cloudflare does), or a copy from before a purge can't be told from a new one

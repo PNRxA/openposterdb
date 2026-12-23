@@ -114,7 +114,7 @@ describe('PreviewDialog', () => {
       expect(wrapper.find('img').exists()).toBe(true)
       // The same element, or screen readers would miss the change.
       expect(wrapper.get('[role="status"]').element).toBe(status.element)
-      expect(status.text()).toBe('Made again just now. Ratings can differ from the copy users get.')
+      expect(status.text()).toBe('Made again just now. Ratings or artwork can differ from the copy users get.')
     })
 
     it('has the image made again when the copy of the CDN is damaged', async () => {

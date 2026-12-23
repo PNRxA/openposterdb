@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::entity::{admin_user, api_key, api_key_settings, cdn_settings, global_settings, refresh_token};
 use crate::error::AppError;
-use crate::services::ratings::RatingSource;
+use crate::services::ratings::{self, RatingSource};
 
 // --- Setting value constants ---
 
@@ -2204,12 +2204,25 @@ pub async fn list_image_meta_by_kind(
     Ok((items, total))
 }
 
-/// Every cache key of one logical title, of any image kind, with its `image_type`.
+/// Selects the `image_meta` rows of one logical title, of any image kind.
 ///
 /// Reads only the title's own stretch of the primary key: the bare id, and the
 /// ids followed by `@` or `_` (see [`crate::cache::title_file_match`]). `A` and
 /// `` ` `` are the characters right after those two, and keys compare bytewise,
 /// so siblings such as `tt1234567` for `tt123` are never touched.
+fn of_title(id_type: &str, id_value: &str) -> sea_orm::Condition {
+    use crate::entity::image_meta;
+    use sea_orm::{ColumnTrait, Condition};
+
+    let key = image_meta::Column::CacheKey;
+    let title = format!("{id_type}/{id_value}");
+    let range = |from: char, to: char| {
+        Condition::all().add(key.gte(format!("{title}{from}"))).add(key.lt(format!("{title}{to}")))
+    };
+    Condition::any().add(key.eq(title.as_str())).add(range('@', 'A')).add(range('_', '`'))
+}
+
+/// Every cache key of one logical title, of any image kind, with its `image_type`.
 ///
 /// Not filtered by `image_type` because rows from before that column existed
 /// carry a value matching no kind, yet describe real files.
@@ -2219,22 +2232,38 @@ pub async fn title_cache_keys(
     id_value: &str,
 ) -> Result<Vec<(String, String)>, AppError> {
     use crate::entity::image_meta;
-    use sea_orm::{ColumnTrait, Condition, QueryFilter, QuerySelect};
+    use sea_orm::{QueryFilter, QuerySelect};
 
-    let key = image_meta::Column::CacheKey;
-    let title = format!("{id_type}/{id_value}");
-    let range = |from: char, to: char| {
-        Condition::all().add(key.gte(format!("{title}{from}"))).add(key.lt(format!("{title}{to}")))
-    };
     image_meta::Entity::find()
         .select_only()
-        .column(key)
+        .column(image_meta::Column::CacheKey)
         .column(image_meta::Column::ImageType)
-        .filter(Condition::any().add(key.eq(title.as_str())).add(range('@', 'A')).add(range('_', '`')))
+        .filter(of_title(id_type, id_value))
         .into_tuple()
         .all(db)
         .await
         .map_err(|e| AppError::DbError(e.to_string()))
+}
+
+/// Whether another image of the same title and kind was made under the same address
+/// at the same time or later. The CDN then has that one there.
+pub async fn is_address_reused(
+    db: &impl ConnectionTrait,
+    row: &crate::entity::image_meta::Model,
+) -> Result<bool, AppError> {
+    use sea_orm::QueryFilter;
+    let Some((id_type, cache_value)) = row.cache_key.split_once('/') else { return Ok(false) };
+    // Compared here, not in SQL, where SQLite might read all newer rows of the kind.
+    let rows = crate::entity::image_meta::Entity::find()
+        .filter(of_title(id_type, crate::cache::title_id(cache_value)))
+        .all(db)
+        .await?;
+    Ok(rows.iter().any(|other| {
+        other.cache_key != row.cache_key
+            && other.image_type == row.image_type
+            && other.cdn_settings_id == row.cdn_settings_id
+            && other.updated_at >= row.updated_at
+    }))
 }
 
 /// Delete the `image_meta` rows with these exact cache keys. Returns the number
@@ -2561,7 +2590,13 @@ pub async fn upsert_cdn_settings(
     tail: &str,
     settings: &RenderSettings,
 ) -> Result<i64, AppError> {
-    let json = serde_json::to_string(settings).map_err(|e| AppError::Other(e.to_string()))?;
+    // As validation ignores spaces around the keys, the lists can be of any length.
+    let settings = RenderSettings {
+        ratings_order: ratings::normalize_sources(&settings.ratings_order).into(),
+        ratings_exclude: ratings::normalize_sources(&settings.ratings_exclude).into(),
+        ..settings.clone()
+    };
+    let json = serde_json::to_string(&settings).map_err(|e| AppError::Other(e.to_string()))?;
     let row = db
         .query_one(cdn_sql(
             "INSERT INTO cdn_settings (hash, tail, settings, last_used_at) VALUES (?, ?, ?, ?) \

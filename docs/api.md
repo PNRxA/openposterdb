@@ -169,7 +169,7 @@ With `EXTERNAL_CACHE_ONLY` there are no files, so this returns the image from me
 { "error": "...", "external_cache_only": true, "cdn_url": "/c/{hash}/imdb/poster-default/tt0111161.jpg", "created_at": 1767225600 }
 ```
 
-`cdn_url` is an address the image was served under for the CDN, or `null` if none is recorded or `ENABLE_CDN_REDIRECTS` is off. A CDN copy made before `created_at` is from before a purge.
+`cdn_url` is an address the image was served under for the CDN, or `null` if none is recorded or `ENABLE_CDN_REDIRECTS` is off. It is also `null` when a newer image of the same title has taken over the address, e.g. after a rating source was added. A CDN copy made before `created_at` is older than the row, for example from before a purge.
 
 ### Render again
 
@@ -177,7 +177,7 @@ With `EXTERNAL_CACHE_ONLY` there are no files, so this returns the image from me
 POST /api/admin/{posters|logos|backdrops|episodes}/{id_type}/{cache_value}/render
 ```
 
-Only with `EXTERNAL_CACHE_ONLY`. Makes a listed image again from its cache key and returns it, without changing the database. The `X-Image-Match` header is `exact` if the result belongs under the same cache key (rating values can still differ), or `changed` if the available ratings or artwork have changed. Returns `400` when the cache key doesn't record all settings, e.g. from an older version, and `404` when the image isn't listed.
+Only with `EXTERNAL_CACHE_ONLY`. Makes a listed image again from its cache key and returns it, without changing the database. The `X-Image-Match` header is `exact` if the result belongs under the same cache key (the rating values and the artwork can still differ), or `changed` if other rating sources are available now, or a fanart poster now uses another kind of artwork. Returns `400` when the cache key doesn't record all settings, e.g. from an older version, and `404` when the image isn't listed.
 
 ### Stats
 

@@ -734,8 +734,8 @@ async fn image_without_files(
     Ok((StatusCode::NOT_FOUND, Json(body)).into_response())
 }
 
-/// Tells whether an image that was made again is still the same one: `exact` if it
-/// belongs under the requested cache key, `changed` if not.
+/// Tells whether an image that was made again belongs under the requested cache key
+/// (`exact`) or not (`changed`, see [`serve::Rendered::cache_value`]).
 pub const IMAGE_MATCH_HEADER: &str = "x-image-match";
 
 /// Make an image again from its cache key, for the preview when neither the server
@@ -763,10 +763,16 @@ async fn render_image(
         )
     })?;
 
-    let (bytes, rendered_value) = serve::render_from_key(state, image_type, parsed_id_type, parsed).await?;
-    let exact = rendered_value == id_value;
-    if exact {
-        // The same image a user would get, so opening it again costs nothing.
+    let serve::Rendered { bytes, cache_value, fanart_failed } =
+        serve::render_from_key(state, image_type, parsed_id_type, parsed).await?;
+    let exact = cache_value == id_value;
+    // The same image a user would get, so keep it in memory for the next time. Not if
+    // it was purged meanwhile, or that would be undone.
+    if exact
+        && !fanart_failed
+        && let Ok(Some(now)) = db::find_image_meta(&state.db, image_type, &cache_key).await
+        && now.created_at == row.created_at
+    {
         let entry = MemCacheEntry::new(bytes.clone(), row.release_date.as_deref());
         state.image_mem_cache.insert(cache_key, entry).await;
     }

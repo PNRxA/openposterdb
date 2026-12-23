@@ -9,10 +9,10 @@ const CREATED = 1_700_000_000
 const CDN_URL = '/c/0123/imdb/poster-default/tt1.jpg'
 const http = (epoch: number) => new Date(epoch * 1000).toUTCString()
 
-const EXACT = 'Made again just now. Ratings can differ from the copy users get.'
+const EXACT = 'Made again just now. Ratings or artwork can differ from the copy users get.'
 const CHANGED =
   'The ratings or artwork have changed since this image was made, so this one can look different from the copy users get.'
-const CDN_IS_OLD = 'The CDN still has the copy from before the purge.'
+const CDN_IS_OLD = 'The CDN still has an older copy.'
 
 const picture = (headers: Record<string, string> = {}) =>
   new Response('bytes', { headers: { 'Content-Type': 'image/jpeg', ...headers } })

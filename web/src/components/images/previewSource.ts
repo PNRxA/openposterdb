@@ -33,8 +33,9 @@ export const loadFailed = (kind: ImageKind) => `Failed to load ${kind}`
 const seconds = (date: string | null) => Date.parse(date ?? '') / 1000
 
 /**
- * Whether the CDN's copy was made before the row. A purge deletes the row, so
- * such a copy is from before a purge. Not known without a Date: then it is not.
+ * Whether the CDN's copy was made before the row, so that the row is about a
+ * newer image: after a purge, or when the same address got other artwork or
+ * ratings. Not known without a Date: then it is not.
  */
 export function isOlderThanRow(cdn: Headers, createdAt: number | null, serverDate: string | null): boolean {
   if (createdAt === null) return false
@@ -86,9 +87,9 @@ export async function renderPreview(source: PreviewSource, cdnIsOld = false): Pr
     const notes = [
       res.headers.get('X-Image-Match') === 'changed'
         ? 'The ratings or artwork have changed since this image was made, so this one can look different from the copy users get.'
-        : 'Made again just now. Ratings can differ from the copy users get.',
+        : 'Made again just now. Ratings or artwork can differ from the copy users get.',
     ]
-    if (cdnIsOld) notes.push('The CDN still has the copy from before the purge.')
+    if (cdnIsOld) notes.push('The CDN still has an older copy.')
     return { blob: await res.blob(), from: 'render', note: notes.join(' ') }
   } catch {
     return { problem: loadFailed(kind) }

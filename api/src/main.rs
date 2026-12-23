@@ -10,6 +10,7 @@ use tracing_subscriber::EnvFilter;
 use openposterdb_api::cache::MemCacheEntry;
 use openposterdb_api::config::Config;
 use openposterdb_api::handlers;
+use openposterdb_api::image::cdn;
 use openposterdb_api::services::db;
 use openposterdb_api::services::fanart::FanartClient;
 use openposterdb_api::services::image_download::ImageDownloadLimits;
@@ -393,14 +394,7 @@ async fn main() {
             interval.tick().await; // skip immediate first tick
             loop {
                 interval.tick().await;
-                match cleanup.run_if_due(&state.db).await {
-                    Ok(0) => {}
-                    Ok(deleted) => {
-                        state.cdn_settings_ids.invalidate_all();
-                        tracing::info!(deleted, "removed unused CDN settings");
-                    }
-                    Err(e) => tracing::warn!(error = %e, "failed to remove unused CDN settings"),
-                }
+                cdn::clean_up_settings(&state, &mut cleanup).await;
             }
         });
     }

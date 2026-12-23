@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import type { ImageKind } from '@/lib/cacheKey'
 import { countOf, KINDS, useInvalidateImages } from './kinds'
 import { clearProblem, problemOf } from './operations'
-import { cdnNote, type ImageRow } from './rows'
+import { CDN_KEEPS_COPIES, cdnNote, type ImageRow } from './rows'
 import { useReturnFocus } from './useReturnFocus'
 
 const props = defineProps<{
@@ -47,7 +47,8 @@ async function confirm() {
     const body = await res.json().catch(() => ({}))
     const n: number = body.meta_deleted ?? 0
     open.value = false
-    emit('cleared', `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`)
+    const message = `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`
+    emit('cleared', body.external_cache_only ? `${message} ${CDN_KEEPS_COPIES}` : message)
     invalidate(props.kind)
   } catch (e) {
     error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })

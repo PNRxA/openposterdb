@@ -85,7 +85,9 @@ Use the same Caddy + OpenPosterDB compose setup from the [reverse proxy section]
    - **Then**: **Eligible for cache**, **Edge TTL** = **Respect origin**
    - This keeps `index.html` fresh (60 s browser TTL) during normal operation, but allows Cloudflare to serve a stale copy for up to 24 hours (`stale-if-error`) when the origin is unreachable — making the full web console available from cache during outages. Hashed `/assets/` files are already cached by the rule above.
 
-7. **Browser TTL** (optional): Under **Caching > Configuration**, set **Browser Cache TTL** to **Respect Existing Headers** so the origin's `Cache-Control` headers are passed through to clients.
+7. **Rate limit** (optional): `/c/` URLs need no API key, and keep working after a key is deleted or the free key is turned off (see [Architecture → CDN caching](architecture.md#cdn-caching)). The origin limits requests per IP. To be stricter, add a rate limiting rule in Cloudflare for URI Path starts with `/c/`.
+
+8. **Browser TTL** (optional): Under **Caching > Configuration**, set **Browser Cache TTL** to **Respect Existing Headers** so the origin's `Cache-Control` headers are passed through to clients.
 
 ### Image preview in the admin pages
 

@@ -89,6 +89,25 @@ test.describe('images that only the CDN has', () => {
     await expect(dialog.getByRole('status')).toContainText('have changed since this image was made')
   })
 
+  test('says so when the CDN has an older copy', async ({ page }) => {
+    await mockImage(page, CDN_URL)
+    await page.route('**/c/**', (route) =>
+      route.fulfill({
+        contentType: 'image/png',
+        headers: { Date: new Date((CREATED - 3600) * 1000).toUTCString() },
+        body: PIXEL,
+      }),
+    )
+    await page.route('**/api/admin/posters/imdb/*/render', (route) =>
+      route.fulfill({ contentType: 'image/png', headers: { 'X-Image-Match': 'exact' }, body: PIXEL }),
+    )
+    await page.goto('/admin/posters')
+    await page.getByTestId('thumb-open-to-load').click()
+    await expect(page.getByRole('dialog').getByRole('status')).toHaveText(
+      'Made again just now. Ratings or artwork can differ from the copy users get. The CDN still has an older copy.',
+    )
+  })
+
   test("shows the server's message when it can't make the image again", async ({ page }) => {
     await mockImage(page, null)
     await page.route('**/api/admin/posters/imdb/*/render', (route) =>
