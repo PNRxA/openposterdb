@@ -69,6 +69,9 @@ pub struct AppState {
     /// Maps settings hash → RenderSettings for content-addressed `/c/` CDN routes.
     /// Populated lazily when API key requests produce redirects.
     pub settings_hash_registry: moka::future::Cache<String, Arc<RenderSettings>>,
+    /// Ids of the `cdn_settings` rows known to exist, by hash and tail. The entries
+    /// expire after a day, which is how often a row in use gets its `last_used_at`.
+    pub cdn_settings_ids: moka::future::Cache<String, i64>,
     /// In-memory cache for `available_ratings` SQLite lookups.
     /// Avoids hitting the database on every image request when the entry is already known.
     pub available_ratings_cache: moka::future::Cache<String, AvailableRatingsEntry>,
@@ -207,6 +210,17 @@ pub const SCHEMA_SQL: &[&str] = &[
         logo_label_style       TEXT NOT NULL DEFAULT 'i',
         backdrop_label_style   TEXT NOT NULL DEFAULT 'i',
         poster_badge_direction TEXT NOT NULL DEFAULT 'd'
+    )",
+    // What `/c/` addresses stand for (see `image::cdn`). AUTOINCREMENT because
+    // `image_meta` refers to these rows without a foreign key: an id that was
+    // deleted must never come to mean other settings.
+    "CREATE TABLE IF NOT EXISTS cdn_settings (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        hash         TEXT NOT NULL,
+        tail         TEXT NOT NULL,
+        settings     TEXT NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        UNIQUE(hash, tail)
     )",
 ];
 
@@ -431,6 +445,13 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "ALTER TABLE api_key_settings ADD COLUMN episode_font_size TEXT NOT NULL DEFAULT 'm'",
+        "duplicate column",
+    ),
+    (
+        // No foreign key, or every delete from `cdn_settings` would search the whole
+        // table for references, and no index, which would take reading all of it to
+        // build. It can hold millions of rows.
+        "ALTER TABLE image_meta ADD COLUMN cdn_settings_id INTEGER",
         "duplicate column",
     ),
 ];

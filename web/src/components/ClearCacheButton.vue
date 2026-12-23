@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { Trash2, Loader2 } from 'lucide-vue-next'
 import { adminApi } from '@/lib/api'
 import { clearProblem, problemOf } from '@/components/images/operations'
+import { CDN_KEEPS_COPIES } from '@/components/images/rows'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -30,7 +31,7 @@ async function confirmClear() {
     }
     const body = await res.json()
     const message = body.external_cache_only
-      ? 'Cache metadata cleared. Images are served from an external CDN and could not be purged from here.'
+      ? `Cache cleared on the server. ${CDN_KEEPS_COPIES}`
       : `Cache cleared — removed ${body.meta_deleted.toLocaleString()} cached image${body.meta_deleted === 1 ? '' : 's'}.`
     open.value = false
     emit('cleared', message)

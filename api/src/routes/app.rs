@@ -39,6 +39,13 @@ fn build_cors_layer(config: &Config) -> CorsLayer {
                 header::CONTENT_TYPE,
                 header::AUTHORIZATION,
             ]))
+            // The image preview reads these, which a page from another origin may
+            // only do when told so.
+            .expose_headers([
+                header::AGE,
+                header::DATE,
+                header::HeaderName::from_static(handlers::admin::IMAGE_MATCH_HEADER),
+            ])
             .allow_credentials(true),
         None => CorsLayer::new(),
     }

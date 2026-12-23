@@ -23,6 +23,22 @@ pub struct MemCacheEntry {
     /// database. Kept here so a memory hit needs no database read.
     pub release_date: Option<std::sync::Arc<str>>,
     pub last_checked: Instant,
+    /// Whether the image's CDN address has been recorded, or is about to be, so
+    /// that it is written once per time the image enters memory. Shared by all
+    /// clones: inserting a changed entry would restart its lifetime, and could
+    /// bring back one that was purged meanwhile.
+    pub address_known: Arc<AtomicBool>,
+}
+
+impl MemCacheEntry {
+    pub fn new(bytes: bytes::Bytes, release_date: Option<&str>) -> Self {
+        Self {
+            bytes,
+            release_date: release_date.map(Into::into),
+            last_checked: Instant::now(),
+            address_known: Default::default(),
+        }
+    }
 }
 
 /// In-memory copy of a title's `available_ratings` row.
@@ -238,6 +254,12 @@ pub fn title_file_match(cache_value: &str, id_value: &str) -> bool {
         Some(rest) => rest.is_empty() || rest.starts_with('_') || rest.starts_with('@'),
         None => false,
     }
+}
+
+/// The bare title id at the start of a rendered image's cache value (see
+/// [`title_file_match`]).
+pub fn title_id(cache_value: &str) -> &str {
+    cache_value.split(['_', '@']).next().unwrap_or_default()
 }
 
 /// How long a sweep waits for more titles, so that purging many in a row takes a
@@ -545,16 +567,15 @@ pub async fn cleanup_staged_dirs(cache_dir: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// The stored release date for a cache key, treating a failed read as no date.
-pub async fn read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Option<String> {
+/// The stored row for a cache key, treating a failed read as no row.
+pub async fn read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Option<image_meta::Model> {
     try_read_meta_db(db, cache_key).await.ok().flatten()
 }
 
 /// Like [`read_meta_db`], for callers that must tell a failed read apart from a
-/// missing row or date.
-pub async fn try_read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Result<Option<String>, AppError> {
-    let row = image_meta::Entity::find_by_id(cache_key).one(db).await?;
-    Ok(row.and_then(|m| m.release_date))
+/// missing row.
+pub async fn try_read_meta_db(db: &DatabaseConnection, cache_key: &str) -> Result<Option<image_meta::Model>, AppError> {
+    Ok(image_meta::Entity::find_by_id(cache_key).one(db).await?)
 }
 
 pub async fn upsert_meta_db(
@@ -574,6 +595,8 @@ pub async fn upsert_meta_db(
         image_type: Set(image_type.db_value().to_string()),
         created_at: Set(now),
         updated_at: Set(now),
+        // A new row has no address yet; an existing one keeps its own.
+        cdn_settings_id: NotSet,
     };
 
     image_meta::Entity::insert(model)

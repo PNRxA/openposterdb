@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::entity::{admin_user, api_key, api_key_settings, global_settings, refresh_token};
+use crate::entity::{admin_user, api_key, api_key_settings, cdn_settings, global_settings, refresh_token};
 use crate::error::AppError;
 use crate::services::ratings::RatingSource;
 
@@ -2257,6 +2257,16 @@ pub async fn delete_image_meta_keys(
     Ok(result.rows_affected)
 }
 
+/// One `image_meta` row by its exact cache_key, scoped to the given image kind.
+pub async fn find_image_meta(
+    db: &impl ConnectionTrait,
+    image_type: crate::cache::ImageType,
+    cache_key: &str,
+) -> Result<Option<crate::entity::image_meta::Model>, AppError> {
+    let row = crate::entity::image_meta::Entity::find_by_id(cache_key).one(db).await?;
+    Ok(row.filter(|row| row.image_type == image_type.db_value()))
+}
+
 /// Delete a single `image_meta` row by its exact cache_key (single-variant
 /// purge), scoped to the given image kind so a kind-mismatched request can't
 /// touch another kind's row. Returns the number of rows removed (0 or 1).
@@ -2529,6 +2539,159 @@ pub async fn delete_all_available_ratings(db: &impl ConnectionTrait) -> Result<u
     Ok(result.rows_affected)
 }
 
+// --- CDN settings ---
+
+fn cdn_sql(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> sea_orm::Statement {
+    sea_orm::Statement::from_sql_and_values(sea_orm::DbBackend::Sqlite, sql, values)
+}
+
+/// The settings stored in a `cdn_settings` row, or `None` if this version can't
+/// read them, because a value they use no longer exists.
+pub fn parse_cdn_settings(json: &str) -> Option<RenderSettings> {
+    serde_json::from_str(json)
+        .inspect_err(|e| tracing::warn!(error = %e, "stored CDN settings can't be read"))
+        .ok()
+}
+
+/// Store the settings behind an address, or note that they are still in use.
+/// Returns the row's id.
+pub async fn upsert_cdn_settings(
+    db: &impl ConnectionTrait,
+    hash: &str,
+    tail: &str,
+    settings: &RenderSettings,
+) -> Result<i64, AppError> {
+    let json = serde_json::to_string(settings).map_err(|e| AppError::Other(e.to_string()))?;
+    let row = db
+        .query_one(cdn_sql(
+            "INSERT INTO cdn_settings (hash, tail, settings, last_used_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(hash, tail) DO UPDATE SET settings = excluded.settings, last_used_at = excluded.last_used_at \
+             RETURNING id",
+            [hash.into(), tail.into(), json.into(), chrono::Utc::now().timestamp().into()],
+        ))
+        .await?
+        .ok_or_else(|| AppError::DbError("no id returned for CDN settings".into()))?;
+    Ok(row.try_get("", "id")?)
+}
+
+/// Note which address an image is served under. Does nothing if it has no row.
+pub async fn set_image_cdn_settings(
+    db: &impl ConnectionTrait,
+    cache_key: &str,
+    image_type: crate::cache::ImageType,
+    cdn_settings_id: i64,
+) -> Result<(), AppError> {
+    db.execute(cdn_sql(
+        "UPDATE image_meta SET cdn_settings_id = ?1 \
+         WHERE cache_key = ?2 AND image_type = ?3 AND cdn_settings_id IS NOT ?1",
+        [cdn_settings_id.into(), cache_key.into(), image_type.db_value().into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+pub async fn find_cdn_settings(db: &impl ConnectionTrait, id: i64) -> Result<Option<cdn_settings::Model>, AppError> {
+    Ok(cdn_settings::Entity::find_by_id(id).one(db).await?)
+}
+
+/// The settings behind a hash. Rows that differ only in their tail hold the same
+/// ones, except perhaps after an upgrade, so the most recent row counts.
+pub async fn find_cdn_settings_by_hash(
+    db: &impl ConnectionTrait,
+    hash: &str,
+) -> Result<Option<RenderSettings>, AppError> {
+    use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
+    let row = cdn_settings::Entity::find()
+        .filter(cdn_settings::Column::Hash.eq(hash))
+        .order_by_desc(cdn_settings::Column::LastUsedAt)
+        .one(db)
+        .await?;
+    Ok(row.and_then(|row| parse_cdn_settings(&row.settings)))
+}
+
+/// How long CDN settings that no image refers to are kept after their last use.
+/// Visitors and the CDN may still hold their addresses.
+const CDN_SETTINGS_UNUSED_SECS: i64 = 90 * 86_400;
+
+/// How many of those are kept at most. Anyone with an API key can have new ones
+/// stored by varying the settings in the query string.
+pub const MAX_UNREFERENCED_CDN_SETTINGS: usize = 10_000;
+
+/// Delete the CDN settings that no image refers to and that are old or too many, as
+/// of `now`. Returns the number of rows deleted.
+///
+/// Finding the ones referred to reads all of `image_meta`, about a second for three
+/// million rows. So that is done before anything is written, or it would keep other
+/// writers waiting all the while.
+pub async fn delete_unused_cdn_settings(db: &impl ConnectionTrait, now: i64) -> Result<u64, AppError> {
+    use sea_orm::{ColumnTrait, QueryFilter, QueryOrder, QuerySelect};
+    // First of all, so that any row stored during the scan is left alone.
+    let all: Vec<(i64, i64)> = cdn_settings::Entity::find()
+        .select_only()
+        .column(cdn_settings::Column::Id)
+        .column(cdn_settings::Column::LastUsedAt)
+        .order_by_desc(cdn_settings::Column::LastUsedAt)
+        .order_by_desc(cdn_settings::Column::Id)
+        .into_tuple()
+        .all(db)
+        .await?;
+    if all.is_empty() {
+        return Ok(0);
+    }
+    let mut referenced = std::collections::HashSet::new();
+    for row in db
+        .query_all(cdn_sql("SELECT DISTINCT cdn_settings_id AS id FROM image_meta WHERE cdn_settings_id IS NOT NULL", []))
+        .await?
+    {
+        referenced.insert(row.try_get::<i64>("", "id")?);
+    }
+    let unused: Vec<i64> = all
+        .into_iter()
+        .filter(|(id, _)| !referenced.contains(id))
+        .enumerate()
+        .filter(|(n, (_, last_used_at))| {
+            *n >= MAX_UNREFERENCED_CDN_SETTINGS || *last_used_at < now - CDN_SETTINGS_UNUSED_SECS
+        })
+        .map(|(_, (id, _))| id)
+        .collect();
+    let mut deleted = 0;
+    for chunk in unused.chunks(500) {
+        let result = cdn_settings::Entity::delete_many()
+            .filter(cdn_settings::Column::Id.is_in(chunk.iter().copied()))
+            // Spare one that was used again during the scan.
+            .filter(cdn_settings::Column::LastUsedAt.lt(now))
+            .exec(db)
+            .await?;
+        deleted += result.rows_affected;
+    }
+    Ok(deleted)
+}
+
+/// Decides when [`delete_unused_cdn_settings`] is worth its scan: once a day, or
+/// sooner if many settings have been added.
+#[derive(Default)]
+pub struct CdnSettingsCleanup {
+    /// When the last one ran, and how many rows it left.
+    last: Option<(std::time::Instant, u64)>,
+}
+
+impl CdnSettingsCleanup {
+    /// Returns the number of rows deleted.
+    pub async fn run_if_due(&mut self, db: &impl ConnectionTrait) -> Result<u64, AppError> {
+        use sea_orm::PaginatorTrait;
+        let count = cdn_settings::Entity::find().count(db).await?;
+        if let Some((at, kept)) = self.last
+            && at.elapsed() < std::time::Duration::from_secs(86_400)
+            && count <= kept + MAX_UNREFERENCED_CDN_SETTINGS as u64
+        {
+            return Ok(0);
+        }
+        let deleted = delete_unused_cdn_settings(db, chrono::Utc::now().timestamp()).await?;
+        self.last = Some((std::time::Instant::now(), count.saturating_sub(deleted)));
+        Ok(deleted)
+    }
+}
+
 pub async fn batch_update_last_used(
     db: &impl ConnectionTrait,
     ids: &[i32],
@@ -2763,7 +2926,10 @@ pub async fn delete_api_key_settings(
 
 // --- Effective render settings ---
 
-#[derive(Debug, Clone, serde::Serialize)]
+/// Also stored as JSON in `cdn_settings`. Settings added after a row was written
+/// then take their default, and ones that no longer exist are ignored.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RenderSettings {
     pub image_source: ImageSource,
     pub lang: Arc<str>,
@@ -2820,6 +2986,17 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    /// Replace the "default" badge direction and style of posters with what they
+    /// stand for, as in the cache key.
+    pub fn resolve_poster_defaults(&mut self) {
+        self.poster_badge_direction = self.poster_badge_direction.resolve(self.poster_position);
+        self.poster_badge_style = self.poster_badge_style.resolve(self.poster_badge_direction);
+    }
+    /// Like [`Self::resolve_poster_defaults`], for episode stills.
+    pub fn resolve_episode_defaults(&mut self) {
+        self.episode_badge_direction = self.episode_badge_direction.resolve(self.episode_position);
+        self.episode_badge_style = self.episode_badge_style.resolve(self.episode_badge_direction);
+    }
     /// Badge appearance (shape + background + font size) for posters.
     pub fn poster_appearance(&self) -> BadgeAppearance {
         BadgeAppearance { shape: self.poster_badge_shape, background: self.poster_badge_background, font_size: self.poster_font_size }

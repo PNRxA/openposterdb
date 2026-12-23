@@ -31,9 +31,10 @@ const emit = defineEmits<{
         class="block w-full rounded-sm"
         :class="selectedKeys.has(row.key) && 'outline-2 outline-offset-2 outline-primary'"
         :aria-label="`View ${kind} ${row.titleId}`"
+        :aria-description="row.inMemory === false ? 'Open to load' : undefined"
         @click="emit('view', row)"
       >
-        <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :load="thumbFn" class="w-full" />
+        <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :in-memory="row.inMemory" :load="thumbFn" class="w-full" />
       </button>
       <!-- Without a pointer to hover with, the bulk bar has the same actions. -->
       <div

@@ -3,12 +3,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use sha2::{Sha256, Digest};
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::cache::{self, AvailableRatingsEntry, MemCacheEntry, PersistedRatings};
 use crate::error::AppError;
 use crate::id::{self, IdType, MediaType, ResolvePreference, format_tmdb_id_value};
+use crate::image::cache_key::ParsedKey;
 use crate::image::generate;
 use crate::services::db::{BadgeAppearance, BadgeDirection, BadgePosition, BadgeSize, BadgeStyle, ImageSize, LabelStyle, RenderSettings};
 use crate::services::fanart::{FanartClient, FanartImages, FanartPoster, PosterMatch};
@@ -18,6 +20,29 @@ use crate::AppState;
 
 /// Threshold (ms) above which requests are logged as slow.
 const SLOW_REQUEST_MS: u64 = 2000;
+
+/// An image on its way to the caller, with what is needed to record its CDN address.
+#[derive(Clone, Debug)]
+pub struct Served {
+    pub bytes: Bytes,
+    pub release_date: Option<String>,
+    /// Key in `image_mem_cache` and `image_meta`. `None` when another request that
+    /// was waiting for the same render reports it.
+    pub cache_key: Option<String>,
+    /// The flag of the entry in `image_mem_cache` (see [`MemCacheEntry`]).
+    pub address_known: Arc<AtomicBool>,
+}
+
+impl Served {
+    fn new(entry: MemCacheEntry, cache_key: String) -> Self {
+        Self {
+            bytes: entry.bytes,
+            release_date: entry.release_date.map(|d| d.to_string()),
+            cache_key: Some(cache_key),
+            address_known: entry.address_known,
+        }
+    }
+}
 
 /// Logo or backdrop — image types served via TMDB images API (primary) with
 /// fanart.tv fallback, or vice versa when the user prefers fanart.
@@ -663,8 +688,8 @@ async fn post_render_cache(
 }
 
 /// Check in-memory and filesystem caches for a cached image, triggering a
-/// background refresh when the entry is stale.  Returns the bytes and the stored
-/// release date on a cache hit, `Ok(None)` on miss. The date is kept with the
+/// background refresh when the entry is stale.  Returns the in-memory entry on a
+/// cache hit, `Ok(None)` on miss. The date is kept with the
 /// in-memory entry, so a memory hit normally needs no database read.
 ///
 /// `on_stale` is called when a stale entry is found — it should spawn a
@@ -674,7 +699,7 @@ async fn check_caches(
     cache_key: &str,
     cache_path: &std::path::Path,
     on_stale: impl Fn(&AppState, &str, &std::path::Path),
-) -> Result<Option<(Bytes, Option<Arc<str>>)>, AppError> {
+) -> Result<Option<MemCacheEntry>, AppError> {
     // Check in-memory cache
     if let Some(mut entry) = state.image_mem_cache.get(cache_key).await {
         if !state.config.external_cache_only
@@ -682,8 +707,8 @@ async fn check_caches(
         {
             // Keep the known date if the read fails: a busy database must not make
             // an old, settled title look like one with no release date.
-            if let Ok(release_date) = cache::try_read_meta_db(&state.db, cache_key).await {
-                entry.release_date = release_date.map(Into::into);
+            if let Ok(row) = cache::try_read_meta_db(&state.db, cache_key).await {
+                entry.release_date = row.and_then(|m| m.release_date).map(Into::into);
             }
             let stale_secs = cache::compute_stale_secs(
                 entry.release_date.as_deref(),
@@ -696,7 +721,7 @@ async fn check_caches(
             entry.last_checked = Instant::now();
             state.image_mem_cache.insert(cache_key.to_string(), entry.clone()).await;
         }
-        return Ok(Some((entry.bytes, entry.release_date)));
+        return Ok(Some(entry));
     }
 
     // No filesystem cache when external_cache_only — no files or metadata on disk
@@ -705,7 +730,9 @@ async fn check_caches(
     }
 
     // Check filesystem cache
-    let release_date = cache::read_meta_db(&state.db, cache_key).await;
+    let row = cache::read_meta_db(&state.db, cache_key).await;
+    let address_known = row.as_ref().is_some_and(|m| m.cdn_settings_id.is_some());
+    let release_date = row.and_then(|m| m.release_date);
     let stale_secs = cache::compute_stale_secs(
         release_date.as_deref(),
         state.config.ratings_min_stale_secs,
@@ -715,20 +742,12 @@ async fn check_caches(
         if entry.is_stale {
             on_stale(state, cache_key, cache_path);
         }
-        let bytes: Bytes = entry.bytes.into();
-        let release_date: Option<Arc<str>> = release_date.map(Into::into);
-        state
-            .image_mem_cache
-            .insert(
-                cache_key.to_string(),
-                MemCacheEntry {
-                    bytes: bytes.clone(),
-                    release_date: release_date.clone(),
-                    last_checked: Instant::now(),
-                },
-            )
-            .await;
-        return Ok(Some((bytes, release_date)));
+        let entry = MemCacheEntry {
+            address_known: Arc::new(AtomicBool::new(address_known)),
+            ..MemCacheEntry::new(entry.bytes.into(), release_date.as_deref())
+        };
+        state.image_mem_cache.insert(cache_key.to_string(), entry.clone()).await;
+        return Ok(Some(entry));
     }
 
     Ok(None)
@@ -740,7 +759,7 @@ pub async fn handle_inner(
     id_value_jpg: &str,
     mut settings: RenderSettings,
     image_size: Option<ImageSize>,
-) -> Result<(Bytes, Option<String>), AppError> {
+) -> Result<Served, AppError> {
     let request_start = Instant::now();
     let id_type = IdType::parse(id_type_str)?;
     let id_value = id_value_jpg.strip_suffix(".jpg").unwrap_or(id_value_jpg);
@@ -749,8 +768,7 @@ pub async fn handle_inner(
     cache::validate_id_value(id_value)?;
 
     // Resolve "default" badge direction and style early, before cache key construction
-    settings.poster_badge_direction = settings.poster_badge_direction.resolve(settings.poster_position);
-    settings.poster_badge_style = settings.poster_badge_style.resolve(settings.poster_badge_direction);
+    settings.resolve_poster_defaults();
 
     // Without a fanart client the fanart path can only ever fall back to TMDB,
     // so treat it as a TMDB request (same cache key) and keep the fast path.
@@ -783,7 +801,7 @@ pub async fn handle_inner(
                 let cache_suffix = cache_suffix.clone();
                 let settings = settings.clone();
                 let cache_check_start = Instant::now();
-                if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+                if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
                     trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
                 }).await? {
                     let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
@@ -797,7 +815,7 @@ pub async fn handle_inner(
                             "slow poster request (fast path hit)"
                         );
                     }
-                    return Ok((bytes, release_date.map(|d| d.to_string())));
+                    return Ok(Served::new(entry, cache_key));
                 }
             }
             let total_fast_path_ms = fast_path_start.elapsed().as_millis() as u64;
@@ -843,7 +861,7 @@ pub async fn handle_inner(
     if use_fanart {
         let fanart_start = Instant::now();
         match try_fanart_path(state, id_type_str, id_value, id_type, &resolved, &ratings_result, &cross_ids, &settings, image_size).await? {
-            FanartPath::Served(bytes, outcome) => {
+            FanartPath::Served(served, outcome) => {
                 let total_ms = request_start.elapsed().as_millis() as u64;
                 if total_ms > SLOW_REQUEST_MS {
                     tracing::warn!(
@@ -855,7 +873,7 @@ pub async fn handle_inner(
                         "slow poster request (fanart path)"
                     );
                 }
-                return Ok((bytes, cross_ids.release_date));
+                return Ok(Served { release_date: cross_ids.release_date, ..served });
             }
             FanartPath::GenerationFailed(e) => fanart_gen_error = Some(e),
         }
@@ -881,7 +899,7 @@ pub async fn handle_inner(
         let cache_suffix = cache_suffix.clone();
         let settings = settings.clone();
         let slow_cache_check_start = Instant::now();
-        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
         }).await? {
             let total_ms = request_start.elapsed().as_millis() as u64;
@@ -894,7 +912,7 @@ pub async fn handle_inner(
                     "slow poster request (slow path cache hit)"
                 );
             }
-            return Ok((bytes, release_date));
+            return Ok(Served { release_date, ..Served::new(entry, cache_key) });
         }
     }
 
@@ -931,19 +949,14 @@ pub async fn handle_inner(
         );
     }
 
-    // Insert into memory cache
-    state
-        .image_mem_cache
-        .insert(
-            cache_key,
-            MemCacheEntry {
-                bytes: bytes.clone(),
-                release_date: release_date.as_deref().map(Into::into),
-                last_checked: Instant::now(),
-            },
-        )
-        .await;
-    Ok((bytes, release_date))
+    Ok(insert_rendered(state, cache_key, bytes, release_date.as_deref()).await)
+}
+
+/// Put a fresh render into the memory cache.
+async fn insert_rendered(state: &AppState, cache_key: String, bytes: Bytes, release_date: Option<&str>) -> Served {
+    let entry = MemCacheEntry::new(bytes, release_date);
+    state.image_mem_cache.insert(cache_key.clone(), entry.clone()).await;
+    Served::new(entry, cache_key)
 }
 
 /// Build a fanart cache key and filesystem path from a variant suffix (e.g. "_f_tl").
@@ -963,7 +976,17 @@ fn fanart_variant_paths(
 /// Variant token for a fanart-preferred poster that had to fall back to TMDB art
 /// (fanart had no match, or was unreachable). Longer than any valid `lang`
 /// (max 5 chars), so it can never collide with a `_f_{lang}` variant.
-const FANART_FALLBACK_VARIANT: &str = "_f_fallback";
+pub(crate) const FANART_FALLBACK_VARIANT: &str = "_f_fallback";
+
+/// Variant token for a fanart-preferred poster: which fanart art it shows, or
+/// `None` for the TMDB fallback.
+pub(crate) fn fanart_poster_variant(settings: &RenderSettings, art: Option<PosterMatch>) -> String {
+    match art {
+        Some(PosterMatch::Textless) => "_f_tl".to_string(),
+        Some(PosterMatch::Language) => format!("_f_{}", settings.lang),
+        None => format!("{FANART_FALLBACK_VARIANT}{}", tmdb_poster_variant(&settings.lang, settings.textless)),
+    }
+}
 
 /// Negative-cache key recording a recent fanart failure for a title + image kind.
 fn fanart_failure_key(id_type_str: &str, id_value: &str, kind_prefix: &str) -> String {
@@ -1022,7 +1045,7 @@ impl FanartPosterCtx {
     }
     /// The fallback render depends on lang/textless (TMDB(lang) → TMDB(default)).
     fn fallback_variant(&self) -> String {
-        format!("{FANART_FALLBACK_VARIANT}{}", tmdb_poster_variant(&self.settings.lang, self.settings.textless))
+        fanart_poster_variant(&self.settings, None)
     }
     fn paths(&self, cache_dir: &str, variant: &str) -> Result<(String, std::path::PathBuf), AppError> {
         fanart_variant_paths(cache_dir, &self.id_type_str, &self.id_value, variant, &self.suffix)
@@ -1067,26 +1090,18 @@ async fn render_fanart_poster(
     state: &AppState,
     ctx: &FanartPosterCtx,
     fanart: FanartInput,
-) -> Result<Bytes, AppError> {
+) -> Result<Served, AppError> {
     let (rendered, rd, outcome, gen_cross_ids) = generate_poster_with_source(
         state, &ctx.resolved, ctx.badges.clone(), &ctx.cross_ids, &ctx.settings, ctx.image_size, fanart,
     )
     .await?;
 
-    let variant = match outcome {
-        FanartOutcome::Found(PosterMatch::Textless) => "_f_tl".to_string(),
-        FanartOutcome::Found(PosterMatch::Language) => format!("_f_{}", ctx.settings.lang),
-        FanartOutcome::NoArt | FanartOutcome::Failed | FanartOutcome::NotAttempted => ctx.fallback_variant(),
-    };
+    let variant = fanart_poster_variant(&ctx.settings, outcome.art());
 
     let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, &variant)?;
     let cache_suffix = format!("{variant}{}", ctx.suffix);
     let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
-    state
-        .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: rd.as_deref().map(Into::into), last_checked: Instant::now() })
-        .await;
-    Ok(bytes)
+    Ok(insert_rendered(state, cache_key, bytes, rd.as_deref()).await)
 }
 
 /// Render a fanart-preferred poster (fanart art if available, else the TMDB
@@ -1098,7 +1113,7 @@ async fn regenerate_fanart_poster(
     state: &AppState,
     ctx: &FanartPosterCtx,
     try_fanart: bool,
-) -> Result<Bytes, AppError> {
+) -> Result<Served, AppError> {
     // Titles without a TMDB poster_path fail generation regardless — don't
     // contact fanart for them (same as before fanart was prefetched here).
     let input = if try_fanart && ctx.resolved.poster_path.is_some() {
@@ -1114,7 +1129,7 @@ async fn regenerate_fanart_poster(
 
 /// Take a `refresh_locks` slot for `lock_key` and run `job` in the background,
 /// releasing the slot when it finishes. No-op if a job already holds the slot.
-fn spawn_locked<F>(state: &AppState, lock_key: String, job: F)
+pub(crate) fn spawn_locked<F>(state: &AppState, lock_key: String, job: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -1173,7 +1188,7 @@ fn spawn_fanart_variant_refresh(state: &AppState, ctx: FanartPosterCtx, cache_ke
 
 /// Result of [`try_fanart_path`].
 enum FanartPath {
-    Served(Bytes, FanartServed),
+    Served(Served, FanartServed),
     /// Nothing cached and rendering failed; the caller may still serve another
     /// cached render but should not re-render (the same downloads just failed).
     GenerationFailed(AppError),
@@ -1239,12 +1254,12 @@ async fn try_fanart_path(
     }
     for variant in &variants_to_check {
         let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, variant)?;
-        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, _p| {
+        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, _p| {
             spawn_fanart_variant_refresh(s, ctx.clone(), k.to_string());
         })
         .await?
         {
-            return Ok(FanartPath::Served(bytes, FanartServed::CacheHit));
+            return Ok(FanartPath::Served(Served::new(entry, cache_key), FanartServed::CacheHit));
         }
     }
 
@@ -1255,21 +1270,28 @@ async fn try_fanart_path(
         spawn_fanart_poster_regen(s, ctx.clone(), !fanart_blocked);
     })
     .await?;
-    if let Some((bytes, _)) = fb_hit {
+    if let Some(entry) = fb_hit {
         if !fanart_blocked {
             spawn_fanart_poster_regen(state, ctx, true);
         }
-        return Ok(FanartPath::Served(bytes, FanartServed::FallbackCacheHit));
+        return Ok(FanartPath::Served(Served::new(entry, fb_key), FanartServed::FallbackCacheHit));
     }
 
     // 3. Nothing cached — render now. Coalesced so a burst of requests for the
     //    same poster shares one fanart attempt and one render.
     let inflight_key = format!("{fb_key}#gen");
     let state2 = state.clone();
+    // Which key was rendered is only known inside, to the request that renders. The
+    // others waiting for it get the bytes alone.
+    let rendered = Arc::new(OnceLock::new());
+    let rendered2 = rendered.clone();
     let result = state
         .image_inflight
         .try_get_with(inflight_key.clone(), async move {
-            regenerate_fanart_poster(&state2, &ctx, !fanart_blocked).await
+            let served = regenerate_fanart_poster(&state2, &ctx, !fanart_blocked).await?;
+            let bytes = served.bytes.clone();
+            let _ = rendered2.set(served);
+            Ok(bytes)
         })
         .await
         .map_err(AppError::from_cached);
@@ -1279,7 +1301,15 @@ async fn try_fanart_path(
     // re-serving the purged bytes from here.
     state.image_inflight.invalidate(&inflight_key).await;
     match result {
-        Ok(bytes) => Ok(FanartPath::Served(bytes, FanartServed::Generated)),
+        Ok(bytes) => {
+            let served = rendered.get().cloned().unwrap_or_else(|| Served {
+                bytes,
+                release_date: None,
+                cache_key: None,
+                address_known: Default::default(),
+            });
+            Ok(FanartPath::Served(served, FanartServed::Generated))
+        }
         Err(e) => {
             tracing::warn!(error = %e, "fanart poster generation failed");
             Ok(FanartPath::GenerationFailed(e))
@@ -1327,17 +1357,7 @@ where
                 if let Some((id_type, suffix)) = cross_id {
                     spawn_cross_id_cache(&state, cross_ids, id_type, suffix, image_type, bytes.clone());
                 }
-                state
-                    .image_mem_cache
-                    .insert(
-                        cache_key.clone(),
-                        MemCacheEntry {
-                            bytes,
-                            release_date: rd.map(Into::into),
-                            last_checked: Instant::now(),
-                        },
-                    )
-                    .await;
+                insert_rendered(&state, cache_key.clone(), bytes, rd.as_deref()).await;
             }
             Err(e) => {
                 tracing::error!(error = %e, "background refresh failed");
@@ -1393,16 +1413,6 @@ fn trigger_logo_backdrop_refresh(
     let settings = settings.clone();
     let cross_id = Some((id_type, cache_suffix.to_string()));
     spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
-        let fanart = state2.fanart.as_ref();
-
-        let kind: cache::ImageType = lb_kind.into();
-        let lang = match kind {
-            cache::ImageType::Backdrop => "",
-            _ => &settings.lang,
-        };
-        // Logos/backdrops never use textless
-        let textless = false;
-
         let type_ratings_limit = match lb_kind {
             LogoBackdropKind::Logo => settings.logo_ratings_limit,
             LogoBackdropKind::Backdrop => settings.backdrop_ratings_limit,
@@ -1416,59 +1426,82 @@ fn trigger_logo_backdrop_refresh(
             upsert_available_ratings_cached(&state2, &id_key, &sources, cross_ids.release_date.as_deref()).await;
         }
         let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
-
-        let label = kind.label();
-        let not_found = || AppError::IdNotFound(format!("no {label} available"));
-
-        // Use the same primary/fallback pattern as the generation path
-        let fanart_is_primary = settings.image_source.is_fanart() && fanart.is_some();
-        let fanart_failed = std::sync::atomic::AtomicBool::new(false);
-        let fetch_fanart = || async {
-            let fc = fanart?;
-            let fetch = fetch_fanart_image(fc, &state2.tmdb, &state2.fanart_cache, &resolved, lang, textless, kind, &state2.config.cache_dir, state2.config.external_cache_only).await;
-            fanart_failed.store(matches!(fetch, FanartFetch::Failed), std::sync::atomic::Ordering::Relaxed);
-            fetch.found().map(|r| r.bytes)
-        };
-        let fetch_tmdb = || try_tmdb_logo_backdrop(&state2, &resolved, kind, lang, textless, image_size);
-        let mut image_bytes = if fanart_is_primary { fetch_fanart().await } else { fetch_tmdb().await };
-        if image_bytes.is_none() {
-            image_bytes = if fanart_is_primary { fetch_tmdb().await } else { fetch_fanart().await };
-        }
-        // While fanart is failing it may still have the wanted logo, so keep the
-        // cached render rather than replacing it with one in another language.
-        let fanart_failed = fanart_failed.load(std::sync::atomic::Ordering::Relaxed);
-        if image_bytes.is_none() && kind == cache::ImageType::Logo && !fanart_failed {
-            let failure_key = fanart_failure_key(id_type.as_str(), &id_value, kind.kind_prefix());
-            image_bytes = try_logo_fallback(&state2, &resolved, lang, fanart_is_primary, &failure_key, image_size).await;
-            // Fanart failed during the fallback: likewise keep the cached render.
-            if state2.fanart_failed.get(&failure_key).await.is_some() {
-                image_bytes = None;
-            }
-        }
-        let image_bytes = image_bytes.ok_or_else(not_found)?;
-
-        let image_type: cache::ImageType = lb_kind.into();
-
-        let params = LbRenderParams::from_settings(lb_kind, &settings);
-        let resolved_size = resolve_image_size(image_size);
-        let badge_size_factor = params.badge_size.scale_factor();
-        let (target_width, badge_scale) = match lb_kind {
-            LogoBackdropKind::Logo => (
-                resolved_size.logo_target_width(),
-                resolved_size.badge_scale(cache::ImageType::Logo) * badge_size_factor,
-            ),
-            LogoBackdropKind::Backdrop => (
-                resolved_size.backdrop_target_width(),
-                resolved_size.badge_scale(cache::ImageType::Backdrop) * badge_size_factor,
-            ),
-        };
-        let bytes = match lb_kind {
-            LogoBackdropKind::Logo => generate::generate_logo(image_bytes, badges, state2.font.clone(), params.badge_style, params.label_style, params.appearance, state2.render_semaphore.clone(), target_width, badge_scale).await?,
-            LogoBackdropKind::Backdrop => generate::generate_backdrop(image_bytes, badges, state2.font.clone(), state2.config.image_quality, params.position, params.badge_style, params.label_style, params.appearance, params.badge_direction, state2.render_semaphore.clone(), target_width, badge_scale, params.badge_size, params.edge_inset_x, params.edge_inset_y).await?,
-        };
-
-        Ok((bytes, cross_ids.release_date.clone(), image_type, cross_ids))
+        let bytes = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value).await?;
+        Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids))
     });
+}
+
+/// Fetch the art for a logo or backdrop and render rating badges on top, outside
+/// the request path: for a background refresh, or a render an admin asked for.
+async fn generate_logo_backdrop(
+    state: &AppState,
+    resolved: &id::ResolvedId,
+    badges: Vec<ratings::RatingBadge>,
+    settings: &RenderSettings,
+    lb_kind: LogoBackdropKind,
+    image_size: Option<ImageSize>,
+    id_type: IdType,
+    id_value: &str,
+) -> Result<Vec<u8>, AppError> {
+    let fanart = state.fanart.as_ref();
+
+    let kind: cache::ImageType = lb_kind.into();
+    let lang = match kind {
+        cache::ImageType::Backdrop => "",
+        _ => &settings.lang,
+    };
+    // Logos/backdrops never use textless
+    let textless = false;
+
+    let label = kind.label();
+    let not_found = || AppError::IdNotFound(format!("no {label} available"));
+
+    // Use the same primary/fallback pattern as the generation path
+    let fanart_is_primary = settings.image_source.is_fanart() && fanart.is_some();
+    let fanart_failed = std::sync::atomic::AtomicBool::new(false);
+    let fetch_fanart = || async {
+        let fc = fanart?;
+        let fetch = fetch_fanart_image(fc, &state.tmdb, &state.fanart_cache, resolved, lang, textless, kind, &state.config.cache_dir, state.config.external_cache_only).await;
+        fanart_failed.store(matches!(fetch, FanartFetch::Failed), std::sync::atomic::Ordering::Relaxed);
+        fetch.found().map(|r| r.bytes)
+    };
+    let fetch_tmdb = || try_tmdb_logo_backdrop(state, resolved, kind, lang, textless, image_size);
+    let mut image_bytes = if fanart_is_primary { fetch_fanart().await } else { fetch_tmdb().await };
+    if image_bytes.is_none() {
+        image_bytes = if fanart_is_primary { fetch_tmdb().await } else { fetch_fanart().await };
+    }
+    // While fanart is failing it may still have the wanted logo, so keep the
+    // cached render rather than replacing it with one in another language.
+    let fanart_failed = fanart_failed.load(std::sync::atomic::Ordering::Relaxed);
+    if image_bytes.is_none() && kind == cache::ImageType::Logo && !fanart_failed {
+        let failure_key = fanart_failure_key(id_type.as_str(), id_value, kind.kind_prefix());
+        image_bytes = try_logo_fallback(state, resolved, lang, fanart_is_primary, &failure_key, image_size).await;
+        // Fanart failed during the fallback: likewise keep the cached render.
+        if state.fanart_failed.get(&failure_key).await.is_some() {
+            image_bytes = None;
+        }
+    }
+    let image_bytes = image_bytes.ok_or_else(not_found)?;
+
+    let params = LbRenderParams::from_settings(lb_kind, settings);
+    let resolved_size = resolve_image_size(image_size);
+    let badge_size_factor = params.badge_size.scale_factor();
+    let (target_width, badge_scale) = match lb_kind {
+        LogoBackdropKind::Logo => (
+            resolved_size.logo_target_width(),
+            resolved_size.badge_scale(cache::ImageType::Logo) * badge_size_factor,
+        ),
+        LogoBackdropKind::Backdrop => (
+            resolved_size.backdrop_target_width(),
+            resolved_size.badge_scale(cache::ImageType::Backdrop) * badge_size_factor,
+        ),
+    };
+    let bytes = match lb_kind {
+        LogoBackdropKind::Logo => generate::generate_logo(image_bytes, badges, state.font.clone(), params.badge_style, params.label_style, params.appearance, state.render_semaphore.clone(), target_width, badge_scale).await?,
+        LogoBackdropKind::Backdrop => generate::generate_backdrop(image_bytes, badges, state.font.clone(), state.config.image_quality, params.position, params.badge_style, params.label_style, params.appearance, params.badge_direction, state.render_semaphore.clone(), target_width, badge_scale, params.badge_size, params.edge_inset_x, params.edge_inset_y).await?,
+    };
+
+    Ok(bytes)
 }
 
 /// Fetch the base image for an episode and render rating badges on top.
@@ -1576,6 +1609,16 @@ enum FanartOutcome {
     NoArt,
     /// Fanart was unreachable, or the asset download failed / timed out.
     Failed,
+}
+
+impl FanartOutcome {
+    /// The fanart art that was used, if any.
+    fn art(self) -> Option<PosterMatch> {
+        match self {
+            FanartOutcome::Found(tier) => Some(tier),
+            FanartOutcome::NoArt | FanartOutcome::Failed | FanartOutcome::NotAttempted => None,
+        }
+    }
 }
 
 /// How [`generate_poster_with_source`] should source fanart art.
@@ -1955,11 +1998,64 @@ pub fn image_response(bytes: Bytes, content_type: &'static str) -> Response {
 }
 
 
+/// Render an image again from what its cache key says, for an admin preview.
+/// Returns the bytes and the cache value the result belongs under, which differs
+/// from the original one if the title's ratings or artwork have changed since.
+///
+/// Nothing is written to the database: looking at an image must not make it seem
+/// newly requested.
+pub async fn render_from_key(
+    state: &AppState,
+    kind: cache::ImageType,
+    id_type: IdType,
+    key: ParsedKey<'_>,
+) -> Result<(Bytes, String), AppError> {
+    let ParsedKey { title_id, mut settings, image_size, fanart_fallback } = key;
+    let image_size = Some(image_size);
+    let (preference, ratings_limit) = match kind {
+        cache::ImageType::Poster => (ResolvePreference::Series, settings.ratings_limit),
+        cache::ImageType::Logo => (ResolvePreference::Series, settings.logo_ratings_limit),
+        cache::ImageType::Backdrop => (ResolvePreference::Series, settings.backdrop_ratings_limit),
+        cache::ImageType::Episode => (ResolvePreference::Episode, settings.episode_ratings_limit),
+    };
+    let (resolved, ratings_result, cross_ids) =
+        resolve_with_ratings(state, id_type, title_id, preference, ratings_limit == 0).await?;
+    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, ratings_limit);
+    let ratings_suffix = ratings::badges_cache_suffix(&badges);
+
+    let (bytes, variant) = match kind {
+        cache::ImageType::Poster => {
+            settings.resolve_poster_defaults();
+            let fanart = if fanart_fallback { FanartInput::Skip } else { FanartInput::Try };
+            let (bytes, _, outcome, _) =
+                generate_poster_with_source(state, &resolved, badges, &cross_ids, &settings, image_size, fanart).await?;
+            let variant = if settings.image_source.is_fanart() {
+                fanart_poster_variant(&settings, outcome.art())
+            } else {
+                tmdb_poster_variant(&settings.lang, settings.textless)
+            };
+            (bytes, variant)
+        }
+        cache::ImageType::Logo | cache::ImageType::Backdrop => {
+            let lb_kind = if kind == cache::ImageType::Logo { LogoBackdropKind::Logo } else { LogoBackdropKind::Backdrop };
+            let bytes = generate_logo_backdrop(state, &resolved, badges, &settings, lb_kind, image_size, id_type, title_id).await?;
+            (bytes, logo_backdrop_variant(&settings, lb_kind))
+        }
+        cache::ImageType::Episode => {
+            require_episode(&resolved, title_id)?;
+            settings.resolve_episode_defaults();
+            (generate_episode(state, &resolved, badges, &settings, image_size).await?, String::new())
+        }
+    };
+    let suffix = settings_cache_suffix_with_ratings(&settings, kind, image_size, &ratings_suffix);
+    Ok((bytes.into(), format!("{title_id}{variant}{suffix}")))
+}
+
 /// Build a cache key variant for TMDB poster language/textless combinations.
 ///
 /// The default case (`lang=en, textless=false`) returns an empty string for
 /// backward compatibility — existing cache keys are unchanged.
-fn tmdb_poster_variant(lang: &str, textless: bool) -> String {
+pub(crate) fn tmdb_poster_variant(lang: &str, textless: bool) -> String {
     match (lang == "en", textless) {
         (true, false)  => String::new(),
         (true, true)   => "_t_tl".into(),
@@ -2224,6 +2320,26 @@ async fn try_fanart_with_negative_cache(
     }
 }
 
+/// The episode endpoint only serves episodes — reject movies and series.
+fn require_episode(resolved: &id::ResolvedId, id_value: &str) -> Result<(), AppError> {
+    if resolved.media_type != MediaType::Episode {
+        return Err(AppError::BadRequest(format!(
+            "{id_value} is a {}, not an episode — use the /{}-default/ endpoint instead",
+            match resolved.media_type {
+                MediaType::Movie => "movie",
+                MediaType::Tv => "series",
+                MediaType::Episode => unreachable!(),
+            },
+            match resolved.media_type {
+                MediaType::Movie => "poster",
+                MediaType::Tv => "poster",
+                MediaType::Episode => unreachable!(),
+            },
+        )));
+    }
+    Ok(())
+}
+
 /// Serve an episode image with episode-specific settings (position, direction, blur).
 /// Uses the poster pipeline for ID resolution and ratings, but renders with episode
 /// settings and landscape-aware target width.
@@ -2233,14 +2349,13 @@ pub async fn handle_episode_inner(
     id_value_jpg: &str,
     mut settings: RenderSettings,
     image_size: Option<ImageSize>,
-) -> Result<(Bytes, Option<String>), AppError> {
+) -> Result<Served, AppError> {
     let id_type = id::IdType::parse(id_type_str)?;
     let id_value = id_value_jpg.strip_suffix(".jpg").unwrap_or(id_value_jpg);
     cache::validate_id_value(id_value)?;
 
     // Resolve episode-specific defaults
-    settings.episode_badge_direction = settings.episode_badge_direction.resolve(settings.episode_position);
-    settings.episode_badge_style = settings.episode_badge_style.resolve(settings.episode_badge_direction);
+    settings.resolve_episode_defaults();
 
     let id_key = format!("{id_type_str}/{id_value}");
 
@@ -2260,10 +2375,10 @@ pub async fn handle_episode_inner(
         let cache_key = format!("{id_type_str}/{cache_value}");
 
         let cache_suffix: Arc<str> = suffix.into();
-        if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
         }).await? {
-            return Ok((bytes, release_date.map(|d| d.to_string())));
+            return Ok(Served::new(entry, cache_key));
         }
     }
 
@@ -2272,22 +2387,7 @@ pub async fn handle_episode_inner(
     let (resolved, ratings_result, cross_ids) =
         resolve_with_ratings(state, id_type, id_value, ResolvePreference::Episode, skip_ratings).await?;
 
-    // The episode endpoint only serves episodes — reject movies and series.
-    if resolved.media_type != MediaType::Episode {
-        return Err(AppError::BadRequest(format!(
-            "{id_value} is a {}, not an episode — use the /{}-default/ endpoint instead",
-            match resolved.media_type {
-                MediaType::Movie => "movie",
-                MediaType::Tv => "series",
-                MediaType::Episode => unreachable!(),
-            },
-            match resolved.media_type {
-                MediaType::Movie => "poster",
-                MediaType::Tv => "poster",
-                MediaType::Episode => unreachable!(),
-            },
-        )));
-    }
+    require_episode(&resolved, id_value)?;
 
     // Persist available sources for fast-path lookups.
     if !skip_ratings {
@@ -2306,10 +2406,10 @@ pub async fn handle_episode_inner(
     // differed from actual badges (e.g. a rating source appeared/disappeared).
     let cache_suffix: Arc<str> = suffix.into();
     let release_date = cross_ids.release_date.clone();
-    if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+    if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
         trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
     }).await? {
-        return Ok((bytes, release_date));
+        return Ok(Served { release_date, ..Served::new(entry, cache_key) });
     }
 
     // Request coalescing — concurrent requests for the same episode share one generation
@@ -2327,11 +2427,17 @@ pub async fn handle_episode_inner(
         })
         .await
         .map_err(AppError::from_cached)?;
-    state
-        .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: release_date.as_deref().map(Into::into), last_checked: Instant::now() })
-        .await;
-    Ok((bytes, release_date))
+    Ok(insert_rendered(state, cache_key, bytes, release_date.as_deref()).await)
+}
+
+/// Cache key variant for a logo or backdrop: the kind, the preferred source and,
+/// for logos, the language.
+pub(crate) fn logo_backdrop_variant(settings: &RenderSettings, lb_kind: LogoBackdropKind) -> String {
+    let source_prefix = if settings.image_source.is_fanart() { "_f" } else { "_t" };
+    match lb_kind {
+        LogoBackdropKind::Logo => format!("_l{source_prefix}_{}", settings.lang),
+        LogoBackdropKind::Backdrop => format!("_b{source_prefix}"),
+    }
 }
 
 /// Serve a logo or backdrop image. Tries TMDB primary with fanart fallback (default),
@@ -2344,7 +2450,7 @@ pub async fn handle_logo_backdrop_inner(
     settings: &RenderSettings,
     lb_kind: LogoBackdropKind,
     image_size: Option<ImageSize>,
-) -> Result<(Bytes, Option<String>), AppError> {
+) -> Result<Served, AppError> {
     let request_start = Instant::now();
     let fanart = state.fanart.as_ref();
 
@@ -2388,12 +2494,7 @@ pub async fn handle_logo_backdrop_inner(
     // try TMDB as a fallback rather than returning 404 immediately.
     let skip_fanart = recently_failed || (lang_known_missing && (!fanart_textless || textless_known_missing));
 
-    let source_prefix = if settings.image_source.is_fanart() { "_f" } else { "_t" };
-    let variant = match kind {
-        cache::ImageType::Backdrop => format!("{kind_prefix}{source_prefix}"),
-        cache::ImageType::Logo => format!("{kind_prefix}{source_prefix}_{fanart_lang}"),
-        cache::ImageType::Poster | cache::ImageType::Episode => return Err(AppError::Other("handle_logo_backdrop_inner only handles logos and backdrops".into())),
-    };
+    let variant = logo_backdrop_variant(settings, lb_kind);
     let image_type: cache::ImageType = lb_kind.into();
 
     let id_key = format!("{id_type_str}/{id_value}");
@@ -2418,10 +2519,10 @@ pub async fn handle_logo_backdrop_inner(
             let id_value = id_value.to_string();
             let lb_cache_suffix = lb_cache_suffix.clone();
             let settings = settings.clone();
-            if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+            if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
                 trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
             }).await? {
-                return Ok((bytes, release_date.map(|d| d.to_string())));
+                return Ok(Served::new(entry, cache_key));
             }
         }
     }
@@ -2458,10 +2559,10 @@ pub async fn handle_logo_backdrop_inner(
         let id_value = id_value.to_string();
         let lb_cache_suffix = lb_cache_suffix.clone();
         let settings = settings.clone();
-        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some(entry) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
         }).await? {
-            return Ok((bytes, cross_ids.release_date));
+            return Ok(Served { release_date: cross_ids.release_date, ..Served::new(entry, cache_key) });
         }
     }
 
@@ -2614,11 +2715,7 @@ pub async fn handle_logo_backdrop_inner(
         );
     }
 
-    state
-        .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: cross_ids.release_date.as_deref().map(Into::into), last_checked: Instant::now() })
-        .await;
-    Ok((bytes, cross_ids.release_date))
+    Ok(insert_rendered(state, cache_key, bytes, cross_ids.release_date.as_deref()).await)
 }
 
 #[cfg(test)]

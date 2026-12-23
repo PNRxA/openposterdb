@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { Loader2 } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ImageKind } from '@/lib/cacheKey'
-import { encodeKey } from './rows'
+import {
+  loadFailed,
+  loadPreview,
+  notStored,
+  renderPreview,
+  type PreviewResult,
+  type PreviewSource,
+  type PreviewStep,
+} from './previewSource'
 import { useReturnFocus } from './useReturnFocus'
 
 export interface PreviewTarget {
@@ -16,15 +25,29 @@ const props = defineProps<{
   kind: ImageKind
   target: PreviewTarget | null
   imageFn: (key: string) => Promise<Response>
+  /** Has a server without image files make the image again. */
+  renderFn: (key: string) => Promise<Response>
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const returnFocus = useReturnFocus(open)
 
 const url = shallowRef<string | null>(null)
 const loading = ref(false)
+const step = ref<PreviewStep>('server')
 const problem = ref('')
+const note = ref('')
+let from: PreviewStep = 'server'
 let request = 0
-const NOT_STORED = `This ${props.kind} is not stored on the server.`
+
+/** The later steps can take seconds, so they say what is going on. */
+const status = computed(() => {
+  if (!loading.value) return note.value
+  return {
+    server: '',
+    cdn: 'Loading the copy from the CDN.',
+    render: `The server is making this ${props.kind} again. This can take several seconds.`,
+  }[step.value]
+})
 
 function release() {
   request++
@@ -32,43 +55,57 @@ function release() {
   url.value = null
 }
 
-async function show(target: PreviewTarget) {
+async function run(key: string, load: (source: PreviewSource) => Promise<PreviewResult | null>) {
   release()
   const current = request
   problem.value = ''
-  if (target.blob) {
-    url.value = URL.createObjectURL(target.blob)
-    loading.value = false
+  note.value = ''
+  step.value = 'server'
+  loading.value = true
+  const result = await load({
+    kind: props.kind,
+    key,
+    imageFn: props.imageFn,
+    renderFn: props.renderFn,
+    // Once closed, don't have the server make an image that nobody sees.
+    begin(next) {
+      if (current !== request || !open.value) return false
+      step.value = next
+      return true
+    },
+  })
+  if (current !== request) return
+  loading.value = false
+  if (!result) return
+  if ('problem' in result) {
+    problem.value = result.problem
     return
   }
-  loading.value = true
-  let blob: Blob | null = null
-  let missing = false
-  try {
-    const res = await props.imageFn(encodeKey(target.key))
-    if (res.ok) blob = await res.blob()
-    missing = res.status === 404
-  } catch {
-    // Reported below as a failed load.
-  }
-  if (current !== request) return
-  if (blob) url.value = URL.createObjectURL(blob)
-  // Rows can outlive their files, and with an external cache there never are any.
-  else problem.value = missing ? NOT_STORED : `Failed to load ${props.kind}`
-  loading.value = false
+  url.value = URL.createObjectURL(result.blob)
+  from = result.from
+  note.value = result.note ?? ''
 }
 
-/** An empty or damaged file is as good as none. */
+function show({ key, blob }: PreviewTarget) {
+  run(key, blob ? async () => ({ blob, from: 'server' }) : loadPreview)
+}
+
+/** An empty or damaged image is as good as none. */
 function onUndecodable() {
+  if (from === 'cdn' && props.target) {
+    run(props.target.key, renderPreview)
+    return
+  }
   release()
-  problem.value = NOT_STORED
+  note.value = ''
+  problem.value = from === 'render' ? loadFailed(props.kind) : notStored(props.kind)
 }
 
 watch(
   [() => props.target, open],
   ([target, isOpen], [previous]) => {
-    // Opening the same image again retries it if it failed.
-    if (target && (target !== previous || (isOpen && problem.value))) show(target)
+    // Opening the same image again retries it if it failed or was closed before the end.
+    if (target && (target !== previous || (isOpen && !url.value && !loading.value))) show(target)
   },
   { immediate: true },
 )
@@ -108,6 +145,10 @@ const skeletonClass = computed(
         >
         <p v-else class="text-sm text-muted-foreground" role="alert">{{ problem }}</p>
       </div>
+      <!-- Always mounted, so screen readers announce each change. -->
+      <p role="status" :class="status ? 'text-center text-sm text-muted-foreground' : 'sr-only'">
+        <Loader2 v-if="loading && status" class="mr-1.5 inline size-4 animate-spin align-text-bottom" aria-hidden="true" />{{ status }}
+      </p>
     </DialogContent>
   </Dialog>
 </template>

@@ -21,6 +21,8 @@ export interface ImageRow {
   releaseDate: string | null
   createdAt: number
   updatedAt: number
+  /** False: the server would have to make the image again. Undefined: it has files. */
+  inMemory?: boolean
 }
 
 export function toRow(kind: ImageKind, item: ImageMeta): ImageRow {
@@ -40,7 +42,15 @@ export function toRow(kind: ImageKind, item: ImageMeta): ImageRow {
     releaseDate: item.release_date,
     createdAt: item.created_at,
     updatedAt: item.updated_at,
+    inMemory: item.in_memory,
   }
+}
+
+export const CDN_KEEPS_COPIES = 'The CDN keeps its old copies until they expire or are purged there.'
+
+/** To add to a text about removing images; empty when the server has the image files itself. */
+export function cdnNote(rows: readonly ImageRow[]): string {
+  return rows.some((row) => row.inMemory !== undefined) ? ` ${CDN_KEEPS_COPIES}` : ''
 }
 
 /** The ID for tight spots: "S1E2" already says that it is an episode. */

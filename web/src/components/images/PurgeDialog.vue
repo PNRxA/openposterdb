@@ -7,7 +7,7 @@ import type { PurgeScope } from '@/lib/api'
 import type { ImageKind } from '@/lib/cacheKey'
 import { useInvalidateImages } from './kinds'
 import { readError, type DeleteFn } from './operations'
-import type { ImageRow } from './rows'
+import { cdnNote, type ImageRow } from './rows'
 import { useReturnFocus } from './useReturnFocus'
 
 /** Purge from one row: that exact variant, or every variant of its title. */
@@ -55,7 +55,7 @@ async function confirm(scope: PurgeScope) {
         <DialogTitle>Purge {{ kind }}</DialogTitle>
         <DialogDescription>
           Remove just this one cached {{ kind }} variant, or every variant of
-          this title? Anything removed is regenerated on the next request.
+          this title? Anything removed is regenerated on the next request.{{ cdnNote(row ? [row] : []) }}
         </DialogDescription>
       </DialogHeader>
       <div class="space-y-1 rounded-md border bg-muted p-2.5 font-mono text-xs break-all">

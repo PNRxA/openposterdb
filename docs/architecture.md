@@ -197,7 +197,12 @@ The redirect response uses `Cache-Control: public, max-age=300, stale-while-reva
 
 The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge nodes can serve slightly stale content while revalidating in the background. The `/c/` routes are rate-limited by IP.
 
-**Important:** The origin keeps the settings hash → settings mapping in memory with a 5-minute TTL. The CDN must cache the image on the first request to the `/c/` URL; if it doesn't, subsequent requests after the TTL expires will 404 at origin until the next authenticated request re-populates the mapping. Cloudflare and most production CDNs cache on first hit, so this is not an issue in practice.
+**Settings behind a hash:** The origin keeps the settings hash → settings mapping in memory for 5 minutes. When a `/c/` request is answered with an image, the settings are also stored in the `cdn_settings` table, and the image's `image_meta` row refers to them. So a `/c/` URL that has served an image keeps working at the origin after those 5 minutes and after a restart. Details:
+
+- The table has a row per hash and form of the URL (with or without file extension and `imageSize`), which makes it possible to rebuild the exact URL that the CDN has cached
+- Recording happens in the background, once each time an image enters memory. A request for an image in memory needs no database access. A redirect or an error records nothing
+- A hash the origin doesn't know gets a `404` cached for only 60 seconds, because the next redirect can make it known. Other errors are cached for an hour. If the database can't be read, the answer is an uncached `503`
+- A daily cleanup (sooner if many were added) removes settings that no image refers to: those unused for 90 days, and all but the 10,000 most recently used
 
 ### External cache only
 
@@ -207,6 +212,9 @@ When `EXTERNAL_CACHE_ONLY=true`, the server skips image file writes to disk (ren
 - Request coalescing still prevents duplicate generation for concurrent requests
 - The cache directory is not created on startup
 - Filesystem reads naturally return misses (no files on disk), so every request either hits the in-memory cache or regenerates the image
+- The admin pages show thumbnails only for images in memory. Opening an image tries the server's memory, then the CDN's copy (loaded by the browser from the recorded `/c/` URL), then has the server make the image again from its cache key. This last step stores nothing in the database, and the result can differ if ratings or artwork have changed. It is not possible for keys that don't record all settings, such as those from older versions
+- The preview gets the CDN's copy only when the admin pages are opened through the CDN's hostname. Otherwise the `/c/` request goes straight to the origin, which renders the image
+- The CDN must send the `Age` header (Cloudflare does), or a copy from before a purge can't be told from a new one
 - Best used together with `ENABLE_CDN_REDIRECTS=true` so the CDN absorbs the vast majority of traffic
 - SQLite metadata is **always** written, even with this flag — `image_meta` stores release dates (for CDN TTL computation) and `available_ratings` records which rating sources have data for each movie (so cache keys can be reconstructed without external API calls on cache hits)
 - The Docker volume is still required for the SQLite database (`DB_DIR`), even when image caching is fully external
@@ -232,4 +240,4 @@ A per-title purge is scoped to **rendered output**. A couple of things it delibe
 
 The matching API endpoints (behind the admin auth middleware) are `POST /api/admin/cache/purge` (clear everything), `DELETE /api/admin/{posters,logos,backdrops,episodes}` (clear one kind), and `DELETE /api/admin/{posters,logos,backdrops,episodes}/{id_type}/{id_value}` (purge one title — or a single variant with `?scope=variant`, in which case `{id_value}` is the full cache value rather than the bare title id).
 
-Under `EXTERNAL_CACHE_ONLY`, there are no files on disk to remove and the CDN's cached copies cannot be purged from here, so a purge clears only the in-memory caches and SQLite metadata. The admin UI surfaces this as a partial purge.
+Under `EXTERNAL_CACHE_ONLY`, there are no files on disk to remove and the CDN's cached copies cannot be purged from here, so a purge clears only the in-memory caches and SQLite metadata. The admin UI surfaces this as a partial purge. OpenPosterDB does not purge Cloudflare through its API: visitors get the CDN's copy until it expires or you purge it at the CDN. The preview recognises a copy from before the purge by its `Age` header, and shows a newly made image instead. The stored `/c/` settings are kept, as visitors still hold those URLs.

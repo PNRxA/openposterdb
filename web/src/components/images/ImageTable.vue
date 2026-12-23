@@ -109,6 +109,7 @@ function sortBy(field: SortField) {
               :kind="kind"
               :cache-key="row.key"
               :version="row.updatedAt"
+              :in-memory="row.inMemory"
               :load="thumbFn"
               :class="wide ? 'w-32 xl:w-37.25 wide:w-42.75' : 'w-14 wide:w-16'"
             />

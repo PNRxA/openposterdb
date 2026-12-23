@@ -9,6 +9,7 @@ vi.mock('@/lib/api', () => ({
     getLogos: vi.fn(),
     getLogoImage: vi.fn(),
     getLogoThumb: vi.fn(),
+    renderLogo: vi.fn(),
     fetchLogo: vi.fn(),
     purgeLogo: vi.fn(),
     clearLogos: vi.fn(),
@@ -31,6 +32,7 @@ describe('LogosView', () => {
     expect(imageList.props('listFn')).toBe(adminApi.getLogos)
     expect(imageList.props('imageFn')).toBe(adminApi.getLogoImage)
     expect(imageList.props('thumbFn')).toBe(adminApi.getLogoThumb)
+    expect(imageList.props('renderFn')).toBe(adminApi.renderLogo)
     expect(imageList.props('fetchFn')).toBe(adminApi.fetchLogo)
     expect(imageList.props('deleteFn')).toBe(adminApi.purgeLogo)
     expect(imageList.props('clearAllFn')).toBe(adminApi.clearLogos)

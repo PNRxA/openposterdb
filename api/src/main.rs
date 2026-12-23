@@ -297,6 +297,11 @@ async fn main() {
         .time_to_live(Duration::from_secs(300))
         .build();
 
+    let cdn_settings_ids = moka::future::Cache::builder()
+        .max_capacity(10_000)
+        .time_to_live(Duration::from_secs(24 * 3600))
+        .build();
+
     let available_ratings_cache = moka::future::Cache::builder()
         .max_capacity(50_000)
         .time_to_live(Duration::from_secs(3600))
@@ -353,6 +358,7 @@ async fn main() {
         render_semaphore,
         cross_id_semaphore,
         settings_hash_registry,
+        cdn_settings_ids,
         available_ratings_cache,
         title_sweeps: Default::default(),
         config: config.clone(),
@@ -373,6 +379,27 @@ async fn main() {
                     && let Err(e) = db::batch_update_last_used(&db, &ids).await
                 {
                     tracing::warn!(error = %e, "failed to batch update last_used_at");
+                }
+            }
+        });
+    }
+
+    // Remove stored CDN settings that nothing needs any more
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut cleanup = db::CdnSettingsCleanup::default();
+            let mut interval = tokio::time::interval(Duration::from_secs(600));
+            interval.tick().await; // skip immediate first tick
+            loop {
+                interval.tick().await;
+                match cleanup.run_if_due(&state.db).await {
+                    Ok(0) => {}
+                    Ok(deleted) => {
+                        state.cdn_settings_ids.invalidate_all();
+                        tracing::info!(deleted, "removed unused CDN settings");
+                    }
+                    Err(e) => tracing::warn!(error = %e, "failed to remove unused CDN settings"),
                 }
             }
         });

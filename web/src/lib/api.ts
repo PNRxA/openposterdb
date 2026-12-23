@@ -133,6 +133,24 @@ export interface ImageMeta {
   release_date: string | null
   created_at: number
   updated_at: number
+  /** Only sent when the server keeps no image files (EXTERNAL_CACHE_ONLY). */
+  in_memory?: boolean
+}
+
+/** The 404 for an image that is not in memory, from a server that keeps no image files. */
+export interface ExternalImage {
+  external_cache_only: true
+  /** Path of the copy that the CDN serves; null if it was never recorded. */
+  cdn_url: string | null
+  created_at: number | null
+}
+
+/**
+ * Load an image from its public address, as a visitor does: a CDN may answer,
+ * so it gets no login, and the browser's own copy is left out.
+ */
+export function getCdnImage(path: string): Promise<Response> {
+  return fetch(`${BASE_URL}${path}`, { cache: 'no-store', credentials: 'omit' })
 }
 
 export interface ImageListResponse {
@@ -207,6 +225,9 @@ export const adminApi = {
   getSettings: (): Promise<Response> => get('/api/admin/settings'),
   /** Fields that are left out keep their value. Answers with all settings, like `getSettings`. */
   updateSettings: (changes: Partial<SaveSettingsPayload> & { free_api_key_enabled?: boolean }): Promise<Response> => patch('/api/admin/settings', changes),
+  /** Make an image again from its key. The server keeps nothing but a copy in memory. */
+  renderPoster: (key: string): Promise<Response> =>
+    post(`/api/admin/posters/${key}/render`),
   fetchPoster: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/posters/${idType}/${idValue}/fetch`),
   purgePoster: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
@@ -217,6 +238,8 @@ export const adminApi = {
   /** Small rendition, at most 360px wide. */
   getLogoThumb: (key: string): Promise<Response> =>
     get(`/api/admin/logos/${key}?thumb=true`),
+  renderLogo: (key: string): Promise<Response> =>
+    post(`/api/admin/logos/${key}/render`),
   fetchLogo: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/logos/${idType}/${idValue}/fetch`),
   purgeLogo: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
@@ -227,6 +250,8 @@ export const adminApi = {
   /** Small rendition, at most 360px wide. */
   getBackdropThumb: (key: string): Promise<Response> =>
     get(`/api/admin/backdrops/${key}?thumb=true`),
+  renderBackdrop: (key: string): Promise<Response> =>
+    post(`/api/admin/backdrops/${key}/render`),
   fetchBackdrop: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/backdrops/${idType}/${idValue}/fetch`),
   purgeBackdrop: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
@@ -237,6 +262,8 @@ export const adminApi = {
   /** Small rendition, at most 360px wide. */
   getEpisodeThumb: (key: string): Promise<Response> =>
     get(`/api/admin/episodes/${key}/image?thumb=true`),
+  renderEpisode: (key: string): Promise<Response> =>
+    post(`/api/admin/episodes/${key}/render`),
   fetchEpisode: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/episodes/${idType}/${idValue}/fetch`),
   purgeEpisode: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>

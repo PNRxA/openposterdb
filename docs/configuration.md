@@ -59,7 +59,7 @@ Invalid or out-of-range values are logged and replaced by the default. A fanart.
 | `RATINGS_MAX_AGE_SECS` | `31536000` | Film age after which ratings stop refreshing |
 | `IMAGE_STALE_SECS` | `0` | Base image cache lifetime (0 = never re-fetch) |
 | `ENABLE_CDN_REDIRECTS` | `false` | Enable content-addressed CDN redirects (see [Deployment](deployment.md#cloudflare)) |
-| `EXTERNAL_CACHE_ONLY` | `false` | Skip image file writes to disk; rely on a CDN for caching. SQLite metadata is still written (see [Architecture](architecture.md#external-cache-only)) |
+| `EXTERNAL_CACHE_ONLY` | `false` | Skip image file writes to disk; rely on a CDN for caching. SQLite metadata is still written. The admin pages then load images from the CDN (see [Architecture](architecture.md#external-cache-only)) |
 
 ## Logging
 

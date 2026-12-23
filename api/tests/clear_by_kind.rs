@@ -126,7 +126,7 @@ async fn disconnect_does_not_stop_the_clear() {
     }
     let file = cache::typed_cache_path(&state.config.cache_dir, ImageType::Poster, "imdb", "1").unwrap();
     cache::write(&file, b"x").await.unwrap();
-    let entry = MemCacheEntry { bytes: "x".into(), release_date: None, last_checked: std::time::Instant::now() };
+    let entry = MemCacheEntry { bytes: "x".into(), release_date: None, last_checked: std::time::Instant::now(), address_known: Default::default() };
     state.image_mem_cache.insert("imdb/1".into(), entry).await;
 
     // Polled once, then dropped before it could finish.

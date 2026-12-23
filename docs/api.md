@@ -142,7 +142,7 @@ These endpoints need an admin session (`Authorization: Bearer {token}`). For pur
 GET /api/admin/{posters|logos|backdrops|episodes}
 ```
 
-Returns `{ items, total, page, page_size }`. Each item has `cache_key`, `release_date`, `created_at` and `updated_at`. All parameters are optional and can be combined; `total` counts every image that matches the filters.
+Returns `{ items, total, page, page_size }`. Each item has `cache_key`, `release_date`, `created_at` and `updated_at`. With `EXTERNAL_CACHE_ONLY` it also has `in_memory`: whether the server can show the image without making it again. All parameters are optional and can be combined; `total` counts every image that matches the filters.
 
 - `?page={n}` / `?page_size={1-100}`: defaults `1` and `50`
 - `?q={text}`: part of the title ID, case-insensitive, up to 64 characters. Matches only the ID itself (e.g. `tt0111161`, `movie-278`), not the ID type or the render settings in the cache key. `%` and `_` have no special meaning
@@ -162,6 +162,22 @@ GET /api/admin/{logos|backdrops}/{id_type}/{cache_value}
 ```
 
 Returns the cached file. `{id_type}/{cache_value}` is an item's `cache_key`. With `?thumb=true`, returns a rendition at most 360px wide with the same aspect ratio: PNG with transparency for logos, JPEG for the rest. Smaller images are not enlarged. Returns `404` when the file is missing, or when a thumbnail is requested and the file cannot be decoded.
+
+With `EXTERNAL_CACHE_ONLY` there are no files, so this returns the image from memory. If it isn't there, the `404` for the full image says where else to look:
+
+```json
+{ "error": "...", "external_cache_only": true, "cdn_url": "/c/{hash}/imdb/poster-default/tt0111161.jpg", "created_at": 1767225600 }
+```
+
+`cdn_url` is an address the image was served under for the CDN, or `null` if none is recorded or `ENABLE_CDN_REDIRECTS` is off. A CDN copy made before `created_at` is from before a purge.
+
+### Render again
+
+```
+POST /api/admin/{posters|logos|backdrops|episodes}/{id_type}/{cache_value}/render
+```
+
+Only with `EXTERNAL_CACHE_ONLY`. Makes a listed image again from its cache key and returns it, without changing the database. The `X-Image-Match` header is `exact` if the result belongs under the same cache key (rating values can still differ), or `changed` if the available ratings or artwork have changed. Returns `400` when the cache key doesn't record all settings, e.g. from an older version, and `404` when the image isn't listed.
 
 ### Stats
 

@@ -1,14 +1,13 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::cache;
 use crate::error::AppError;
 use crate::handlers::auth::hash_api_key;
-use crate::image::serve;
+use crate::image::{cdn, serve};
 use crate::services::db;
 use crate::services::db::{
     BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource,
@@ -522,16 +521,6 @@ fn apply_query_overrides(
     Ok(Arc::new(s))
 }
 
-/// URL path segment used in CDN redirect URLs for each image type.
-fn cdn_route_segment(kind: cache::ImageType) -> &'static str {
-    match kind {
-        cache::ImageType::Poster => "poster-default",
-        cache::ImageType::Logo => "logo-default",
-        cache::ImageType::Backdrop => "backdrop-default",
-        cache::ImageType::Episode => "episode-default",
-    }
-}
-
 /// If CDN redirects are enabled, compute a settings hash, register it, and return
 /// a 302 redirect to the content-addressed `/c/` URL. Returns `None` if disabled.
 async fn try_cdn_redirect(
@@ -539,7 +528,6 @@ async fn try_cdn_redirect(
     settings: &Arc<RenderSettings>,
     kind: cache::ImageType,
     id_type_str: &str,
-    image_type_path: &str,
     id_value: &str,
     image_size: Option<db::ImageSize>,
 ) -> Option<Response> {
@@ -551,12 +539,8 @@ async fn try_cdn_redirect(
         .settings_hash_registry
         .insert(hash.clone(), settings.clone())
         .await;
-    let mut url = format!("/c/{hash}/{id_type_str}/{image_type_path}/{id_value}");
-    if let Some(size) = image_size {
-        url.push('?');
-        url.push_str("imageSize=");
-        url.push_str(size.query_str());
-    }
+    let tail = cdn::address_tail(kind, id_value, image_size);
+    let url = cdn::address(&hash, id_type_str, kind, kind.strip_ext(id_value), &tail);
     Some(serve::cdn_redirect_response(&url))
 }
 
@@ -581,7 +565,7 @@ async fn dispatch_image(
     settings: &db::RenderSettings,
     kind: cache::ImageType,
     image_size: Option<db::ImageSize>,
-) -> Result<(Bytes, Option<String>), AppError> {
+) -> Result<serve::Served, AppError> {
     match kind {
         cache::ImageType::Poster => {
             serve::handle_inner(state, id_type_str, id_value_raw, settings.clone(), image_size).await
@@ -608,7 +592,7 @@ async fn serve_image(
 ) -> Response {
     let content_type = kind.content_type();
     match dispatch_image(state, id_type_str, id_value_raw, settings, kind, image_size).await {
-        Ok((bytes, _)) => serve::image_response(bytes, content_type),
+        Ok(served) => serve::image_response(served.bytes, content_type),
         Err(e) => e.into_response(),
     }
 }
@@ -653,7 +637,6 @@ async fn image_handler_inner(
         &settings,
         kind,
         id_type_str,
-        cdn_route_segment(kind),
         id_value_raw,
         image_size,
     )
@@ -787,10 +770,13 @@ pub async fn episode_handler(
 /// but also doesn't hammer the origin for titles that don't exist yet.
 const CDN_ERROR_CACHE_CONTROL: &str = "public, max-age=3600";
 
+/// Much shorter for an unknown hash: the next redirect can make it known.
+const CDN_UNKNOWN_HASH_CACHE_CONTROL: &str = "public, max-age=60";
+
 fn cdn_not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
-        [(header::CACHE_CONTROL, CDN_ERROR_CACHE_CONTROL)],
+        [(header::CACHE_CONTROL, CDN_UNKNOWN_HASH_CACHE_CONTROL)],
         axum::Json(serde_json::json!({"error": "not found"})),
     )
         .into_response()
@@ -813,9 +799,18 @@ async fn cdn_handler_inner(
     query: ImageQuery,
     kind: cache::ImageType,
 ) -> Response {
-    let settings = match state.settings_hash_registry.get(settings_hash).await {
-        Some(s) => s,
-        None => return cdn_not_found(),
+    let settings = match cdn::find_settings(&state, settings_hash).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return cdn_not_found(),
+        Err(e) => {
+            tracing::error!(error = %e, "failed to look up CDN settings");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+                axum::Json(serde_json::json!({"error": "temporarily unavailable"})),
+            )
+                .into_response();
+        }
     };
 
     let image_size = match parse_image_size(&query.image_size, kind) {
@@ -826,8 +821,11 @@ async fn cdn_handler_inner(
     let content_type = kind.content_type();
 
     match dispatch_image(&state, id_type_str, id_value_raw, &settings, kind, image_size).await {
-        Ok((bytes, release_date)) => {
-            let max_age = serve::compute_cdn_max_age(release_date.as_deref(), state.config.ratings_min_stale_secs, state.config.ratings_max_age_secs);
+        Ok(served) => {
+            let max_age = serve::compute_cdn_max_age(served.release_date.as_deref(), state.config.ratings_min_stale_secs, state.config.ratings_max_age_secs);
+            let bytes = served.bytes.clone();
+            let tail = cdn::address_tail(kind, id_value_raw, image_size);
+            cdn::record_address(&state, settings_hash, tail, settings, kind, image_size, served).await;
             serve::cdn_image_response(bytes, max_age, content_type)
         }
         Err(e) => cdn_error_response(e),
@@ -876,7 +874,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             resp.headers().get(header::CACHE_CONTROL).unwrap(),
-            CDN_ERROR_CACHE_CONTROL,
+            CDN_UNKNOWN_HASH_CACHE_CONTROL,
         );
     }
 

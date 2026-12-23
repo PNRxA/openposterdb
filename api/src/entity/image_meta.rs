@@ -11,6 +11,8 @@ pub struct Model {
     pub image_type: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The [`super::cdn_settings`] row that gives the image's `/c/` address.
+    pub cdn_settings_id: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
