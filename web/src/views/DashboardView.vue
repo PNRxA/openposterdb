@@ -38,9 +38,27 @@ function figure({ key, unit }: (typeof figures)[number]) {
 }
 
 const lists = [
-  { kind: 'logo', listFn: adminApi.getLogos, thumbFn: adminApi.getLogoThumb },
-  { kind: 'backdrop', listFn: adminApi.getBackdrops, thumbFn: adminApi.getBackdropThumb },
-  { kind: 'episode', listFn: adminApi.getEpisodes, thumbFn: adminApi.getEpisodeThumb },
+  {
+    kind: 'logo',
+    listFn: adminApi.getLogos,
+    thumbFn: adminApi.getLogoThumb,
+    imageFn: adminApi.getLogoImage,
+    renderFn: adminApi.renderLogo,
+  },
+  {
+    kind: 'backdrop',
+    listFn: adminApi.getBackdrops,
+    thumbFn: adminApi.getBackdropThumb,
+    imageFn: adminApi.getBackdropImage,
+    renderFn: adminApi.renderBackdrop,
+  },
+  {
+    kind: 'episode',
+    listFn: adminApi.getEpisodes,
+    thumbFn: adminApi.getEpisodeThumb,
+    imageFn: adminApi.getEpisodeImage,
+    renderFn: adminApi.renderEpisode,
+  },
 ] as const
 
 const invalidate = useInvalidateImages()
@@ -108,6 +126,8 @@ function onCleared(message: string) {
       :total="kindTotal(stats, 'poster')"
       :list-fn="adminApi.getPosters"
       :thumb-fn="adminApi.getPosterThumb"
+      :image-fn="adminApi.getPosterImage"
+      :render-fn="adminApi.renderPoster"
     />
     <div class="mt-4.5 grid gap-5 md:mt-6.5 md:grid-cols-3 md:gap-6 xl:gap-8 wide:mt-7.5 wide:gap-10">
       <RecentImages
@@ -119,6 +139,8 @@ function onCleared(message: string) {
         :total="kindTotal(stats, list.kind)"
         :list-fn="list.listFn"
         :thumb-fn="list.thumbFn"
+        :image-fn="list.imageFn"
+        :render-fn="list.renderFn"
       />
     </div>
   </div>

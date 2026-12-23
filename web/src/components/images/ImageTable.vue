@@ -18,6 +18,9 @@ const props = defineProps<{
   sort: SortField
   order: SortOrder
   thumbFn: (key: string) => Promise<Response>
+  imageFn: (key: string) => Promise<Response>
+  renderFn: (key: string) => Promise<Response>
+  listedAt: number
 }>()
 const emit = defineEmits<{
   toggle: [key: string, on: boolean]
@@ -111,6 +114,9 @@ function sortBy(field: SortField) {
               :version="row.updatedAt"
               :in-memory="row.inMemory"
               :load="thumbFn"
+              :image-fn="imageFn"
+              :render-fn="renderFn"
+              :listed-at="listedAt"
               :class="wide ? 'w-32 xl:w-37.25 wide:w-42.75' : 'w-14 wide:w-16'"
             />
           </TableCell>

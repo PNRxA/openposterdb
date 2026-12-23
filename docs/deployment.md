@@ -89,12 +89,12 @@ Use the same Caddy + OpenPosterDB compose setup from the [reverse proxy section]
 
 8. **Browser TTL** (optional): Under **Caching > Configuration**, set **Browser Cache TTL** to **Respect Existing Headers** so the origin's `Cache-Control` headers are passed through to clients.
 
-### Image preview in the admin pages
+### Images in the admin pages
 
-With `EXTERNAL_CACHE_ONLY` the server has no image files, so the preview shows the CDN's copy of an image that is no longer in memory. For this to work:
+With `EXTERNAL_CACHE_ONLY` the server has no image files, so the admin pages show the CDN's copy of an image that is no longer in memory, both as a thumbnail and when opened. If the CDN has none, the server renders the image again. Browsing the image lists can thus use your TMDB and ratings API quotas. To get the CDN's copies:
 
-- Open the admin pages through the CDN's hostname. On any other address (such as the server's IP) the preview can't reach the CDN, and the server renders the image instead.
-- With a CDN other than Cloudflare, check that it sends the `Age` header with cached responses. The preview needs it to recognise a copy from before a purge.
+- Open the admin pages through the CDN's hostname. On any other address (such as the server's IP) they can't reach the CDN, and the server renders each image instead.
+- With a CDN other than Cloudflare, check that it sends the `Age` header with cached responses. The admin pages need it to recognise a copy from before a purge.
 
 Purging in the admin pages does not purge Cloudflare. To remove its copies as well, use **Caching > Configuration > Purge Cache** in the Cloudflare dashboard.
 

@@ -3,7 +3,7 @@ import type { ImageKind } from '@/lib/cacheKey'
 import { readError } from './operations'
 import { encodeKey } from './rows'
 
-/** Where the preview comes from: the server, else the CDN's copy, else made again by the server. */
+/** Where a preview, or the thumbnail of an image that is not in memory, comes from: the server, else the CDN's copy, else made again by the server. */
 export type PreviewStep = 'server' | 'cdn' | 'render'
 
 export type PreviewResult = { blob: Blob; from: PreviewStep; note?: string } | { problem: string }
@@ -96,7 +96,7 @@ export async function renderPreview(source: PreviewSource, cdnIsOld = false): Pr
   }
 }
 
-/** Load the image for a preview. Resolves to null when nobody waits for it any more. */
+/** Load the full image. Resolves to null when nobody waits for it any more. */
 export async function loadPreview(source: PreviewSource): Promise<PreviewResult | null> {
   const { kind, key, imageFn, begin } = source
   let external: ExternalImage | null
