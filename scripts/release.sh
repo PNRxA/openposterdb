@@ -4,6 +4,13 @@ set -euo pipefail
 case "${1:-}" in
     repair)
         TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+        # A failed "Run workflow" leaves no release of its own: the last one is then an older version, and fine.
+        VERSION=$(awk -F'"' '/^version = "/ { print $2; exit }' "$(git rev-parse --show-toplevel)/api/Cargo.toml")
+        if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "Error: the last release is $TAG, but api/Cargo.toml has version $VERSION. Nothing was changed." >&2
+            echo "If \"Run workflow\" failed, choose \"Re-run failed jobs\" there instead." >&2
+            exit 1
+        fi
         echo "Re-triggering release for $TAG..."
         gh release delete "$TAG" --yes
         git tag -f "$TAG"

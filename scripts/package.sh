@@ -17,7 +17,8 @@ trap 'rm -r "$work"' EXIT
 mkdir "$work/$name"
 cp "$3" "$work/$name/openposterdb"
 cp -R "$4" "$work/$name/web"
-cp "$root/api/.env.example" "$root/LICENSE" "$root/README.md" "$work/$name/"
+cp "$root/api/.env.example" "$root/LICENSE" "$root/README.md" "$root/Caddyfile.example" "$work/$name/"
+cp -R "$root/docs" "$work/$name/docs"
 chmod -R u=rwX,go=rX "$work/$name"
 chmod 755 "$work/$name/openposterdb"
 
