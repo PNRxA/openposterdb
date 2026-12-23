@@ -65,6 +65,10 @@ describe('LandingView', () => {
     for (const href of ['/login', '/docs', '/legal', '#host', 'https://github.com/PNRxA/openposterdb', 'https://www.omdbapi.com/apikey.aspx', 'https://fanart.tv/get-an-api-key/']) {
       expect(hrefs).toContain(href)
     }
-    expect(wrapper.text()).toContain('not endorsed or certified by TMDB')
+    expect(wrapper.text()).toContain('This product uses the TMDB API but is not endorsed or certified by TMDB.')
+    const disclaimer = wrapper.findAll('footer p').map((p) => p.text()).find((t) => t.includes('affiliated'))
+    for (const name of ['MDBList', 'OMDb', 'Fanart.tv', 'RPDB', 'Simple Icons', 'IMDb', 'Rotten Tomatoes', 'Metacritic', 'Trakt', 'Letterboxd', 'MyAnimeList', 'Roger Ebert']) {
+      expect(disclaimer).toContain(name)
+    }
   })
 })

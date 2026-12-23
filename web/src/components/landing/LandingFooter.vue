@@ -30,9 +30,13 @@ const link = 'inline-flex min-h-11 items-center hover:text-primary lg:min-h-8'
         >Get API key<span class="sr-only"> for {{ s.name }}</span></a>
       </li>
     </ul>
-    <div class="mt-8 flex flex-col gap-3 border-t pt-4 text-muted-foreground lg:mt-12 lg:flex-row lg:items-center lg:justify-between">
-      <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
-      <nav aria-label="Footer" class="flex flex-wrap items-center gap-x-6 font-[550] text-foreground">
+    <div class="mt-8 flex flex-col gap-3 border-t pt-4 text-muted-foreground lg:mt-12 lg:flex-row lg:items-start lg:justify-between lg:gap-12">
+      <p class="max-w-[72ch]">
+        This product uses the TMDB API but is not endorsed or certified by TMDB. It is also not endorsed by or
+        affiliated with MDBList, OMDb, Fanart.tv, RPDB, Simple Icons, IMDb, Rotten Tomatoes, Metacritic, Trakt,
+        Letterboxd, MyAnimeList or Roger Ebert. Their names and logos belong to their owners.
+      </p>
+      <nav aria-label="Footer" class="flex shrink-0 flex-wrap items-center gap-x-6 font-[550] text-foreground">
         <router-link to="/legal" :class="link">Terms of Service</router-link>
         <router-link to="/docs" :class="link">API docs</router-link>
         <a :href="REPO_URL" target="_blank" rel="noopener noreferrer" :class="link">GitHub</a>
