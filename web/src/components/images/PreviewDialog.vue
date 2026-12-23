@@ -38,6 +38,7 @@ const problem = ref('')
 const note = ref('')
 let from: PreviewStep = 'server'
 let request = 0
+let controller = new AbortController()
 
 /** The later steps can take seconds, so they say what is going on. */
 const status = computed(() => {
@@ -51,6 +52,7 @@ const status = computed(() => {
 
 function release() {
   request++
+  controller.abort()
   if (url.value) URL.revokeObjectURL(url.value)
   url.value = null
 }
@@ -58,6 +60,7 @@ function release() {
 async function run(key: string, load: (source: PreviewSource) => Promise<PreviewResult | null>) {
   release()
   const current = request
+  controller = new AbortController()
   problem.value = ''
   note.value = ''
   step.value = 'server'
@@ -67,6 +70,7 @@ async function run(key: string, load: (source: PreviewSource) => Promise<Preview
     key,
     imageFn: props.imageFn,
     renderFn: props.renderFn,
+    signal: controller.signal,
     // Once closed, don't have the server make an image that nobody sees.
     begin(next) {
       if (current !== request || !open.value) return false
@@ -104,6 +108,11 @@ function onUndecodable() {
 watch(
   [() => props.target, open],
   ([target, isOpen], [previous]) => {
+    // A CDN that hangs must not be what a reopened dialog still waits for.
+    if (!isOpen && loading.value && step.value === 'cdn') {
+      release()
+      loading.value = false
+    }
     // Opening the same image again retries it if it failed or was closed before the end.
     if (target && (target !== previous || (isOpen && !url.value && !loading.value))) show(target)
   },

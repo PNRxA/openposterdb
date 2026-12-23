@@ -149,8 +149,8 @@ export interface ExternalImage {
  * Load an image from its public address, as a visitor does: a CDN may answer,
  * so it gets no login, and the browser's own copy is left out.
  */
-export function getCdnImage(path: string): Promise<Response> {
-  return fetch(`${BASE_URL}${path}`, { cache: 'no-store', credentials: 'omit' })
+export function getCdnImage(path: string, signal: AbortSignal): Promise<Response> {
+  return fetch(`${BASE_URL}${path}`, { cache: 'no-store', credentials: 'omit', signal })
 }
 
 export interface ImageListResponse {

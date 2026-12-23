@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The real helper runs, next to a signed-in user whose token must stay out of it.
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ token: 'secret' }) }))
@@ -10,7 +10,8 @@ const CDN_URL = '/c/0123/imdb/poster-default/tt1.jpg'
 const http = (epoch: number) => new Date(epoch * 1000).toUTCString()
 
 const EXACT = 'Made again just now. Ratings can differ from the copy users get.'
-const CHANGED = 'The ratings or artwork have changed since this image was made. This is what the server makes now.'
+const CHANGED =
+  'The ratings or artwork have changed since this image was made, so this one can look different from the copy users get.'
 const CDN_IS_OLD = 'The CDN still has the copy from before the purge.'
 
 const picture = (headers: Record<string, string> = {}) =>
@@ -43,6 +44,7 @@ describe('loadPreview', () => {
     key: 'imdb/tt1@i.zm',
     imageFn,
     renderFn,
+    signal: new AbortController().signal,
     begin(step: PreviewStep) {
       if (step === stopAt) return false
       steps.push(step)
@@ -79,7 +81,7 @@ describe('loadPreview', () => {
     const result = await load()
     expect(result).toMatchObject({ from: 'cdn' })
     expect(result).not.toHaveProperty('note')
-    expect(cdn.mock.calls).toEqual([[CDN_URL, { cache: 'no-store', credentials: 'omit' }]])
+    expect(cdn.mock.calls).toEqual([[CDN_URL, { cache: 'no-store', credentials: 'omit', signal: expect.any(AbortSignal) }]])
     expect(steps).toEqual(['cdn'])
     expect(renderFn).not.toHaveBeenCalled()
   })
@@ -108,6 +110,35 @@ describe('loadPreview', () => {
   it('makes the image again when the CDN cannot be reached', async () => {
     cdn.mockRejectedValue(new TypeError('Failed to fetch'))
     expect(await load()).toMatchObject({ from: 'render', note: EXACT })
+  })
+
+  describe('when the CDN does not finish', () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    const untilAborted = (signal: AbortSignal) =>
+      new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
+
+    it.each([
+      ['sends nothing', (signal: AbortSignal) => untilAborted(signal)],
+      ['stalls halfway', async (signal: AbortSignal) => Object.assign(picture(), { blob: () => untilAborted(signal) })],
+    ])('makes the image again when it %s', async (_, answer) => {
+      cdn.mockImplementation((_url, options) => answer(options?.signal ?? new AbortController().signal))
+      const done = vi.fn()
+      load().then(done)
+      await vi.advanceTimersByTimeAsync(14_900)
+      expect(steps).toEqual(['cdn'])
+      await vi.advanceTimersByTimeAsync(200)
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ from: 'render', note: EXACT }))
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it.each([500, 502, 503])('explains that the server could not make the image (%s)', async (status) => {
+    renderFn.mockResolvedValue(Response.json({ error: 'Internal server error' }, { status }))
+    expect(await renderPreview({ ...source(), kind: 'logo' })).toEqual({
+      problem: 'The server could not make this logo. TMDB or a rating service may be unavailable. Try again later.',
+    })
   })
 
   it('makes the image again when it has no recorded address', async () => {

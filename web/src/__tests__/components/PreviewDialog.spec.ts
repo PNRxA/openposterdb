@@ -166,6 +166,22 @@ describe('PreviewDialog', () => {
       expect(wrapper.find('img').exists()).toBe(true)
     })
 
+    it('drops a load from the CDN that hangs when closed, and starts again when reopened', async () => {
+      vi.mocked(fetch).mockReturnValue(new Promise(() => {}))
+      const imageFn = vi.fn(async () => external())
+      const wrapper = mountDialog(imageFn)
+      await flushPromises()
+      await wrapper.setProps({ open: false })
+      expect(vi.mocked(fetch).mock.calls[0]![1]!.signal!.aborted).toBe(true)
+
+      vi.mocked(fetch).mockResolvedValue(picture())
+      await wrapper.setProps({ open: true })
+      await flushPromises()
+      expect(imageFn).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('img').exists()).toBe(true)
+      expect(renderFn).not.toHaveBeenCalled()
+    })
+
     it('keeps an image that was made while the dialog was closed', async () => {
       const render = deferred()
       renderFn.mockReturnValue(render.promise)

@@ -13,6 +13,8 @@ export interface PreviewSource {
   key: string
   imageFn: (key: string) => Promise<Response>
   renderFn: (key: string) => Promise<Response>
+  /** Ends a load from the CDN. */
+  signal: AbortSignal
   /** Called before each further step; false when nobody waits for the image any more. */
   begin: (step: PreviewStep) => boolean
 }
@@ -20,7 +22,12 @@ export interface PreviewSource {
 /** Clocks and whole seconds can differ a little between server and CDN. */
 const CLOCK_TOLERANCE = 5
 
+/** Milliseconds for the CDN's whole answer; one that hangs must not keep the server from making the image. */
+const CDN_TIMEOUT = 15_000
+
 export const notStored = (kind: ImageKind) => `This ${kind} is not stored on the server.`
+const renderFailed = (kind: ImageKind) =>
+  `The server could not make this ${kind}. TMDB or a rating service may be unavailable. Try again later.`
 export const loadFailed = (kind: ImageKind) => `Failed to load ${kind}`
 
 const seconds = (date: string | null) => Date.parse(date ?? '') / 1000
@@ -44,9 +51,14 @@ async function loadFromCdn(
   path: string,
   createdAt: number | null,
   serverDate: string | null,
+  signal: AbortSignal,
 ): Promise<{ blob: Blob } | 'old' | undefined> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal.addEventListener('abort', abort)
+  const timer = setTimeout(abort, CDN_TIMEOUT)
   try {
-    const res = await getCdnImage(path)
+    const res = await getCdnImage(path, controller.signal)
     // Anything else can come from a proxy or the web app itself, e.g. a page.
     if (!res.ok || !res.headers.get('Content-Type')?.startsWith('image/')) return undefined
     if (isOlderThanRow(res.headers, createdAt, serverDate)) {
@@ -56,6 +68,9 @@ async function loadFromCdn(
     return { blob: await res.blob() }
   } catch {
     return undefined
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
   }
 }
 
@@ -65,10 +80,12 @@ export async function renderPreview(source: PreviewSource, cdnIsOld = false): Pr
   if (!begin('render')) return null
   try {
     const res = await renderFn(encodeKey(key))
+    // The server's own message for these says nothing of use.
+    if (res.status >= 500) return { problem: renderFailed(kind) }
     if (!res.ok) return { problem: await readError(res) }
     const notes = [
       res.headers.get('X-Image-Match') === 'changed'
-        ? 'The ratings or artwork have changed since this image was made. This is what the server makes now.'
+        ? 'The ratings or artwork have changed since this image was made, so this one can look different from the copy users get.'
         : 'Made again just now. Ratings can differ from the copy users get.',
     ]
     if (cdnIsOld) notes.push('The CDN still has the copy from before the purge.')
@@ -97,6 +114,6 @@ export async function loadPreview(source: PreviewSource): Promise<PreviewResult 
 
   if (!external.cdn_url) return renderPreview(source)
   if (!begin('cdn')) return null
-  const copy = await loadFromCdn(external.cdn_url, external.created_at, serverDate)
+  const copy = await loadFromCdn(external.cdn_url, external.created_at, serverDate, source.signal)
   return typeof copy === 'object' ? { ...copy, from: 'cdn' } : renderPreview(source, copy === 'old')
 }
