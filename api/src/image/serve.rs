@@ -633,6 +633,8 @@ impl CrossIdInfo {
 /// including any variant (e.g. `_t_de`), not just the settings suffix.
 /// All writes are best-effort — errors are logged but not propagated.
 /// Does NOT populate memory cache; alternate keys get promoted on first actual request.
+/// Does nothing with `external_cache_only`: there are no files to share, and
+/// rows alone would only add images nobody requested to the admin pages.
 fn spawn_cross_id_cache(
     state: &AppState,
     cross_ids: CrossIdInfo,
@@ -641,6 +643,9 @@ fn spawn_cross_id_cache(
     image_type: cache::ImageType,
     bytes: Bytes,
 ) {
+    if state.config.external_cache_only {
+        return;
+    }
     let permit = match state.cross_id_semaphore.clone().try_acquire_owned() {
         Ok(p) => p,
         Err(_) => {
@@ -687,12 +692,9 @@ fn spawn_cross_id_cache(
             let state = state.clone();
             let bytes = bytes.clone();
             let release_date = cross_ids.release_date.clone();
-            let external_cache_only = state.config.external_cache_only;
             set.spawn(async move {
-                if !external_cache_only {
-                    if let Err(e) = state.title_sweeps.write(&alt_cache_path, bytes).await {
-                        tracing::warn!(error = %e, key = %alt_cache_key, "cross-id cache write failed");
-                    }
+                if let Err(e) = state.title_sweeps.write(&alt_cache_path, bytes).await {
+                    tracing::warn!(error = %e, key = %alt_cache_key, "cross-id cache write failed");
                 }
                 if let Err(e) = cache::upsert_meta_db(&state.db, &alt_cache_key, release_date.as_deref(), image_type).await {
                     tracing::warn!(error = %e, key = %alt_cache_key, "cross-id meta write failed");

@@ -26,7 +26,7 @@ At minimum you need a **TMDB key** (for artwork), a **JWT secret** (for auth), a
 | `IMAGE_QUALITY` | `85` | JPEG output quality (1-100) |
 | `IMAGE_MEM_CACHE_MB` | `512` | In-memory cache size in MB |
 | `RENDER_CONCURRENCY` | `CPUs × 2` | Max concurrent image render tasks |
-| `CROSS_ID_CONCURRENCY` | `CPUs` | Max concurrent cross-ID cache write tasks |
+| `CROSS_ID_CONCURRENCY` | `CPUs` | Max concurrent cross-ID cache write tasks. Not used with `EXTERNAL_CACHE_ONLY` |
 
 ## Upstream image downloads
 

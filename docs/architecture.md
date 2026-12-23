@@ -161,6 +161,7 @@ When a poster is generated via one ID type (e.g. IMDB), the rendered image is al
 - Writes are best-effort and parallelized — errors are logged but not propagated
 - Only the filesystem cache and DB metadata are populated; the in-memory cache is not — alternate keys get promoted to memory on their first actual request
 - Applies to all image types: posters, logos, and backdrops
+- Skipped with `EXTERNAL_CACHE_ONLY`, where there are no files to share. Each ID is rendered when it is requested
 
 ### Staleness and background refresh
 
@@ -226,7 +227,7 @@ When `EXTERNAL_CACHE_ONLY=true`, the server skips image file writes to disk (ren
 - The cache directory is not created on startup
 - Filesystem reads naturally return misses (no files on disk), so every request either hits the in-memory cache or regenerates the image
 - The admin pages load every image by default, whether it is opened or its thumbnail scrolls into view. They try the server's memory, then the CDN's copy (loaded by the browser from the recorded `/c/` URL), then have the server make the image again from its cache key. This last step stores nothing in the database. The rating values and the artwork can differ from the original, and the preview says so when other rating sources are available, or a fanart poster now uses another kind of artwork. It is not possible for keys that don't record all settings, such as those from older versions
-- One request can add a row for each of the title's IDs (IMDb, TMDB, TVDB; a movie gets a TVDB row only when requested by that ID). Only the row of the ID that was requested gets an address. Images of the other rows are made again when shown
+- A request adds a row only for the ID that was requested. Older versions also added rows for the title's other IDs. These stay until they are cleared, and have no address unless that ID was requested too, so their images are made again when shown
 - **Browsing the image lists and the dashboard can therefore render images, and use your TMDB, Fanart.tv and ratings API quotas.** Thumbnails of images in memory are small renditions; the others load the full image, at most three at a time. An image made again stays in memory, unless it no longer belongs under its cache key or Fanart.tv failed: then it is made again on each visit
 - The admin pages get the CDN's copy only when they are opened through the CDN's hostname. Otherwise the `/c/` request goes straight to the origin, which renders the image. As on a CDN miss, that counts as a normal request and sets the row's *Updated* time. Browsing can therefore move old images to the top of *Recently updated* on the dashboard and of lists sorted by *Updated*
 - The CDN must send the `Age` header (Cloudflare does), or a copy from before a purge can't be told from a new one
