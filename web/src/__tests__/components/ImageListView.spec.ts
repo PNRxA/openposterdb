@@ -872,7 +872,7 @@ describe('ImageListView', () => {
   it.each([
     ['', 'View poster'],
     ['?view=grid', 'View poster tt1'],
-  ])('opens an image that is not in memory, without asking for its thumbnail (%s)', async (query, label) => {
+  ])('loads an image that is not in memory by itself, and again when opened (%s)', async (query, label) => {
     const mocks = makeMocks()
     const response = list(['imdb/tt1@i.zm'])
     mocks.listFn.mockResolvedValue(ok({ ...response, items: [{ ...response.items[0], in_memory: false }] }))
@@ -887,12 +887,13 @@ describe('ImageListView', () => {
     await router.push(`/admin/posters${query}`)
     const wrapper = mountView(mocks, 'poster', router)
     await flushPromises()
-    expect(wrapper.text()).toContain('Open to load')
     expect(mocks.thumbFn).not.toHaveBeenCalled()
+    expect(mocks.renderFn.mock.calls).toEqual([['imdb/tt1%40i.zm']])
+    expect(wrapper.find('[data-testid="thumb-missing"]').exists()).toBe(true)
 
     await button(wrapper, label).trigger('click')
     await flushPromises()
-    expect(mocks.renderFn).toHaveBeenCalledWith('imdb/tt1%40i.zm')
+    expect(mocks.renderFn.mock.calls).toEqual([['imdb/tt1%40i.zm'], ['imdb/tt1%40i.zm']])
     expect(wrapper.get('[role="dialog"]').text()).toContain('too old to make again')
   })
 })

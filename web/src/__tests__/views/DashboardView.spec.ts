@@ -14,6 +14,14 @@ const mockAdminApi = vi.hoisted(() => ({
   getLogoThumb: vi.fn(),
   getBackdropThumb: vi.fn(),
   getEpisodeThumb: vi.fn(),
+  getPosterImage: vi.fn(),
+  getLogoImage: vi.fn(),
+  getBackdropImage: vi.fn(),
+  getEpisodeImage: vi.fn(),
+  renderPoster: vi.fn(),
+  renderLogo: vi.fn(),
+  renderBackdrop: vi.fn(),
+  renderEpisode: vi.fn(),
 }))
 
 vi.mock('@/lib/api', () => ({
@@ -188,6 +196,28 @@ describe('DashboardView', () => {
     expect(JSON.parse(link.attributes('data-to')!)).toEqual({ path: '/admin/posters', query: { q: 'tt0017925' } })
     expect(wrapper.text()).toContain('No logos cached yet.')
     expect(wrapper.text()).toContain('Could not load backdrops.')
+  })
+
+  it('has the images made again that are not in memory', async () => {
+    mockAdminApi.getStats.mockResolvedValue({ ok: true, json: () => Promise.resolve(sampleStats) })
+    const kinds = ['Poster', 'Logo', 'Backdrop', 'Episode'] as const
+    for (const kind of kinds) {
+      const body = await list([`imdb/${kind}@i.zm`]).json()
+      mockAdminApi[`get${kind}s`].mockResolvedValue({
+        ok: true,
+        json: async () => ({ ...body, items: body.items.map((item) => ({ ...item, in_memory: false })) }),
+      })
+      mockAdminApi[`get${kind}Image`].mockImplementation(async () =>
+        Response.json({ external_cache_only: true, cdn_url: null, created_at: null }, { status: 404 }),
+      )
+      mockAdminApi[`render${kind}`].mockResolvedValue({ ok: false, status: 500 })
+    }
+    mountView()
+    await flushPromises()
+    for (const kind of kinds) {
+      expect(mockAdminApi[`get${kind}Thumb`]).not.toHaveBeenCalled()
+      expect(mockAdminApi[`render${kind}`].mock.calls).toEqual([[`imdb/${kind}%40i.zm`]])
+    }
   })
 
   it('refreshes the lists along with the figures', async () => {
