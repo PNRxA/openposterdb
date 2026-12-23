@@ -51,6 +51,8 @@ Then open **http://localhost:3000** and create your admin account on first visit
 
 See **[Configuration](docs/configuration.md)** for the full list of environment variables (ratings sources, caching, logging, and more).
 
+To run it without Docker, there are archives for Linux on x86_64 and arm64 — see **[Running a release archive](docs/development.md#running-a-release-archive)**.
+
 ## Connect your media server
 
 Grab an API key from the admin UI, then point your client at your instance:

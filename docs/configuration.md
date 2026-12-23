@@ -22,6 +22,7 @@ At minimum you need a **TMDB key** (for artwork), a **JWT secret** (for auth), a
 | `LISTEN_ADDR` | `0.0.0.0:3000` | Server bind address |
 | `CACHE_DIR` | `./cache` | Poster and metadata cache directory |
 | `DB_DIR` | `./db` | SQLite database directory |
+| `STATIC_DIR` | — | Directory with the built web UI. Without it, only the API is served. The Docker image sets this itself |
 | `IMAGE_QUALITY` | `85` | JPEG output quality (1-100) |
 | `IMAGE_MEM_CACHE_MB` | `512` | In-memory cache size in MB |
 | `RENDER_CONCURRENCY` | `CPUs × 2` | Max concurrent image render tasks |
