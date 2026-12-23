@@ -616,7 +616,7 @@ fn spawn_cross_id_cache(
             let external_cache_only = state.config.external_cache_only;
             set.spawn(async move {
                 if !external_cache_only {
-                    if let Err(e) = cache::write(&alt_cache_path, &bytes).await {
+                    if let Err(e) = state.title_sweeps.write(&alt_cache_path, bytes).await {
                         tracing::warn!(error = %e, key = %alt_cache_key, "cross-id cache write failed");
                     }
                 }
@@ -649,15 +649,15 @@ async fn post_render_cache(
     id_type: IdType,
     cache_suffix: String,
 ) -> Bytes {
+    let bytes = Bytes::from(rendered);
     if !state.config.external_cache_only {
-        if let Err(e) = cache::write(cache_path, &rendered).await {
+        if let Err(e) = state.title_sweeps.write(cache_path, bytes.clone()).await {
             tracing::warn!(cache_key, error = %e, "failed to write image to disk cache");
         }
     }
     if let Err(e) = cache::upsert_meta_db(&state.db, cache_key, release_date, image_type).await {
         tracing::warn!(cache_key, error = %e, "failed to upsert cache meta DB");
     }
-    let bytes = Bytes::from(rendered);
     spawn_cross_id_cache(state, cross_ids, id_type, cache_suffix, image_type, bytes.clone());
     bytes
 }
@@ -690,7 +690,7 @@ async fn check_caches(
                 state.config.ratings_min_stale_secs,
                 state.config.ratings_max_age_secs,
             );
-            if cache::is_stale(cache_path, stale_secs).await {
+            if !state.title_sweeps.is_purged(cache_path) && cache::is_stale(cache_path, stale_secs).await {
                 on_stale(state, cache_key, cache_path);
             }
             entry.last_checked = Instant::now();
@@ -711,7 +711,7 @@ async fn check_caches(
         state.config.ratings_min_stale_secs,
         state.config.ratings_max_age_secs,
     );
-    if let Some(entry) = cache::read(cache_path, stale_secs).await {
+    if let Some(entry) = state.title_sweeps.read(cache_path, stale_secs).await {
         if entry.is_stale {
             on_stale(state, cache_key, cache_path);
         }
@@ -1313,8 +1313,9 @@ where
         tracing::info!(key = %cache_key, "background refresh started");
         match generate.await {
             Ok((bytes, rd, image_type, cross_ids)) => {
+                let bytes = Bytes::from(bytes);
                 if !state.config.external_cache_only {
-                    if let Err(e) = cache::write(&cache_path, &bytes).await {
+                    if let Err(e) = state.title_sweeps.write(&cache_path, bytes.clone()).await {
                         tracing::error!(error = %e, "failed to write cache");
                     }
                 }
@@ -1323,7 +1324,6 @@ where
                 {
                     tracing::error!(error = %e, "failed to write meta to db");
                 }
-                let bytes = Bytes::from(bytes);
                 if let Some((id_type, suffix)) = cross_id {
                     spawn_cross_id_cache(&state, cross_ids, id_type, suffix, image_type, bytes.clone());
                 }

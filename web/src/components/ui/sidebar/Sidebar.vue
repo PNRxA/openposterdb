@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import type { SidebarProps } from "."
+import { useTemplateRef } from "vue"
 import { cn } from "@/lib/utils"
-import { Sheet, SheetContent } from '@/components/ui/sheet'
-import SheetDescription from '@/components/ui/sheet/SheetDescription.vue'
-import SheetHeader from '@/components/ui/sheet/SheetHeader.vue'
-import SheetTitle from '@/components/ui/sheet/SheetTitle.vue'
-import { SIDEBAR_WIDTH_MOBILE, useSidebar } from "./utils"
+import SidebarSheet from "./SidebarSheet.vue"
+import { useSidebar } from "./utils"
 
 defineOptions({
   inheritAttrs: false,
@@ -17,7 +15,22 @@ const props = withDefaults(defineProps<SidebarProps>(), {
   collapsible: "offcanvas",
 })
 
-const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+defineSlots<{
+  /** Rendered twice on tablets: in the rail, and with `sheet` in the overlay. */
+  default?: (props: { collapsed: boolean, sheet: boolean }) => unknown
+}>()
+
+const { isMobile, isTablet, state } = useSidebar()
+const rail = useTemplateRef<HTMLElement>("rail")
+
+// Safari does not focus a clicked button, and the shortcut opens the sheet from
+// anywhere, so name the element to return to instead of using the last focus.
+function focusTrigger(event: Event) {
+  const trigger = rail.value?.querySelector<HTMLElement>("[data-sidebar-trigger]")
+  if (!trigger) return
+  event.preventDefault()
+  trigger.focus()
+}
 </script>
 
 <template>
@@ -27,32 +40,16 @@ const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
     :class="cn('bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col', props.class)"
     v-bind="$attrs"
   >
-    <slot />
+    <slot :collapsed="false" :sheet="false" />
   </div>
 
-  <Sheet v-else-if="isMobile" :open="openMobile" v-bind="$attrs" @update:open="setOpenMobile">
-    <SheetContent
-      data-sidebar="sidebar"
-      data-slot="sidebar"
-      data-mobile="true"
-      :side="side"
-      class="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
-      :style="{
-        '--sidebar-width': SIDEBAR_WIDTH_MOBILE,
-      }"
-    >
-      <SheetHeader class="sr-only">
-        <SheetTitle>Sidebar</SheetTitle>
-        <SheetDescription>Displays the mobile sidebar.</SheetDescription>
-      </SheetHeader>
-      <div class="flex h-full w-full flex-col">
-        <slot />
-      </div>
-    </SheetContent>
-  </Sheet>
+  <SidebarSheet v-else-if="isMobile" :side="mobileSide ?? side">
+    <slot :collapsed="false" :sheet="true" />
+  </SidebarSheet>
 
   <div
     v-else
+    ref="rail"
     class="group peer text-sidebar-foreground hidden md:block"
     data-slot="sidebar"
     :data-state="state"
@@ -89,8 +86,13 @@ const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
         data-sidebar="sidebar"
         class="bg-sidebar group-data-[variant=floating]:border-sidebar-border flex h-full w-full flex-col group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:shadow-sm"
       >
-        <slot />
+        <slot :collapsed="state === 'collapsed'" :sheet="false" />
       </div>
     </div>
   </div>
+
+  <!-- Tablets keep the icon rail in place and open the full sidebar over the page. -->
+  <SidebarSheet v-if="isTablet && collapsible !== 'none'" :side="side" @close-auto-focus="focusTrigger">
+    <slot :collapsed="false" :sheet="true" />
+  </SidebarSheet>
 </template>

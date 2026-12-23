@@ -648,3 +648,47 @@ async fn update_key_settings_rejects_invalid_poster_position() {
     // Invalid enum values are rejected at deserialization (422), not validation (400)
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn list_keys_reports_custom_settings() {
+    let (app, _state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+
+    let send = |method: &'static str, uri: String, body: Option<serde_json::Value>| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let req = Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(body.map_or_else(Body::empty, json_body))
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{method} {uri}");
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    let flags = |keys: serde_json::Value| -> Vec<(String, bool)> {
+        let mut flags: Vec<_> = keys
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| (k["name"].as_str().unwrap().to_string(), k["has_custom_settings"].as_bool().unwrap()))
+            .collect();
+        flags.sort();
+        flags
+    };
+
+    send("POST", "/api/keys".into(), Some(serde_json::json!({"name": "a"}))).await;
+    let b = send("POST", "/api/keys".into(), Some(serde_json::json!({"name": "b"}))).await["id"].clone();
+    let list = || send("GET", "/api/keys".into(), None);
+    assert_eq!(flags(list().await), [("a".into(), false), ("b".into(), false)]);
+
+    // Customizing one key flags only that key; resetting it clears the flag.
+    send("PUT", format!("/api/keys/{b}/settings"), Some(serde_json::json!({"image_source": "f"}))).await;
+    assert_eq!(flags(list().await), [("a".into(), false), ("b".into(), true)]);
+    send("DELETE", format!("/api/keys/{b}/settings"), None).await;
+    assert_eq!(flags(list().await), [("a".into(), false), ("b".into(), false)]);
+}

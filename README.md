@@ -90,7 +90,9 @@ OpenPosterDB is made possible by these third-party services and projects:
 
 **Data & image providers** — [TMDB](https://www.themoviedb.org/) (movie/TV metadata and posters; this product uses the TMDB API but is not endorsed or certified by TMDB), [MDBList](https://mdblist.com/) (aggregated ratings), [OMDb](https://www.omdbapi.com/) (alternative ratings for IMDb, RT, Metacritic), [Fanart.tv](https://fanart.tv/) (fan art, logos, backdrops), [RPDB](https://ratingposterdb.com/) (the original project that inspired OPDB's API design), and [Simple Icons](https://simpleicons.org/) (brand SVG icons).
 
-**Rating sources** — [IMDb](https://www.imdb.com/), [Rotten Tomatoes](https://www.rottentomatoes.com/), [Metacritic](https://www.metacritic.com/), [Trakt](https://trakt.tv/), [Letterboxd](https://letterboxd.com/), and [MyAnimeList](https://myanimelist.net/).
+**Rating sources** — [IMDb](https://www.imdb.com/), [Rotten Tomatoes](https://www.rottentomatoes.com/), [Metacritic](https://www.metacritic.com/), [Trakt](https://trakt.tv/), [Letterboxd](https://letterboxd.com/), [MyAnimeList](https://myanimelist.net/), and [Roger Ebert](https://www.rogerebert.com/).
+
+OpenPosterDB is not endorsed by or affiliated with any of these services. Their names and logos belong to their owners.
 
 ## License
 

@@ -8,6 +8,7 @@ vi.mock('@/lib/api', () => ({
   adminApi: {
     getBackdrops: vi.fn(),
     getBackdropImage: vi.fn(),
+    getBackdropThumb: vi.fn(),
     fetchBackdrop: vi.fn(),
     purgeBackdrop: vi.fn(),
     clearBackdrops: vi.fn(),
@@ -29,6 +30,7 @@ describe('BackdropsView', () => {
     const imageList = wrapper.findComponent(ImageListView)
     expect(imageList.props('listFn')).toBe(adminApi.getBackdrops)
     expect(imageList.props('imageFn')).toBe(adminApi.getBackdropImage)
+    expect(imageList.props('thumbFn')).toBe(adminApi.getBackdropThumb)
     expect(imageList.props('fetchFn')).toBe(adminApi.fetchBackdrop)
     expect(imageList.props('deleteFn')).toBe(adminApi.purgeBackdrop)
     expect(imageList.props('clearAllFn')).toBe(adminApi.clearBackdrops)

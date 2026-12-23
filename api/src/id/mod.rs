@@ -2,7 +2,8 @@ use crate::error::AppError;
 use crate::services::tmdb::TmdbClient;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum IdType {
     Imdb,
     Tmdb,

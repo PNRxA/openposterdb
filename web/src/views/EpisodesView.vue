@@ -8,6 +8,7 @@ import ImageListView from '@/components/ImageListView.vue'
     kind="episode"
     :list-fn="adminApi.getEpisodes"
     :image-fn="adminApi.getEpisodeImage"
+    :thumb-fn="adminApi.getEpisodeThumb"
     :fetch-fn="adminApi.fetchEpisode"
     :delete-fn="adminApi.purgeEpisode"
     :clear-all-fn="adminApi.clearEpisodes"

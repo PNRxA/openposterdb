@@ -46,7 +46,7 @@ describe('ClearCacheButton', () => {
   it('clears the cache and emits a summary message', async () => {
     mockAdminApi.purgeAll.mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ ok: true, external_cache_only: false, dirs_cleared: 4, meta_deleted: 42, ratings_deleted: 5 }),
+      json: () => Promise.resolve({ ok: true, external_cache_only: false, dirs_cleared: 4, meta_deleted: 1800042, ratings_deleted: 5 }),
     })
     const wrapper = mountButton()
 
@@ -56,7 +56,7 @@ describe('ClearCacheButton', () => {
     const cleared = wrapper.emitted('cleared')
     expect(cleared).toBeTruthy()
     expect(cleared![0]![0]).toContain('Cache cleared')
-    expect(cleared![0]![0]).toContain('42')
+    expect(cleared![0]![0]).toContain('1,800,042')
   })
 
   it('emits the partial-purge message under external cache only', async () => {
@@ -75,13 +75,13 @@ describe('ClearCacheButton', () => {
     mockAdminApi.purgeAll.mockResolvedValue({
       ok: false,
       status: 500,
-      text: () => Promise.resolve(JSON.stringify({ error: 'boom' })),
+      json: () => Promise.resolve({ error: 'boom' }),
     })
     const wrapper = mountButton()
 
     await openAndConfirm(wrapper)
 
     expect(wrapper.emitted('cleared')).toBeFalsy()
-    expect(wrapper.text()).toContain('boom')
+    expect(wrapper.text()).toContain('boom. The server may still be clearing.')
   })
 })

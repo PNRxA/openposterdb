@@ -354,6 +354,7 @@ async fn main() {
         cross_id_semaphore,
         settings_hash_registry,
         available_ratings_cache,
+        title_sweeps: Default::default(),
         config: config.clone(),
     });
 

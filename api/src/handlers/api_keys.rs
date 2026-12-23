@@ -21,6 +21,8 @@ pub struct ApiKeyResponse {
     pub key_prefix: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// False when the key follows the global default render settings.
+    pub has_custom_settings: bool,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +34,7 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ApiKeyResponse>>, AppError> {
     let keys = db::list_api_keys(&state.db).await?;
+    let customized = db::list_api_key_ids_with_settings(&state.db).await?;
     let response: Vec<ApiKeyResponse> = keys
         .into_iter()
         .map(|k| ApiKeyResponse {
@@ -40,6 +43,7 @@ pub async fn list(
             key_prefix: k.key_prefix,
             created_at: k.created_at,
             last_used_at: k.last_used_at,
+            has_custom_settings: customized.contains(&k.id),
         })
         .collect();
     Ok(Json(response))

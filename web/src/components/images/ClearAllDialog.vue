@@ -1,0 +1,72 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { Loader2 } from 'lucide-vue-next'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import type { ImageKind } from '@/lib/cacheKey'
+import { countOf, KINDS, useInvalidateImages } from './kinds'
+import { clearProblem, problemOf } from './operations'
+import { useReturnFocus } from './useReturnFocus'
+
+const props = defineProps<{
+  kind: ImageKind
+  /** Every cached image of this kind, whatever the current filters. */
+  total?: number
+  /** The page behind shows only part of them. */
+  filtered?: boolean
+  clearAllFn: () => Promise<Response>
+}>()
+const emit = defineEmits<{ cleared: [message: string] }>()
+const open = defineModel<boolean>('open', { required: true })
+const returnFocus = useReturnFocus(open)
+
+const invalidate = useInvalidateImages()
+const loading = ref(false)
+const error = ref('')
+watch(open, (isOpen) => {
+  if (isOpen) error.value = ''
+})
+
+async function confirm() {
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await props.clearAllFn()
+    if (!res.ok) {
+      error.value = clearProblem(await problemOf(res))
+      return
+    }
+    const body = await res.json().catch(() => ({}))
+    const n: number = body.meta_deleted ?? 0
+    open.value = false
+    emit('cleared', `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`)
+    invalidate(props.kind)
+  } catch (e) {
+    error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<template>
+  <Dialog v-model:open="open">
+    <DialogContent class="sm:max-w-sm" @close-auto-focus="returnFocus">
+      <DialogHeader>
+        <DialogTitle>Clear {{ KINDS[kind].plural }}</DialogTitle>
+        <DialogDescription>
+          Remove <strong>all</strong> cached {{ KINDS[kind].plural }}<template v-if="total !== undefined"> ({{ countOf(total, kind) }})</template><template v-if="filtered">,
+          including any hidden by the current filters</template>? Other image types are unaffected. They regenerate on the next request.
+        </DialogDescription>
+      </DialogHeader>
+      <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
+        <Button variant="destructive" :disabled="loading" @click="confirm">
+          <Loader2 v-if="loading" class="animate-spin" />
+          Clear {{ KINDS[kind].plural }}
+        </Button>
+      </div>
+    </DialogContent>
+  </Dialog>
+</template>

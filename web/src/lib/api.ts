@@ -8,38 +8,30 @@ export function setOnAuthFailure(callback: () => void) {
   _onAuthFailure = callback
 }
 
+function send(path: string, options: RequestInit, token: string | null): Promise<Response> {
+  const headers = new Headers(options.headers)
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  return fetch(`${BASE_URL}${path}`, { ...options, headers, credentials: 'include' })
+}
+
 async function request(path: string, options: RequestInit = {}): Promise<Response> {
   const auth = useAuthStore()
-  const headers = new Headers(options.headers)
+  const sent = auth.token
+  const res = await send(path, options, sent)
+  if (res.status !== 401 || !sent) return res
 
-  if (auth.token) {
-    headers.set('Authorization', `Bearer ${auth.token}`)
-  }
-
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json')
-  }
-
-  const res = await fetch(`${BASE_URL}${path}`, { ...options, headers, credentials: 'include' })
-
-  if (res.status === 401 && auth.token) {
-    // Try refreshing the token
+  // Another request may have replaced the token while this one was under way;
+  // then only the retry is left to do.
+  if (auth.token === sent) {
     const refreshed = await auth.refresh()
-    if (refreshed) {
-      const retryHeaders = new Headers(options.headers)
-      retryHeaders.set('Authorization', `Bearer ${auth.token}`)
-      if (options.body && !retryHeaders.has('Content-Type')) {
-        retryHeaders.set('Content-Type', 'application/json')
-      }
-      return fetch(`${BASE_URL}${path}`, { ...options, headers: retryHeaders, credentials: 'include' })
+    // Requests that fail together share one refresh. Only the first signs out.
+    if (!refreshed && auth.token === sent) {
+      auth.logout()
+      _onAuthFailure?.()
     }
-    // Refresh failed — clear credentials and redirect without retrying
-    auth.logout()
-    _onAuthFailure?.()
-    return res
   }
-
-  return res
+  return auth.token ? send(path, options, auth.token) : res
 }
 
 export async function get(path: string): Promise<Response> {
@@ -111,7 +103,69 @@ export interface SaveSettingsPayload {
   episode_font_size: string
 }
 
-/** Build a URL path with query parameters, omitting entries with nullish values. */
+/** `GET /api/admin/stats`. The per-type totals are absent on older servers. */
+export interface AdminStats {
+  total_images: number
+  total_api_keys: number
+  mem_cache_entries: number
+  id_cache_entries: number
+  ratings_cache_entries: number
+  image_mem_cache_mb: number
+  total_posters?: number
+  total_logos?: number
+  total_backdrops?: number
+  total_episodes?: number
+}
+
+/** One item of `GET /api/keys`. */
+export interface ApiKey {
+  id: number
+  name: string
+  key_prefix: string
+  created_at: string
+  last_used_at: string | null
+  /** False or absent: the key uses the global defaults. */
+  has_custom_settings?: boolean
+}
+
+export interface ImageMeta {
+  cache_key: string
+  release_date: string | null
+  created_at: number
+  updated_at: number
+}
+
+export interface ImageListResponse {
+  items: ImageMeta[]
+  /** Size of the filtered set. */
+  total: number
+  page: number
+  page_size: number
+}
+
+/** Query of the four image list endpoints. Everything is optional and combinable. */
+export interface ImageListParams {
+  page?: number
+  page_size?: number
+  /** Case-insensitive substring of the title ID. */
+  q?: string
+  id_type?: 'imdb' | 'tmdb' | 'tvdb'
+  size?: 'small' | 'medium' | 'large' | 'very-large'
+  /** Days. */
+  updated_within?: 1 | 7 | 30 | 90
+  /** Default `created`. */
+  sort?: 'created' | 'updated'
+  /** Default `desc`. */
+  order?: 'asc' | 'desc'
+}
+
+export type ImageListFn = (params: ImageListParams) => Promise<Response>
+
+function imageListFn(kind: 'posters' | 'logos' | 'backdrops' | 'episodes'): ImageListFn {
+  return (params) => get(buildUrl(`/api/admin/${kind}`, { ...params, q: params.q?.trim() }))
+}
+
+/** Build a URL path with query parameters, omitting undefined and empty values. */
 function buildUrl(path: string, params: Record<string, string | number | undefined>): string {
   const qs = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -144,36 +198,44 @@ export const adminApi = {
   clearLogos: (): Promise<Response> => del('/api/admin/logos'),
   clearBackdrops: (): Promise<Response> => del('/api/admin/backdrops'),
   clearEpisodes: (): Promise<Response> => del('/api/admin/episodes'),
-  getPosters: (page: number, pageSize: number): Promise<Response> =>
-    get(`/api/admin/posters?page=${page}&page_size=${pageSize}`),
+  getPosters: imageListFn('posters'),
   getPosterImage: (key: string): Promise<Response> =>
     get(`/api/admin/posters/${key}/image`),
+  /** Small rendition, at most 360px wide. */
+  getPosterThumb: (key: string): Promise<Response> =>
+    get(`/api/admin/posters/${key}/image?thumb=true`),
   getSettings: (): Promise<Response> => get('/api/admin/settings'),
   updateSettings: (settings: Partial<SaveSettingsPayload> & { image_source: string; free_api_key_enabled?: boolean }): Promise<Response> => put('/api/admin/settings', settings),
   fetchPoster: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/posters/${idType}/${idValue}/fetch`),
   purgePoster: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
     del(purgeUrl('posters', idType, idValue, scope)),
-  getLogos: (page: number, pageSize: number): Promise<Response> =>
-    get(`/api/admin/logos?page=${page}&page_size=${pageSize}`),
+  getLogos: imageListFn('logos'),
   getLogoImage: (key: string): Promise<Response> =>
     get(`/api/admin/logos/${key}`),
+  /** Small rendition, at most 360px wide. */
+  getLogoThumb: (key: string): Promise<Response> =>
+    get(`/api/admin/logos/${key}?thumb=true`),
   fetchLogo: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/logos/${idType}/${idValue}/fetch`),
   purgeLogo: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
     del(purgeUrl('logos', idType, idValue, scope)),
-  getBackdrops: (page: number, pageSize: number): Promise<Response> =>
-    get(`/api/admin/backdrops?page=${page}&page_size=${pageSize}`),
+  getBackdrops: imageListFn('backdrops'),
   getBackdropImage: (key: string): Promise<Response> =>
     get(`/api/admin/backdrops/${key}`),
+  /** Small rendition, at most 360px wide. */
+  getBackdropThumb: (key: string): Promise<Response> =>
+    get(`/api/admin/backdrops/${key}?thumb=true`),
   fetchBackdrop: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/backdrops/${idType}/${idValue}/fetch`),
   purgeBackdrop: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
     del(purgeUrl('backdrops', idType, idValue, scope)),
-  getEpisodes: (page: number, pageSize: number): Promise<Response> =>
-    get(`/api/admin/episodes?page=${page}&page_size=${pageSize}`),
+  getEpisodes: imageListFn('episodes'),
   getEpisodeImage: (key: string): Promise<Response> =>
     get(`/api/admin/episodes/${key}/image`),
+  /** Small rendition, at most 360px wide. */
+  getEpisodeThumb: (key: string): Promise<Response> =>
+    get(`/api/admin/episodes/${key}/image?thumb=true`),
   fetchEpisode: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/episodes/${idType}/${idValue}/fetch`),
   purgeEpisode: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>

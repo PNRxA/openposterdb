@@ -1,0 +1,67 @@
+/* Direction C for the embedded API reference, passed to Scalar as customCss.
+   Only Scalar's documented variables; the values are the tokens of main.css. */
+.light-mode {
+  --scalar-font: var(--font-sans);
+  --scalar-font-code: var(--font-mono);
+  --scalar-color-1: var(--foreground);
+  --scalar-color-2: var(--muted-foreground);
+  --scalar-color-3: var(--muted-foreground);
+  --scalar-color-accent: var(--primary);
+  --scalar-background-1: var(--background);
+  --scalar-background-2: var(--muted);
+  --scalar-background-3: var(--sidebar-accent);
+  --scalar-background-accent: var(--tint);
+  --scalar-border-color: var(--border);
+  --scalar-link-color: var(--primary);
+  --scalar-link-color-hover: var(--primary-hover);
+  --scalar-button-1: var(--primary);
+  --scalar-button-1-hover: var(--primary-hover);
+  --scalar-button-1-color: var(--primary-foreground);
+  --scalar-color-green: var(--success);
+  --scalar-color-red: var(--destructive);
+  --scalar-color-danger: var(--destructive);
+  --scalar-color-blue: var(--primary);
+  --scalar-color-orange: #a1480b;
+  --scalar-color-yellow: #7a5c00;
+  --scalar-color-purple: #6a3bb5;
+  --scalar-shadow-1: none;
+  --scalar-shadow-2: 0 0 0 1px var(--border), 0 8px 24px rgb(20 22 26 / 0.1);
+}
+.light-mode .t-doc__sidebar {
+  --scalar-sidebar-background-1: var(--muted);
+  --scalar-sidebar-color-1: var(--foreground);
+  --scalar-sidebar-color-2: var(--sidebar-foreground);
+  --scalar-sidebar-border-color: var(--border);
+  --scalar-sidebar-item-hover-background: var(--sidebar-accent);
+  --scalar-sidebar-item-hover-color: var(--foreground);
+  --scalar-sidebar-item-active-background: var(--background);
+  --scalar-sidebar-color-active: var(--primary);
+  --scalar-sidebar-search-background: var(--background);
+  --scalar-sidebar-search-border-color: var(--input);
+  --scalar-sidebar-search-color: var(--muted-foreground);
+}
+:root {
+  --scalar-radius: 4px;
+  --scalar-radius-lg: 6px;
+  --scalar-radius-xl: 8px;
+  --scalar-heading-1: 2rem;
+  --scalar-page-description: 1rem;
+  --scalar-heading-2: 1.5rem;
+  --scalar-heading-3: 1.125rem;
+  --scalar-heading-4: 1rem;
+  --scalar-heading-5: 1rem;
+  --scalar-heading-6: 1rem;
+  --scalar-paragraph: 1rem;
+  --scalar-small: 0.9375rem;
+  --scalar-mini: 0.8125rem;
+  --scalar-micro: 0.8125rem;
+  --scalar-font-size-1: 1.5rem;
+  --scalar-font-size-2: 1rem;
+  --scalar-font-size-3: 0.9375rem;
+  --scalar-font-size-4: 0.875rem;
+  --scalar-font-size-5: 0.8125rem;
+  --scalar-font-size-6: 0.8125rem;
+  --scalar-font-size-7: 0.8125rem;
+  --scalar-bold: 700;
+  --scalar-semibold: 650;
+}

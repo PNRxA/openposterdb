@@ -88,4 +88,38 @@ describe('SetupView', () => {
     expect(mockAuthStore.setup).toHaveBeenCalledWith('admin', 'password123')
     expect(mockRouter.push).toHaveBeenCalledWith('/admin')
   })
+
+  it('uses new-password autocomplete and says how long the password must be', () => {
+    const wrapper = mountView()
+    expect(wrapper.find('#password').attributes('autocomplete')).toBe('new-password')
+    expect(wrapper.find('#confirm-password').attributes('autocomplete')).toBe('new-password')
+    expect(wrapper.find('#password').attributes('aria-describedby')).toBe('password-hint')
+    expect(wrapper.find('#password-hint').text()).toBe('At least 8 characters')
+  })
+
+  it('focuses the field to fix', async () => {
+    const wrapper = mountView()
+    document.body.appendChild(wrapper.element)
+    await wrapper.find('#password').setValue('password123')
+    await wrapper.find('#confirm-password').setValue('different')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('confirm-password')
+    expect(wrapper.find('#confirm-password').attributes('aria-invalid')).toBe('true')
+    document.body.innerHTML = ''
+  })
+
+  it.each([
+    ['the server refuses', () => Promise.resolve(false), 'Setup failed. An admin account may already exist.'],
+    ['something else is wrong', () => Promise.reject(new Error('Invalid username')), 'Invalid username'],
+  ])('shows an error when %s', async (_, answer, message) => {
+    mockAuthStore.setup.mockImplementation(answer)
+    const wrapper = mountView()
+    await wrapper.find('#password').setValue('password123')
+    await wrapper.find('#confirm-password').setValue('password123')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toBe(message)
+    expect(mockRouter.push).not.toHaveBeenCalled()
+  })
 })

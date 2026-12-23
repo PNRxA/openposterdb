@@ -113,6 +113,7 @@ describe('auth store', () => {
   })
 
   it('refresh updates token', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({ token: 'refreshed-token' })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
@@ -146,6 +147,7 @@ describe('auth store', () => {
   })
 
   it('refresh returns false on failure', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({}, false)
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
@@ -153,11 +155,11 @@ describe('auth store', () => {
     const result = await auth.refresh()
 
     expect(result).toBe(false)
-    expect(auth.token).toBeNull()
+    expect(auth.token).toBe('old-token')
   })
 
   it('setup returns false on failure', async () => {
-    const fetchMock = mockFetchSuccess({}, false)
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
 
@@ -165,6 +167,34 @@ describe('auth store', () => {
 
     expect(result).toBe(false)
     expect(auth.token).toBeNull()
+  })
+
+  describe.each([
+    ['login', (auth: ReturnType<typeof useAuthStore>) => auth.login('user', 'pass')],
+    ['API key login', (auth: ReturnType<typeof useAuthStore>) => auth.loginWithApiKey('key')],
+    ['setup', (auth: ReturnType<typeof useAuthStore>) => auth.setup('user', 'password123')],
+  ])('%s says what went wrong', (_, signIn) => {
+    it.each([
+      ['a wrong value', () => new Response('{"error":"Invalid username"}', { status: 400 }), 'Invalid username'],
+      ['too many attempts', () => new Response('Too many requests.', { status: 429, headers: { 'Retry-After': '42' } }), 'Too many attempts. Try again in 42 seconds.'],
+      ['too many attempts, without a time', () => new Response('', { status: 429 }), 'Too many attempts. Try again in a moment.'],
+      ['a server error', () => new Response('{"error":"Internal server error"}', { status: 500 }), 'The server has a problem. Try again later.'],
+      ['a page of a proxy', () => new Response('<html>', { status: 502 }), 'The server has a problem. Try again later.'],
+      ['a page in place of the answer', () => new Response('<html>'), 'The server has a problem. Try again later.'],
+      ['no connection', () => Promise.reject(new TypeError('Failed to fetch')), 'Could not reach the server. Check your connection and try again.'],
+    ])('for %s', async (_, respond, message) => {
+      vi.stubGlobal('fetch', vi.fn(async () => respond()))
+      const auth = useAuthStore()
+      await expect(signIn(auth)).rejects.toThrow(message)
+      expect(auth.isAuthenticated).toBe(false)
+    })
+  })
+
+  it('ignores spaces around a pasted API key', async () => {
+    const fetchMock = mockFetchSuccess({ token: 't', name: 'n', key_prefix: 'p' })
+    vi.stubGlobal('fetch', fetchMock)
+    await useAuthStore().loginWithApiKey(' key\n')
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ api_key: 'key' })
   })
 
   it('checkSetupRequired throws on network error', async () => {
@@ -186,7 +216,7 @@ describe('auth store', () => {
 
     await auth.login('user', 'pass')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.credentials).toBe('include')
   })
 
@@ -197,23 +227,24 @@ describe('auth store', () => {
 
     await auth.setup('user', 'password123')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.credentials).toBe('include')
   })
 
   it('refresh sends credentials include', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({ token: 'tok' })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
 
     await auth.refresh()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.credentials).toBe('include')
   })
 
   it('setup failure does not change setupRequired', async () => {
-    const fetchMock = mockFetchSuccess({}, false)
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
 

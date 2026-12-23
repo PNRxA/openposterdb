@@ -3,11 +3,58 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Self-hosted variable fonts, latin and latin-ext only. */
+@font-face {
+  font-family: 'Hanken Grotesk Variable';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-ext-wght-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Hanken Grotesk Variable';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'Geist Mono Variable';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/geist-mono/files/geist-mono-latin-ext-wght-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Geist Mono Variable';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@theme {
+  --font-sans: 'Hanken Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  /* Nothing in the app is set smaller than 13px. */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.4;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.45;
+  --breakpoint-wide: 106.25rem;
+}
+
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
   --radius-xl: calc(var(--radius) + 4px);
+  --color-primary-hover: var(--primary-hover);
+  --color-foreground-soft: var(--foreground-soft);
+  --color-tint: var(--tint);
+  --color-tint-soft: var(--tint-soft);
+  --color-control: var(--control);
+  --color-success: var(--success);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -41,81 +88,137 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+/* Direction C palette. Extra tokens beyond shadcn's set:
+   foreground-soft  body copy, one step down from foreground
+   tint, tint-soft  selected control / selected row
+   control          outline of checkboxes and switches
+   input            edge of fields and outline buttons (border = hairlines) */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.45 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --radius: 0.375rem;
+  --background: #ffffff;
+  --foreground: #14161a;
+  --foreground-soft: #33373f;
+  --card: #ffffff;
+  --card-foreground: #14161a;
+  --popover: #ffffff;
+  --popover-foreground: #14161a;
+  --primary: #1f45d8;
+  --primary-hover: #1938b4;
+  --primary-foreground: #ffffff;
+  --secondary: #f5f6f8;
+  --secondary-foreground: #14161a;
+  --muted: #f5f6f8;
+  --muted-foreground: #585e69;
+  --accent: #f5f6f8;
+  --accent-foreground: #14161a;
+  --tint: #eaeefc;
+  --tint-soft: #f6f8fe;
+  --destructive: #b3261e;
+  --success: #1c7a45;
+  --border: #dfe2e7;
+  --input: #c3c8d0;
+  --control: #7a818d;
+  --ring: #1f45d8;
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: #f5f6f8;
+  --sidebar-foreground: #3a3f48;
+  --sidebar-primary: #1f45d8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ebedf1;
+  --sidebar-accent-foreground: #14161a;
+  --sidebar-border: #dfe2e7;
+  --sidebar-ring: #1f45d8;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --background: #14161a;
+  --foreground: #f2f3f5;
+  --foreground-soft: #d3d6dc;
+  --card: #1b1e24;
+  --card-foreground: #f2f3f5;
+  --popover: #1b1e24;
+  --popover-foreground: #f2f3f5;
+  --primary: #8ea6ff;
+  --primary-hover: #a8bbff;
+  --primary-foreground: #0e1636;
+  --secondary: #24282f;
+  --secondary-foreground: #f2f3f5;
+  --muted: #1b1e24;
+  --muted-foreground: #a3a9b5;
+  --accent: #24282f;
+  --accent-foreground: #f2f3f5;
+  --tint: #222b4d;
+  --tint-soft: #1a2036;
+  --destructive: #ff8f86;
+  --success: #6fcf97;
+  --border: #2c3038;
+  --input: #454b57;
+  --control: #8a919e;
+  --ring: #8ea6ff;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar: #1b1e24;
+  --sidebar-foreground: #d3d6dc;
+  --sidebar-primary: #8ea6ff;
+  --sidebar-primary-foreground: #0e1636;
+  --sidebar-accent: #24282f;
+  --sidebar-accent-foreground: #f2f3f5;
+  --sidebar-border: #2c3038;
+  --sidebar-ring: #8ea6ff;
+}
+
+/* Page gutters. DashboardLayout applies them; full-bleed pages use the
+   utilities themselves. Public pages set theirs with `gutters-public`. */
+:root {
+  --page-x: 1rem;
+}
+@media (width >= 48rem) {
+  :root {
+    --page-x: 1.5rem;
+  }
+}
+@media (width >= 64rem) {
+  :root {
+    --page-x: 1.75rem;
+  }
+}
+@media (width >= 106.25rem) {
+  :root {
+    --page-x: 2.25rem;
+  }
+}
+@utility page-x {
+  padding-inline: var(--page-x);
+}
+@utility bleed-x {
+  margin-inline: calc(var(--page-x) * -1);
+}
+@utility gutters-public {
+  @variant lg {
+    --page-x: 2rem;
+  }
+  @variant wide {
+    --page-x: 3rem;
+  }
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground text-md antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   button,
   select,
@@ -128,5 +231,16 @@
   a,
   [role='button'] {
     cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

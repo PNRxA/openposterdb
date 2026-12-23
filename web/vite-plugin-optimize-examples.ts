@@ -4,19 +4,21 @@ import type { Plugin } from 'vite'
 import { IMAGE_EXTS, IMAGE_DIRS, listImages } from './vite-plugin-image-utils'
 const WEBP_QUALITY = 80
 
-/** Max widths at 2× retina for each image category on the landing page. */
+/** Max width per image category; the first matching prefix wins. */
 const MAX_WIDTHS: Record<string, number> = {
-  'size-backdrop-': 720, // displayed at 360px
-  'size-poster-': 400,   // displayed at 200px
-  'size-logo-': 400,     // displayed at 200px
-  'backdrop-': 720,  // displayed at 360px
-  'episode-': 520,   // displayed at 260px
-  'logo-': 400,      // displayed at 200px
-  'style-': 400,     // displayed at 200px
-  'label-': 400,     // displayed at 200px
-  'pos-': 320,       // displayed at 160px
+  'backdrop-metropolis': 1600, // fills most of the homepage's width
+  'caligari': 580,             // the homepage's large preview
+  'size-backdrop-': 1280,      // large preview, when it can't be rendered live
+  'size-poster-': 580,
+  'size-logo-': 780,
+  'label-': 580,
+  'style-': 580,
+  'pos-': 580,
+  'backdrop-': 1280,
+  'episode-': 780,
+  'logo-': 780,
 }
-const DEFAULT_MAX_WIDTH = 400 // posters displayed at 160–200px
+const DEFAULT_MAX_WIDTH = 440 // posters in grids, up to about 220px wide
 
 function maxWidthFor(filename: string): number {
   for (const [prefix, width] of Object.entries(MAX_WIDTHS)) {

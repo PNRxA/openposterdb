@@ -8,6 +8,7 @@ vi.mock('@/lib/api', () => ({
   adminApi: {
     getPosters: vi.fn(),
     getPosterImage: vi.fn(),
+    getPosterThumb: vi.fn(),
     fetchPoster: vi.fn(),
     purgePoster: vi.fn(),
     clearPosters: vi.fn(),
@@ -29,6 +30,7 @@ describe('PostersView', () => {
     const imageList = wrapper.findComponent(ImageListView)
     expect(imageList.props('listFn')).toBe(adminApi.getPosters)
     expect(imageList.props('imageFn')).toBe(adminApi.getPosterImage)
+    expect(imageList.props('thumbFn')).toBe(adminApi.getPosterThumb)
     expect(imageList.props('fetchFn')).toBe(adminApi.fetchPoster)
     expect(imageList.props('deleteFn')).toBe(adminApi.purgePoster)
     expect(imageList.props('clearAllFn')).toBe(adminApi.clearPosters)

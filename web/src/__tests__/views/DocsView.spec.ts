@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { shallowMount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 vi.mock('@scalar/api-reference', () => ({
   ApiReference: {
@@ -12,6 +12,7 @@ vi.mock('@scalar/api-reference', () => ({
 vi.mock('@scalar/api-reference/style.css', () => ({}))
 
 const mockAuthStore = {
+  isAuthenticated: false,
   token: null as string | null,
   apiKeyToken: null as string | null,
 }
@@ -39,7 +40,7 @@ describe('DocsView', () => {
   })
 
   function mountView() {
-    return shallowMount(DocsView, {
+    return mount(DocsView, {
       global: {
         stubs: {
           'router-link': {
@@ -52,11 +53,11 @@ describe('DocsView', () => {
     })
   }
 
-  it('renders topbar with OpenPosterDB text and API Reference subtitle', () => {
+  it('renders topbar with OpenPosterDB text and API reference subtitle', () => {
     vi.stubGlobal('fetch', mockFetch())
     const wrapper = mountView()
     expect(wrapper.text()).toContain('OpenPosterDB')
-    expect(wrapper.text()).toContain('API Reference')
+    expect(wrapper.text()).toContain('API reference')
   })
 
   it('renders ApiReference component after spec loads', async () => {
@@ -70,6 +71,8 @@ describe('DocsView', () => {
       expect.objectContaining({
         content: fakeSpec,
         hideClientButton: true,
+        theme: 'none',
+        withDefaultFonts: false,
       }),
     )
   })
@@ -80,6 +83,26 @@ describe('DocsView', () => {
     await flushPromises()
 
     expect(wrapper.findComponent({ name: 'ApiReference' }).exists()).toBe(false)
+    expect(wrapper.find('[role="alert"]').text()).toContain("didn't load")
+  })
+
+  it('shows a loading state until the spec arrives', async () => {
+    vi.stubGlobal('fetch', mockFetch())
+    const wrapper = mountView()
+    expect(wrapper.find('[role="status"]').text()).toContain('Loading')
+    await flushPromises()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
+  it('loads the spec when trying again after a failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    const wrapper = mountView()
+    await flushPromises()
+
+    vi.stubGlobal('fetch', mockFetch())
+    await wrapper.find('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'ApiReference' }).exists()).toBe(true)
   })
 
   it('includes Authorization header when admin token is set', async () => {
@@ -89,7 +112,7 @@ describe('DocsView', () => {
     mountView()
     await flushPromises()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers['Authorization']).toBe('Bearer admin-jwt')
   })
 
@@ -100,7 +123,7 @@ describe('DocsView', () => {
     mountView()
     await flushPromises()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers['Authorization']).toBe('Bearer key-jwt')
   })
 
@@ -110,7 +133,7 @@ describe('DocsView', () => {
     mountView()
     await flushPromises()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers['Authorization']).toBeUndefined()
   })
 })
