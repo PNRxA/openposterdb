@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use sea_orm::*;
 use tokio::fs;
@@ -39,7 +39,7 @@ pub struct PersistedRatings {
 
 impl AvailableRatingsEntry {
     /// Whether this process wrote exactly these values less than `window` ago.
-    pub fn persisted_within(&self, sources: &str, release_date: Option<&str>, window: Duration) -> bool {
+    pub fn persisted_within(&self, sources: &str, release_date: Option<&str>, window: std::time::Duration) -> bool {
         self.sources.as_deref() == Some(sources)
             && self
                 .persisted
