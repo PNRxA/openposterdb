@@ -95,11 +95,9 @@ const range = computed(() => {
 
 const { keys, selected, allState, clear, toggle, toggleAll } = useSelection(rows, () => JSON.stringify(params.value))
 
-/** Outcome of the last purge, refetch or clear. */
+/** Outcome of the last purge, refetch or clear. Survives a change of page: these can cause one. */
 const message = ref('')
-watch(params, (now, before) => {
-  if (JSON.stringify(now) !== JSON.stringify(before)) message.value = ''
-})
+watch(() => JSON.stringify({ ...params.value, page: 1 }), () => (message.value = ''))
 
 const previewOpen = ref(false)
 const previewTarget = shallowRef<PreviewTarget | null>(null)
@@ -225,11 +223,12 @@ function openClearAll() {
     <ListNotice v-else-if="!rows.length && !data.total" :title="`No ${info.plural} cached yet.`">
       They appear here once they have been requested. You can also fetch one by its ID.
     </ListNotice>
+    <!-- The scroll margin keeps a control reached with Tab clear of the sticky bars. -->
     <div
       v-else
       ref="list"
       :aria-busy="isPlaceholderData"
-      class="transition-opacity"
+      class="transition-opacity [&_button]:scroll-my-20"
       :class="isPlaceholderData && 'opacity-60'"
       data-testid="image-rows"
     >
@@ -299,6 +298,7 @@ function openClearAll() {
       v-model:open="clearAllOpen"
       :kind="kind"
       :total="cachedTotal"
+      :filtered="isFiltered"
       :clear-all-fn="clearAllFn"
       @cleared="onCleared"
     />

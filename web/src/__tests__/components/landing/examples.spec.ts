@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { EXAMPLE_TITLES, exampleFor, idProblem, STARTER_IDS } from '@/components/landing/examples'
@@ -68,6 +68,17 @@ describe('exampleFor', () => {
     expect(ask('poster', { position: 'tl' })).toMatchObject({ src: '/examples/pos-tl.webp' })
     expect(ask('poster', { label_style: 't' }).src).toBe('/examples/label-text.webp')
     expect(ask('backdrop', { badge_size: 'xl' }).src).toBe('/examples/size-backdrop-xl.webp')
+  })
+
+  it('knows the size of every blank logo', () => {
+    const list = [
+      ...['xs', 's', 'l', 'xl'].map((badge_size) => ask('logo', { badge_size })),
+      ...['h', 'v'].map((badge_style) => ask('logo', { badge_style })),
+    ]
+    for (const { src, width, height } of list) {
+      const png = readFileSync(resolve(__dirname, '../../../../public', src.slice(1).replace('.webp', '.png')))
+      expect([src, width, height]).toEqual([src, png.readUInt32BE(16), png.readUInt32BE(20)])
+    }
   })
 
   it('names the title shown in place of an unknown one', () => {

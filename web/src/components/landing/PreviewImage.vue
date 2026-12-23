@@ -15,6 +15,8 @@ const props = defineProps<{
   type: ImageType
   /** Null when there is nothing valid to request. */
   liveUrl: string | null
+  /** The URL to request isn't known yet. */
+  pending?: boolean
   /** Set when visitors can't render images here. */
   example: ExampleImage | null
   alt: string
@@ -39,7 +41,8 @@ onMounted(() => {
 onBeforeUnmount(() => observer?.disconnect())
 
 const requestUrl = computed(() => (near.value && !props.example ? props.liveUrl : null))
-const { status, src, error, canRetry, retry } = useLivePreview(requestUrl)
+const { status: requestStatus, src, error, canRetry, retry } = useLivePreview(requestUrl)
+const status = computed(() => (props.pending ? 'loading' : requestStatus.value))
 
 const announcement = computed(() => {
   if (props.example || !props.main) return ''

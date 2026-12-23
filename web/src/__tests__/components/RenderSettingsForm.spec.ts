@@ -272,6 +272,42 @@ describe('RenderSettingsForm', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['poster', 'fetchPreview', 'xl'],
+    ['logo', 'fetchLogoPreview', 'l'],
+    ['backdrop', 'fetchBackdropPreview', 's'],
+    ['episode', 'fetchEpisodePreview', 'xs'],
+  ] as const)('previews the %s with its own font size', async (tab, fetcher, size) => {
+    const fetch = makeFetchPreview()
+    mountForm(
+      { poster_font_size: 'xl', logo_font_size: 'l', backdrop_font_size: 's', episode_font_size: 'xs' },
+      { tab, [fetcher]: fetch },
+    )
+    await flushPromises()
+    expect(lastArg(fetch.mock.calls[0]!)).toBe(size)
+  })
+
+  it('passes the logo settings to fetchLogoPreview', async () => {
+    const fetchLogoPreview = makeFetchPreview()
+    mountForm(
+      { logo_ratings_limit: 5, logo_badge_style: 'v', logo_label_style: 'o', logo_badge_size: 'l', logo_badge_shape: 's', logo_badge_background: 'n' },
+      { fetchLogoPreview, tab: 'logo' },
+    )
+    await flushPromises()
+
+    expect(fetchLogoPreview).toHaveBeenCalledWith(
+      5, // logo_ratings_limit
+      expect.any(String), // ratings_order
+      'v', // logo_badge_style
+      'o', // logo_label_style
+      'l', // logo_badge_size
+      '', // ratings_exclude
+      's', // logo_badge_shape
+      'n', // logo_badge_background
+      'm', // logo_font_size
+    )
+  })
+
   it('passes the backdrop settings to fetchBackdropPreview', async () => {
     const fetchBackdropPreview = makeFetchPreview()
     mountForm({ backdrop_edge_inset_x: 12, backdrop_edge_inset_y: 7 }, { fetchBackdropPreview, tab: 'backdrop' })

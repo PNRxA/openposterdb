@@ -323,6 +323,27 @@ describe('ApiKeysView', () => {
     expect(mockKeysApi.delete).not.toHaveBeenCalled()
   })
 
+  it('stays open while deleting, so the result is not lost', async () => {
+    listKeys(sampleKeys)
+    let finish!: (res: unknown) => void
+    mockKeysApi.delete.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const wrapper = mountView()
+    await flushPromises()
+    await findButton(wrapper, 'Delete jellyfin-prod').trigger('click')
+    await flushPromises()
+    await clickInDialog('Delete key')
+
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(dialog()).not.toBeNull()
+    expect([...dialog()!.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['Cancel', 'Delete key'])
+
+    finish({ ok: true })
+    await flushPromises()
+    expect(dialog()).toBeNull()
+    expect(invalidated()).toEqual([['api-keys'], ADMIN_STATS_KEY])
+  })
+
   it('keeps the dialog open with the reason when delete fails', async () => {
     listKeys(sampleKeys)
     mockKeysApi.delete.mockRejectedValue(new Error('offline'))

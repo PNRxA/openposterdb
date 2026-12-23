@@ -22,7 +22,7 @@ const SERVERS = computed(() => [
   },
   {
     name: 'Plex',
-    text: 'Needs Plex Media Server 1.43 or newer. Add both providers under Settings, Manage, Metadata Agents, then pair each with the matching Plex agent. The provider API is in beta.',
+    text: 'Needs Plex Media Server 1.43 or newer. Add both providers under Settings, Manage, Metadata Agents, then pair each with the matching Plex agent. Replace {api_key} with your API key. The provider API is in beta.',
     guide: 'plex',
     link: { label: 'Plex provider', url: 'https://github.com/PNRxA/openposterdb-plex-provider' },
     urls: [

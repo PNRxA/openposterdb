@@ -101,6 +101,35 @@ describe('UrlBuilder', () => {
     expect(wrapper.find('[data-testid="example-note"]').exists()).toBe(false)
   })
 
+  it("waits for the server's settings, so each image is requested once", async () => {
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+    auth.freeApiKeyEnabled = true
+    let answer!: () => void
+    auth.loadFreeKeyDefaults = () => new Promise<void>((resolve) => {
+      answer = () => { auth.freeKeyDefaults = DEFAULTS; resolve() }
+    })
+    wrapper = mount(UrlBuilder)
+    await flushPromises()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="preview"]').text()).toContain('Loading')
+    answer()
+    await flushPromises()
+    const requested = vi.mocked(fetch).mock.calls.map((c) => c[0])
+    expect(requested).toContain(url())
+    expect(requested.filter((r) => String(r).includes('/poster-default/'))).toEqual([url()])
+  })
+
+  it('says what the free key is, only when it is on', async () => {
+    await build({ free: true })
+    expect(wrapper.text()).toContain("Uses this server's free API key, t0-free-rpdb: read-only")
+    expect(wrapper.text()).not.toContain('Replace {api_key}')
+    wrapper.unmount()
+    await build()
+    expect(wrapper.text()).not.toContain('t0-free-rpdb')
+    expect(wrapper.text()).not.toContain('Uses this server')
+  })
+
   it('uses a labelled example and asks for a key when the free key is off', async () => {
     await build()
     expect(fetch).not.toHaveBeenCalled()

@@ -137,7 +137,7 @@ defineExpose({
 
       <!-- The scroll margin keeps a control reached with Tab clear of the phone strip. -->
       <div
-        class="page-x min-w-0 pb-6 max-md:[&_button]:scroll-mt-56 max-md:[&_input]:scroll-mt-56 md:col-start-1 md:row-start-1"
+        class="page-x min-w-0 pb-6 max-md:[&_button]:scroll-mt-[min(14rem,40dvh)] max-md:[&_input]:scroll-mt-[min(14rem,40dvh)] md:col-start-1 md:row-start-1"
         :class="layout === 'page' && 'wide:pt-1.5'"
       >
         <TabsContent value="general">

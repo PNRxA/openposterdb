@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Trash2, Loader2 } from 'lucide-vue-next'
 import { adminApi } from '@/lib/api'
+import { readError } from '@/components/images/operations'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -24,8 +25,7 @@ async function confirmClear() {
   try {
     const res = await adminApi.purgeAll()
     if (!res.ok) {
-      const text = await res.text()
-      try { error.value = JSON.parse(text).error || text } catch { error.value = text || `Error ${res.status}` }
+      error.value = await readError(res)
       return
     }
     const body = await res.json()

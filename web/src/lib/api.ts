@@ -159,18 +159,10 @@ export interface ImageListParams {
   order?: 'asc' | 'desc'
 }
 
-/** Accepts a params object, or the older positional page and page size. */
-export interface ImageListFn {
-  (params: ImageListParams): Promise<Response>
-  (page: number, pageSize: number): Promise<Response>
-}
+export type ImageListFn = (params: ImageListParams) => Promise<Response>
 
 function imageListFn(kind: 'posters' | 'logos' | 'backdrops' | 'episodes'): ImageListFn {
-  return (pageOrParams: number | ImageListParams, pageSize?: number) => {
-    const params: ImageListParams =
-      typeof pageOrParams === 'number' ? { page: pageOrParams, page_size: pageSize } : pageOrParams
-    return get(buildUrl(`/api/admin/${kind}`, { ...params, q: params.q?.trim() }))
-  }
+  return (params) => get(buildUrl(`/api/admin/${kind}`, { ...params, q: params.q?.trim() }))
 }
 
 /** Build a URL path with query parameters, omitting undefined and empty values. */

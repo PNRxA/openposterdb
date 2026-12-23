@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Menu } from 'lucide-vue-next'
-import { version } from '../../package.json'
 import { useAuthStore } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,7 +18,6 @@ const props = withDefaults(
     tagline?: string
     /** Extra in-page links after GitHub, e.g. { label: 'Self-host', href: '#host' }. */
     links?: readonly { label: string; href: string }[]
-    showVersion?: boolean
   }>(),
   { primaryLabel: 'Sign in', primaryTo: '/login', links: () => [] },
 )
@@ -31,6 +29,14 @@ const GITHUB_URL = 'https://github.com/PNRxA/openposterdb'
 const auth = useAuthStore()
 const publicPages = computed(() => !auth.disablePublicPages || auth.isAuthenticated)
 const collapses = computed(() => props.tagline !== undefined)
+
+// Focus returns to the menu button when the menu closes, which would scroll
+// back up from the section an in-page link just jumped to.
+const jumped = ref(false)
+function keepPlace(event: Event) {
+  if (jumped.value) event.preventDefault()
+  jumped.value = false
+}
 const linkClass = 'inline-flex min-h-11 items-center rounded-sm hover:text-primary lg:min-h-9'
 </script>
 
@@ -52,7 +58,6 @@ const linkClass = 'inline-flex min-h-11 items-center rounded-sm hover:text-prima
     >
       <slot name="brand-icon" />
       OpenPosterDB
-      <span v-if="showVersion" class="text-xs font-normal tracking-normal text-muted-foreground">v{{ version }}</span>
     </component>
 
     <!-- `nav` replaces the default links, e.g. "Back to home" or "Sign out". -->
@@ -66,7 +71,7 @@ const linkClass = 'inline-flex min-h-11 items-center rounded-sm hover:text-prima
         :class="collapses ? 'hidden md:flex' : 'flex'"
       >
         <router-link v-if="publicPages" to="/docs" :class="linkClass">API docs</router-link>
-        <a :href="GITHUB_URL" target="_blank" rel="noopener noreferrer" :class="linkClass">GitHub</a>
+        <a :href="GITHUB_URL" target="_blank" rel="noopener noreferrer" :class="[linkClass, !collapses && 'max-[22.5rem]:hidden']">GitHub</a>
         <a v-for="link in links" :key="link.href" :href="link.href" :class="[linkClass, 'max-lg:hidden']">{{ link.label }}</a>
         <Button as-child variant="outline">
           <router-link :to="primaryTo">{{ primaryLabel }}</router-link>
@@ -78,7 +83,7 @@ const linkClass = 'inline-flex min-h-11 items-center rounded-sm hover:text-prima
             <Menu class="size-5.5" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent class="md:hidden">
+        <DropdownMenuContent class="md:hidden" @close-auto-focus="keepPlace">
           <DropdownMenuItem as-child>
             <router-link :to="primaryTo">{{ primaryLabel }}</router-link>
           </DropdownMenuItem>
@@ -88,7 +93,7 @@ const linkClass = 'inline-flex min-h-11 items-center rounded-sm hover:text-prima
           <DropdownMenuItem as-child>
             <a :href="GITHUB_URL" target="_blank" rel="noopener noreferrer">GitHub</a>
           </DropdownMenuItem>
-          <DropdownMenuItem v-for="link in links" :key="link.href" as-child>
+          <DropdownMenuItem v-for="link in links" :key="link.href" as-child @select="jumped = true">
             <a :href="link.href">{{ link.label }}</a>
           </DropdownMenuItem>
         </DropdownMenuContent>

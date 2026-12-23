@@ -13,7 +13,7 @@ const ok = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) })
 const failure = (status: number, error: string) => ({
   ok: false,
   status,
-  text: () => Promise.resolve(JSON.stringify({ error })),
+  json: () => Promise.resolve({ error }),
 })
 const item = (cache_key: string, extra = {}) => ({
   cache_key,
@@ -351,7 +351,7 @@ describe('ImageListView', () => {
   it('shows an error and keeps the dialog open when clear fails', async () => {
     const mocks = makeMocks()
     mocks.listFn.mockResolvedValue({ ok: true, json: () => Promise.resolve(sampleResponse) })
-    mocks.clearAllFn.mockResolvedValue({ ok: false, status: 500, text: () => Promise.resolve(JSON.stringify({ error: 'boom' })) })
+    mocks.clearAllFn.mockResolvedValue({ ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) })
 
     const wrapper = mountView(mocks)
     await flushPromises()
@@ -503,6 +503,43 @@ describe('ImageListView', () => {
       mountView(mocks, 'poster', router)
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({})
+    })
+
+    describe('when an action also changes the page', () => {
+      async function mountPage2(keys: string[], total: number) {
+        const mocks = makeMocks()
+        mocks.listFn.mockResolvedValue(ok(list(keys, total, 2)))
+        const router = makeRouter()
+        await router.push('/?page=2')
+        const wrapper = mountView(mocks, 'poster', router)
+        await flushPromises()
+        return { mocks, router, wrapper }
+      }
+
+      it('still says what was cleared', async () => {
+        const { mocks, router, wrapper } = await mountPage2(['imdb/tt1@i.zm'], 51)
+        mocks.clearAllFn.mockResolvedValue(ok({ meta_deleted: 51 }))
+        await button(wrapper, 'Clear posters').trigger('click')
+        await wrapper.get('[role="dialog"]').findAll('button').find((b) => b.text() === 'Clear posters')!.trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({})
+        expect(wrapper.get('[data-testid="list-message"]').text()).toBe('Cleared 51 cached posters.')
+
+        wrapper.getComponent({ name: 'FilterFields' }).vm.$emit('change', { idType: 'tmdb' })
+        await flushPromises()
+        expect(wrapper.get('[data-testid="list-message"]').text()).toBe('')
+      })
+
+      it('still says what was purged from the last page', async () => {
+        const { mocks, router, wrapper } = await mountPage2(['imdb/tt1@i.zm'], 51)
+        mocks.deleteFn.mockResolvedValue(ok({ ok: true }))
+        mocks.listFn.mockResolvedValue(ok(list([], 50, 2)))
+        await button(wrapper, 'Purge poster').trigger('click')
+        await button(wrapper, 'This variant').trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({})
+        expect(wrapper.get('[data-testid="list-message"]').text()).toBe('Purged one poster of tt1.')
+      })
     })
 
     it('sorts by a column header and flips the direction', async () => {

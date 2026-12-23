@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { canRefetch, runPool } from '@/components/images/operations'
+import { canRefetch, readError, runPool } from '@/components/images/operations'
 
 describe('canRefetch', () => {
   it.each([
     ['poster', 'imdb', 'tt0111161', true],
+    ['poster', 'imdb', 'TT0111161', true],
     ['poster', 'imdb', 'episode-tt14786934-S1E1', true],
     ['poster', 'imdb', 'tt1:logo:fanart', false],
     ['poster', 'tmdb', 'movie-550', true],
@@ -17,6 +18,17 @@ describe('canRefetch', () => {
     ['poster', 'other', 'tt1', false],
   ] as const)('%s %s/%s: %s', (kind, idType, titleId, expected) => {
     expect(canRefetch(kind, { idType, titleId })).toBe(expected)
+  })
+})
+
+describe('readError', () => {
+  it.each([
+    ["the server's message", JSON.stringify({ error: 'Invalid ID' }), 'Invalid ID'],
+    ['the status for a page of a proxy', '<html>Bad gateway</html>', 'Error 502'],
+    ['the status for JSON without a message', '{}', 'Error 502'],
+    ['the status for an empty body', '', 'Error 502'],
+  ])('gives %s', async (_, body, expected) => {
+    expect(await readError(new Response(body, { status: 502 }))).toBe(expected)
   })
 })
 

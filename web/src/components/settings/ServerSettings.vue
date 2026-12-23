@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import ClearCacheButton from '@/components/ClearCacheButton.vue'
+import { KINDS, kindTotal } from '@/components/images/kinds'
 import ToggleSwitch from '@/components/ToggleSwitch.vue'
 import ClearKindButton from './ClearKindButton.vue'
 import ServerSection from './ServerSection.vue'
-import type { ImageKind } from './model'
-import type { AdminStats } from '@/lib/api'
 import { FREE_API_KEY } from '@/lib/constants'
 import { ADMIN_STATS_KEY, useAdminStats } from '@/lib/useAdminStats'
 
@@ -34,18 +33,9 @@ async function toggle(enabled: boolean | undefined) {
   saving.value = false
 }
 
-const CACHES: { kind: ImageKind; title: string; total: keyof AdminStats }[] = [
-  { kind: 'poster', title: 'Posters', total: 'total_posters' },
-  { kind: 'logo', title: 'Logos', total: 'total_logos' },
-  { kind: 'backdrop', title: 'Backdrops', total: 'total_backdrops' },
-  { kind: 'episode', title: 'Episodes', total: 'total_episodes' },
-]
-const cached = computed(() => (total: keyof AdminStats) => {
-  const n = stats.value?.[total]
-  return n === undefined ? '' : `${n.toLocaleString('en-US')} cached`
-})
+const cached = (n?: number) => (n === undefined ? '' : `${n.toLocaleString()} cached`)
 
-function onCleared(message: string) {
+function onAllCleared(message: string) {
   cacheMessage.value = message
   queryClient.invalidateQueries({ queryKey: ADMIN_STATS_KEY })
 }
@@ -94,16 +84,16 @@ const rowClass = 'flex min-h-16 items-center justify-between gap-5 py-2.5 not-fi
     <div :class="rowClass">
       <div class="min-w-0">
         <p class="font-semibold">All images</p>
-        <p class="text-sm text-muted-foreground">{{ cached('total_images') }}</p>
+        <p class="text-sm text-muted-foreground">{{ cached(stats?.total_images) }}</p>
       </div>
-      <ClearCacheButton @cleared="onCleared" />
+      <ClearCacheButton @cleared="onAllCleared" />
     </div>
-    <div v-for="cache in CACHES" :key="cache.kind" :class="rowClass">
+    <div v-for="(info, kind) in KINDS" :key="kind" :class="rowClass">
       <div class="min-w-0">
-        <p class="font-semibold">{{ cache.title }}</p>
-        <p class="text-sm text-muted-foreground">{{ cached(cache.total) }}</p>
+        <p class="font-semibold">{{ info.title }}</p>
+        <p class="text-sm text-muted-foreground">{{ cached(kindTotal(stats, kind)) }}</p>
       </div>
-      <ClearKindButton :kind="cache.kind" @cleared="onCleared" />
+      <ClearKindButton :kind="kind" :total="kindTotal(stats, kind)" @cleared="(message) => (cacheMessage = message)" />
     </div>
     <p role="status" class="text-sm text-foreground-soft" :class="cacheMessage && 'border-t pt-3'">{{ cacheMessage }}</p>
   </ServerSection>

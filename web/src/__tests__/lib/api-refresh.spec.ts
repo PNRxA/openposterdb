@@ -85,13 +85,18 @@ describe('expired access token', () => {
     expect(onFailure).toHaveBeenCalledTimes(1)
   })
 
-  it('signs out once when the refresh request fails', async () => {
+  it('stays signed in when the refresh request gets no answer', async () => {
     vi.stubGlobal('fetch', vi.fn((url: string) =>
       url.endsWith('/refresh') ? Promise.reject(new TypeError('offline')) : Promise.resolve(json(401)),
     ))
-    expect(await statuses(3)).toEqual([401, 401, 401])
-    expect(auth.token).toBeNull()
-    expect(onFailure).toHaveBeenCalledTimes(1)
+    const results = await Promise.allSettled([get('/api/a'), get('/api/b')])
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+    expect(auth.token).toBe('old')
+    expect(stored.token).toBe('old')
+    expect(onFailure).not.toHaveBeenCalled()
+    // The next request tries again.
+    makeServer()
+    expect((await get('/api/a')).status).toBe(200)
   })
 
   it('stays signed out when that happens during a refresh', async () => {
@@ -116,7 +121,18 @@ describe('expired access token', () => {
       expect(auth.token).toBe('new')
     })
 
-    it('signs out when that tab did', async () => {
+    it.each([true, false])('signs out when that tab already has (with locks: %s)', async (locks) => {
+      const server = makeServer()
+      if (locks) lock(() => {})
+      else vi.stubGlobal('navigator', {})
+      delete stored.token
+      expect((await get('/api/a')).status).toBe(401)
+      expect(server.refreshes).toBe(0)
+      expect(stored.token).toBeUndefined()
+      expect(onFailure).toHaveBeenCalledTimes(1)
+    })
+
+    it('signs out when that tab did while this one waited', async () => {
       const server = makeServer()
       lock(() => { delete stored.token })
       expect((await get('/api/a')).status).toBe(401)

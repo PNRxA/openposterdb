@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PublicHeader from '@/components/PublicHeader.vue'
@@ -55,6 +55,32 @@ describe('PublicHeader', () => {
     expect(w.text()).toContain('Posters with ratings')
     expect(w.find('a[href="#host"]').exists()).toBe(true)
     expect(w.find('button[aria-label="Menu"]').exists()).toBe(true)
+  })
+
+  it.each([
+    ['stays where an in-page link jumped to', 'Self-host', false],
+    ['returns focus to the menu button otherwise', 'Escape', true],
+  ])('%s when the menu closes', async (_, action, returns) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const w = mountHeader({
+      props: { tagline: 'x', links: [{ label: 'Self-host', href: '#host' }] },
+      attachTo: document.body,
+    })
+    const button = w.get<HTMLElement>('button[aria-label="Menu"]')
+    const focus = vi.spyOn(button.element, 'focus')
+    const inMenu = (text: string) =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent?.trim() === text)!
+    await button.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(inMenu('Self-host')).toBeTruthy())
+    focus.mockClear()
+    if (action === 'Escape') document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else inMenu(action).click()
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await flushPromises()
+    expect(focus.mock.calls.length > 0).toBe(returns)
+    w.unmount()
+    vi.unstubAllGlobals()
   })
 
   it('lets a page replace the links', () => {

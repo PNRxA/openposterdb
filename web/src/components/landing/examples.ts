@@ -33,7 +33,7 @@ export const STARTER_IDS: Record<IdType, Record<'title' | 'episode', string>> = 
   tvdb: { title: '81189', episode: 'episode-81189-S3E5' },
 }
 
-// The server wants the prefixes in lower case, but takes S1E1 either way.
+// The server wants 'episode-' in lower case, but takes S1E1 either way.
 const EPISODE = String.raw`episode-ID-[Ss]\d+[Ee]\d+`
 const ID_FORMATS: Record<IdType, { pattern: RegExp; hint: string }> = {
   imdb: { pattern: new RegExp(`^([Tt]{2}\\d+|${EPISODE.replace('ID', '[Tt]{2}\\d+')})$`), hint: 'IMDb IDs look like tt0010323 or episode-tt14786934-S1E1.' },
@@ -139,6 +139,16 @@ export function exampleFor({ type, idType, id, values, other, lastChanged }: Exa
   }
 }
 
+/** Heights of the blank logos, whose canvas grows with the badges. */
+const BLANK_LOGO_HEIGHTS: Record<string, number> = {
+  'size-logo-xs': 293,
+  'size-logo-s': 321,
+  'size-logo-l': 380,
+  'size-logo-xl': 410,
+  'logo-h': 372,
+  'logo-v': 351,
+}
+
 /** Blank artwork rendered with a single option changed. */
 function optionSample(
   type: 'poster' | 'logo' | 'backdrop',
@@ -164,7 +174,7 @@ function optionSample(
     shows = `badge style ${value === 'h' ? 'horizontal' : 'vertical'}`
   }
   if (!file) return null
-  const [width, height] = type === 'logo' ? [780, 372] : FRAME[type]
+  const [width, height] = type === 'logo' ? [780, BLANK_LOGO_HEIGHTS[file]!] : FRAME[type]
   return {
     src: `/examples/${file}.webp`,
     width,

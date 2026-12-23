@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { routeGuard } from '@/router/index'
+import { routeGuard, scrollBehavior } from '@/router/index'
 
 vi.stubGlobal('sessionStorage', {
   getItem: vi.fn(() => null),
@@ -209,5 +209,26 @@ describe('router', () => {
     await router.isReady()
 
     expect(router.currentRoute.value.name).toBe('docs')
+  })
+})
+
+describe('scrollBehavior', () => {
+  const router = makeRouter()
+  const scroll = (to: string, from: string, saved: { left: number; top: number } | null = null) =>
+    scrollBehavior(router.resolve(to) as RouteLocationNormalized, router.resolve(from) as RouteLocationNormalizedLoaded, saved)
+
+  it('restores the position on back and forward', () => {
+    const saved = { left: 0, top: 640 }
+    expect(scroll('/admin/posters', '/docs', saved)).toBe(saved)
+    expect(scroll('/#host', '/docs', saved)).toBe(saved)
+  })
+
+  it('opens a link to a section there', () => {
+    expect(scroll('/#host', '/')).toEqual({ el: '#host' })
+  })
+
+  it('starts another page at the top, but keeps the place when only the query changes', () => {
+    expect(scroll('/admin/logos', '/admin/posters')).toEqual({ top: 0 })
+    expect(scroll('/admin/posters?q=tt1&page=2', '/admin/posters')).toBe(false)
   })
 })

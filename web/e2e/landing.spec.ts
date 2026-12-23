@@ -69,6 +69,28 @@ test.describe('landing page', () => {
     await expect(page.getByText('IMDb IDs look like')).toBeVisible()
   })
 
+  test('a link to a section opens there', async ({ page, request }) => {
+    await request.post('/api/auth/setup', {
+      data: { username: 'admin', password: 'testpassword123' },
+    })
+
+    await page.goto('/#host')
+    await expect(page.getByRole('heading', { name: 'Host it yourself' })).toBeInViewport()
+  })
+
+  test('the phone menu jumps to a section and stays there', async ({ page, request }) => {
+    await request.post('/api/auth/setup', {
+      data: { username: 'admin', password: 'testpassword123' },
+    })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Menu' }).click()
+    await page.getByRole('menuitem', { name: 'Self-host' }).click()
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Host it yourself' })).toBeInViewport()
+  })
+
   test('authenticated admin visiting / gets redirected to /admin', async ({ page, request }) => {
     await request.post('/api/auth/setup', {
       data: { username: 'admin', password: 'testpassword123' },

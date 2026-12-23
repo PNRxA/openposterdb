@@ -12,6 +12,8 @@ const props = defineProps<{
   kind: ImageKind
   /** Every cached image of this kind, whatever the current filters. */
   total?: number
+  /** The page behind shows only part of them. */
+  filtered?: boolean
   clearAllFn: () => Promise<Response>
 }>()
 const emit = defineEmits<{ cleared: [message: string] }>()
@@ -53,8 +55,8 @@ async function confirm() {
       <DialogHeader>
         <DialogTitle>Clear {{ KINDS[kind].plural }}</DialogTitle>
         <DialogDescription>
-          Remove <strong>all</strong> cached {{ KINDS[kind].plural }}<template v-if="total !== undefined"> ({{ countOf(total, kind) }})</template>,
-          including any hidden by the current filters? Other image types are unaffected. They regenerate on the next request.
+          Remove <strong>all</strong> cached {{ KINDS[kind].plural }}<template v-if="total !== undefined"> ({{ countOf(total, kind) }})</template><template v-if="filtered">,
+          including any hidden by the current filters</template>? Other image types are unaffected. They regenerate on the next request.
         </DialogDescription>
       </DialogHeader>
       <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>

@@ -22,8 +22,11 @@ const auth = useAuthStore()
 const live = computed(() => auth.freeApiKeyEnabled)
 const defaults = computed(() => auth.freeKeyDefaults)
 const opts = useImageOptions(defaults, { explicit: true })
-onMounted(() => {
-  if (live.value) auth.loadFreeKeyDefaults()
+// Previews wait for the server's own settings, so they are requested only once.
+const settled = ref(!!defaults.value)
+onMounted(async () => {
+  if (live.value) await auth.loadFreeKeyDefaults()
+  settled.value = true
 })
 
 const idType = ref<IdType>('imdb')
@@ -83,7 +86,8 @@ const companions = computed(() =>
     }),
 )
 
-const liveUrlFor = (p: string) => (live.value && !problem.value ? `${serverUrl()}/${FREE_API_KEY}${p}` : null)
+const liveUrlFor = (p: string) => (live.value && settled.value && !problem.value ? `${serverUrl()}/${FREE_API_KEY}${p}` : null)
+const pending = computed(() => live.value && !settled.value && !problem.value)
 const altFor = (type: ImageType) => `${TYPE_NAMES[type]} of ${id.value} with rating badges`
 
 // --- Bundled images, for servers where visitors can't render their own ---
@@ -231,6 +235,7 @@ const moreOpen = ref(false)
       <PreviewImage
         :type="opts.imageType"
         :live-url="liveUrlFor(path)"
+        :pending="pending"
         :example="example"
         :alt="altFor(opts.imageType)"
         eager
@@ -251,7 +256,10 @@ const moreOpen = ref(false)
           aria-label="Image URL"
           class="flex min-h-14 items-center rounded-md border-[1.5px] border-foreground px-3.5 py-2 text-xs leading-5 select-all md:text-sm wide:text-base"
         ><span class="min-w-0 [overflow-wrap:anywhere]">{{ serverUrl() }}/<b class="rounded-sm bg-tint font-semibold text-primary" :class="live && 'whitespace-nowrap'">{{ apiKeyText(live) }}</b><UrlText :text="path" /></span></code>
-        <p v-if="!live" class="text-sm text-muted-foreground">
+        <p v-if="live" class="text-sm text-muted-foreground">
+          Uses this server's free API key, <code class="font-mono whitespace-nowrap text-foreground select-all">{{ FREE_API_KEY }}</code>: read-only, with the server's default settings.
+        </p>
+        <p v-else class="text-sm text-muted-foreground">
           Replace <code class="font-mono text-foreground">{api_key}</code> with your API key.
         </p>
       </div>
@@ -279,6 +287,7 @@ const moreOpen = ref(false)
           <PreviewImage
             :type="c.type"
             :live-url="liveUrlFor(c.path)"
+            :pending="pending"
             :example="companionExample(c.type, c.query)"
             :alt="altFor(c.type)"
             :class="c.type === 'backdrop' ? 'w-full' : c.type === 'logo' ? 'w-full max-w-60 lg:max-w-75 wide:max-w-100' : 'w-full max-w-40'"
@@ -329,10 +338,10 @@ const moreOpen = ref(false)
   .builder {
     grid-template-columns: 22.75rem minmax(0, 1fr) clamp(19rem, 30vw, 27.25rem);
     /* Fills the first screen between the header and the URL. */
-    grid-template-rows: minmax(calc(min(100svh, 72rem) - 11.75rem), auto);
+    grid-template-rows: minmax(calc(min(100svh, 72rem) - 13.375rem), auto);
     grid-template-areas: 'controls stage also' 'url url url' 'more more more';
   }
-  .stage-poster { width: clamp(17rem, calc((100svh - 14.75rem) * 2 / 3), 36rem); }
+  .stage-poster { width: clamp(17rem, calc((100svh - 16.375rem) * 2 / 3), 36rem); }
 }
 @media (width >= 106.25rem) {
   .builder { grid-template-columns: 27rem minmax(0, 1fr) 38.75rem; }

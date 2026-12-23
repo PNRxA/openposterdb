@@ -4,7 +4,7 @@ import type { ImageKind } from '@/lib/cacheKey'
 import ImageThumb from './ImageThumb.vue'
 import { KINDS } from './kinds'
 import RowActions from './RowActions.vue'
-import { fullTime, relativeTime, type ImageRow } from './rows'
+import { fullTime, relativeTime, shortId, type ImageRow } from './rows'
 
 defineProps<{
   kind: ImageKind
@@ -55,7 +55,7 @@ const emit = defineEmits<{
           class="size-4 after:-inset-3.75"
           @update:model-value="(v) => emit('toggle', row.key, v === true)"
         />
-        <span class="min-w-0 truncate font-mono text-sm font-[550]" :title="row.key">{{ row.titleId }}</span>
+        <span class="min-w-0 font-mono text-sm font-[550] wrap-break-word" :title="row.key">{{ shortId(row) }}</span>
         <span v-if="row.releaseDate" class="ml-auto text-sm text-muted-foreground">{{ row.releaseDate.slice(0, 4) }}</span>
       </div>
       <p class="mt-0.75 flex justify-between gap-2 text-xs text-muted-foreground">

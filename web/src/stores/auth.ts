@@ -98,20 +98,21 @@ export const useAuthStore = defineStore('auth', () => {
   // same time must share a single refresh.
   let refreshing: Promise<boolean> | null = null
 
+  /** False when refused. Rejects when the server can't be reached, which is no reason to sign out. */
   function refresh(): Promise<boolean> {
-    refreshing ??= refreshAcrossTabs()
-      .catch(() => false)
-      .finally(() => {
-        refreshing = null
-      })
+    refreshing ??= refreshAcrossTabs().finally(() => {
+      refreshing = null
+    })
     return refreshing
   }
 
   /** Tabs share the refresh token too, so only one of them may spend it. */
   async function refreshAcrossTabs(): Promise<boolean> {
+    const before = localStorage.getItem('token')
+    // Another tab signed out.
+    if (!before) return false
     // Missing on plain HTTP, where tabs then refresh independently.
     if (!navigator.locks) return requestToken()
-    const before = localStorage.getItem('token')
     return navigator.locks.request('openposterdb-refresh', async () => {
       const latest = localStorage.getItem('token')
       if (latest === before) return requestToken()

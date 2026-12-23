@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouterScrollBehavior } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
 export async function routeGuard(to: RouteLocationNormalized) {
@@ -66,7 +66,15 @@ export async function routeGuard(to: RouteLocationNormalized) {
   }
 }
 
+export const scrollBehavior: RouterScrollBehavior = (to, from, savedPosition) => {
+  if (savedPosition) return savedPosition
+  if (to.hash) return { el: to.hash }
+  // Filters, pages and tabs live in the query: changing them must not move the page.
+  return to.path !== from.path && { top: 0 }
+}
+
 const router = createRouter({
+  scrollBehavior,
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {

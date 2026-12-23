@@ -359,14 +359,12 @@ describe('api', () => {
     await adminApi.getLogos({ q: '  ', id_type: undefined })
     await adminApi.getBackdrops({ page: 1 })
     await adminApi.getEpisodes({ size: 'small' })
-    await adminApi.getPosters(3, 50)
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/admin/posters?page=2&page_size=50&q=tt00%261&id_type=imdb&size=very-large&updated_within=7&sort=updated&order=asc',
       '/api/admin/logos',
       '/api/admin/backdrops?page=1',
       '/api/admin/episodes?size=small',
-      '/api/admin/posters?page=3&page_size=50',
     ])
   })
 
@@ -391,7 +389,7 @@ describe('api', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getLogos(1, 50)
+    await adminApi.getLogos({ page: 1, page_size: 50 })
 
     const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/logos?page=1&page_size=50')
@@ -422,7 +420,7 @@ describe('api', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getBackdrops(1, 50)
+    await adminApi.getBackdrops({ page: 1, page_size: 50 })
 
     const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/backdrops?page=1&page_size=50')
@@ -453,7 +451,7 @@ describe('api', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getEpisodes(1, 50)
+    await adminApi.getEpisodes({ page: 1, page_size: 50 })
 
     const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/episodes?page=1&page_size=50')

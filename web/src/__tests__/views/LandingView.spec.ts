@@ -52,6 +52,7 @@ describe('LandingView', () => {
   it('shows media server and self-hosting instructions', () => {
     const wrapper = mountView()
     expect(wrapper.text()).toContain('https://plex.openposterdb.com/{api_key}/movie')
+    expect(wrapper.text()).toContain('Replace {api_key} with your API key.')
     expect(wrapper.text()).toContain('jellyfin-plugin-openposterdb/main/manifest.json')
     expect(wrapper.text()).toContain('-p 3000:3000')
     expect(wrapper.text()).toContain('reverse_proxy openposterdb:3000')

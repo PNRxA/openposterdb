@@ -536,6 +536,7 @@ describe('SettingsView', () => {
     await wrapper.findAll('button').find((b) => b.text() === 'Clear logos')!.trigger('click')
     await flushPromises()
     expect(mockAdminApi.clearLogos).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('(641 logos)?')
     const dialog = document.querySelector('[role="dialog"]')!
     ;[...dialog.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Clear logos')!.click()
     await flushPromises()

@@ -43,6 +43,11 @@ export function toRow(kind: ImageKind, item: ImageMeta): ImageRow {
   }
 }
 
+/** The ID for tight spots: "S1E2" already says that it is an episode. */
+export function shortId(row: ImageRow): string {
+  return row.titleId.replace(/^episode-/, '')
+}
+
 /** The image helpers put a cache key into the path as is; make its value URL-safe. */
 export function encodeKey(cacheKey: string): string {
   const slash = cacheKey.indexOf('/')

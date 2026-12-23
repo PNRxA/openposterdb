@@ -8,13 +8,10 @@ export type DeleteFn = (idType: string, idValue: string, scope: PurgeScope) => P
 /** How many bulk requests run at once. */
 export const BULK_CONCURRENCY = 3
 
+/** The server's own message, or just the status: a proxy may answer with a whole HTML page. */
 export async function readError(res: Response): Promise<string> {
-  const text = await res.text().catch(() => '')
-  try {
-    return JSON.parse(text).error || text
-  } catch {
-    return text || `Error ${res.status}`
-  }
+  const body = await res.json().catch(() => null)
+  return body?.error || `Error ${res.status}`
 }
 
 /** Run a request; resolves to an error message, or null on success. */
@@ -63,10 +60,10 @@ export function titlesOf(rows: readonly ImageRow[]): Title[] {
   return [...seen.values()]
 }
 
-// Prefixes are case-sensitive on the server, the S1E2 part is not. TMDB IDs need
-// their prefix; bare numbers are rejected.
+// The server wants "episode-", "movie-" and "series-" in lower case, but takes "tt"
+// and S1E2 either way. TMDB IDs need their prefix; bare numbers are rejected.
 const FETCHABLE: Record<string, RegExp> = {
-  imdb: /^(tt\d+|episode-tt\d+-[Ss]\d+[Ee]\d+)$/,
+  imdb: /^([Tt]{2}\d+|episode-[Tt]{2}\d+-[Ss]\d+[Ee]\d+)$/,
   tmdb: /^((movie|series)-\d+|episode-\d+-[Ss]\d+[Ee]\d+)$/,
   tvdb: /^(\d+|episode-\d+-[Ss]\d+[Ee]\d+)$/,
 }

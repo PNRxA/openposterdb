@@ -113,6 +113,7 @@ describe('auth store', () => {
   })
 
   it('refresh updates token', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({ token: 'refreshed-token' })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
@@ -146,6 +147,7 @@ describe('auth store', () => {
   })
 
   it('refresh returns false on failure', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({}, false)
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()
@@ -153,7 +155,7 @@ describe('auth store', () => {
     const result = await auth.refresh()
 
     expect(result).toBe(false)
-    expect(auth.token).toBeNull()
+    expect(auth.token).toBe('old-token')
   })
 
   it('setup returns false on failure', async () => {
@@ -202,6 +204,7 @@ describe('auth store', () => {
   })
 
   it('refresh sends credentials include', async () => {
+    localStorageMock['token'] = 'old-token'
     const fetchMock = mockFetchSuccess({ token: 'tok' })
     vi.stubGlobal('fetch', fetchMock)
     const auth = useAuthStore()

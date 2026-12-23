@@ -29,8 +29,9 @@ async function remove() {
 </script>
 
 <template>
-  <Dialog open @update:open="(open: boolean) => !open && emit('close')">
-    <DialogContent class="sm:max-w-sm">
+  <!-- Stays while deleting: closing would lose the result. -->
+  <Dialog open @update:open="(open: boolean) => !open && !loading && emit('close')">
+    <DialogContent class="sm:max-w-sm" :show-close-button="!loading">
       <DialogHeader>
         <DialogTitle class="pr-8 wrap-anywhere">Delete {{ apiKey.name }}?</DialogTitle>
         <DialogDescription>Any services using this API key will stop working.</DialogDescription>

@@ -7,7 +7,7 @@ import type { ImageListFn, ImageListResponse } from '@/lib/api'
 import type { ImageKind } from '@/lib/cacheKey'
 import ImageThumb from './ImageThumb.vue'
 import { KINDS, listKey } from './kinds'
-import { fullTime, relativeTime, toRow, type ImageRow } from './rows'
+import { fullTime, relativeTime, shortId, toRow, type ImageRow } from './rows'
 
 /** The latest images of one kind, each linking to its title in the full list. */
 const props = defineProps<{
@@ -70,7 +70,7 @@ const linkTo = (row: ImageRow) => ({ path: info.path, query: { q: row.titleId } 
       <li v-for="row in rows" :key="row.key" class="max-md:w-33 max-md:shrink-0 md:max-xl:nth-[n+5]:hidden">
         <router-link :to="linkTo(row)" class="group block rounded-sm max-md:focus-visible:-outline-offset-2">
           <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :load="thumbFn" class="w-full" />
-          <span class="mt-1.75 block truncate font-mono text-sm font-[550] group-hover:text-primary">{{ row.titleId }}</span>
+          <span class="mt-1.75 block font-mono text-sm font-[550] wrap-break-word group-hover:text-primary" :title="row.key">{{ shortId(row) }}</span>
           <span class="block text-xs text-muted-foreground" :title="fullTime(row.updatedAt)">{{ relativeTime(row.updatedAt) }}</span>
         </router-link>
       </li>
@@ -87,7 +87,7 @@ const linkTo = (row: ImageRow) => ({ path: info.path, query: { q: row.titleId } 
         <router-link :to="linkTo(row)" class="group flex h-18 items-center gap-3.5 rounded-sm md:h-21 md:gap-2.5 xl:h-18 xl:gap-3.5 wide:h-20">
           <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :load="thumbFn" class="w-23 xl:w-24 wide:w-28.5" />
           <span class="min-w-0">
-            <span class="block truncate font-mono text-sm font-[550] group-hover:text-primary">{{ row.titleId }}</span>
+            <span class="block font-mono text-sm font-[550] wrap-break-word group-hover:text-primary" :title="row.key">{{ shortId(row) }}</span>
             <span class="block text-xs text-muted-foreground" :title="fullTime(row.updatedAt)">{{ relativeTime(row.updatedAt) }}</span>
           </span>
         </router-link>

@@ -75,7 +75,7 @@ describe('ClearCacheButton', () => {
     mockAdminApi.purgeAll.mockResolvedValue({
       ok: false,
       status: 500,
-      text: () => Promise.resolve(JSON.stringify({ error: 'boom' })),
+      json: () => Promise.resolve({ error: 'boom' }),
     })
     const wrapper = mountButton()
 
