@@ -362,7 +362,7 @@ describe('SettingsView', () => {
     await flushPromises()
     mockAdminApi.previewPoster.mockClear()
     const refresh = wrapper.findAll('button').find((b) => b.text() === 'Refresh')!
-    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
     await flushPromises()
     expect(mockAdminApi.getSettings).toHaveBeenCalledTimes(2)
 
@@ -379,6 +379,24 @@ describe('SettingsView', () => {
     await vi.waitFor(() =>
       expect(wrapper.find('[data-testid="free-api-key"]').attributes('aria-checked')).toBe('true'),
     )
+  })
+
+  it.each(['focus', 'refresh'])('keeps an edit when older settings, read on %s, arrive after its save', async (how) => {
+    const wrapper = mountView()
+    await flushPromises()
+    const old = response({ ...stored })
+    let arrive!: () => void
+    mockAdminApi.getSettings.mockImplementationOnce(() => new Promise((resolve) => (arrive = () => resolve(old))))
+    if (how === 'focus') window.dispatchEvent(new Event('focus'))
+    else await wrapper.findAll('button').find((b) => b.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="fanart"]').trigger('click')
+    await flushPromises()
+    arrive()
+    await flushPromises()
+    expect(stored.image_source).toBe('f')
+    expect(wrapper.find('[data-testid="fanart"]').attributes('aria-checked')).toBe('true')
   })
 
   it('clears one type after asking, and refreshes the counts', async () => {

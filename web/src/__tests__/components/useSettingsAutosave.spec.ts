@@ -199,6 +199,17 @@ describe('useSettingsAutosave', () => {
     expect(s.saveSettings).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores settings read before a reset when they arrive after it', async () => {
+    let arrive!: (s: RenderSettings) => void
+    const s = setup({ resetSettings: async () => true })
+    s.loadSettings.mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve)))
+    await comeBack()
+    await s.reset()
+    arrive({ ...initial, textless: true })
+    await flushPromises()
+    expect(s.edit.textless).toBe(false)
+  })
+
   it.each([
     ['answers with an error', async () => null],
     ['is lost', () => Promise.reject(new Error('offline'))],
