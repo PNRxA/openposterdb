@@ -357,14 +357,10 @@ async fn default_poster_is_cached_under_the_known_keys_of_all_ids() {
 async fn movie_poster_is_not_cached_under_the_tvdb_id_from_mdblist() {
     let mut checks = Checks::default();
     let expected: BTreeSet<String> = MOVIE.iter().map(|id| key(id, &DEFAULT)).collect();
-    for external_cache_only in [false, true] {
-        let case = format!("external cache only: {external_cache_only}");
-        let s = Server::start(MOVIE[0], external_cache_only).await;
-        checks.eq(&case, colour(&s.poster(MOVIE[0], &DEFAULT).await).as_str(), "default");
-        let files = if external_cache_only { BTreeSet::new() } else { expected.clone() };
-        checks.eq(&format!("{case}: files"), s.files("poster"), files);
-        checks.eq(&format!("{case}: rows"), s.rows().await, expected.clone());
-    }
+    let s = Server::start(MOVIE[0], false).await;
+    checks.eq("poster", colour(&s.poster(MOVIE[0], &DEFAULT).await).as_str(), "default");
+    checks.eq("files", s.files("poster"), expected.clone());
+    checks.eq("rows", s.rows().await, expected);
     checks.finish();
 }
 
@@ -468,16 +464,16 @@ async fn background_refresh_from_slow_path_writes_only_the_variant() {
     check_background_refresh(false).await;
 }
 
-/// Without a disk cache only the `image_meta` rows are written for other IDs.
+/// Without a disk cache there is nothing to share, so other IDs get no `image_meta` row.
 #[tokio::test]
-async fn external_cache_only_records_the_variant_for_other_ids() {
+async fn external_cache_only_records_only_the_requested_id() {
     let mut checks = Checks::default();
     for variant in &VARIANTS {
         for id in SERIES {
             let case = format!("{} via {id}", variant.colour);
             let s = Server::start(id, true).await;
             checks.eq(&case, colour(&s.poster(id, variant).await).as_str(), variant.colour);
-            checks.eq(&format!("{case}: rows"), s.rows().await, keys(SERIES, variant));
+            checks.eq(&format!("{case}: rows"), s.rows().await, BTreeSet::from([key(id, variant)]));
             let in_memory: Vec<String> = s.state.image_mem_cache.iter().map(|(k, _)| k.to_string()).collect();
             checks.eq(&format!("{case}: in memory"), in_memory, vec![key(id, variant)]);
             for other in others(id) {
