@@ -144,27 +144,10 @@ async fn disconnect_does_not_stop_the_clear() {
     assert!(!file.exists());
 }
 
-/// A WAL database on disk with several connections, as in production, holding
+/// A database from [`common::file_backed_pool`] holding
 /// `rows` image rows of which every third is a logo and the rest posters.
-async fn file_backed_pool(dir: &tempfile::TempDir, rows: u32) -> sqlx::SqlitePool {
-    let opts = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(dir.path().join("test.db"))
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .pragma("busy_timeout", "5000")
-        .pragma("synchronous", "NORMAL");
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(4)
-        .min_connections(4)
-        .connect_with(opts)
-        .await
-        .unwrap();
-    for sql in openposterdb_api::SCHEMA_SQL {
-        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-    }
-    for (sql, _) in openposterdb_api::MIGRATIONS {
-        let _ = sqlx::raw_sql(sql).execute(&pool).await;
-    }
+async fn image_rows_pool(dir: &tempfile::TempDir, rows: u32) -> sqlx::SqlitePool {
+    let pool = common::file_backed_pool(dir).await;
     // Keys in no particular order, like real titles.
     let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) \
                INSERT INTO image_meta (cache_key, image_type, created_at, updated_at) \
@@ -196,7 +179,7 @@ async fn assert_connections_restored(pool: &sqlx::SqlitePool) {
 #[tokio::test]
 async fn wal_clear_restores_connection_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let pool = file_backed_pool(&dir, 30_000).await;
+    let pool = image_rows_pool(&dir, 30_000).await;
     let conn = sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone());
     assert_eq!(db::delete_image_meta_by_kind(&conn, ImageType::Poster).await.unwrap(), 20_000);
     assert_connections_restored(&pool).await;
@@ -214,7 +197,7 @@ async fn wal_clear_restores_connection_settings() {
 async fn concurrent_writer_never_gets_a_lock_error() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let pool = file_backed_pool(&dir, 60_000).await;
+    let pool = image_rows_pool(&dir, 60_000).await;
     let conn = sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone());
 
     let done = Arc::new(AtomicBool::new(false));
@@ -237,5 +220,78 @@ async fn concurrent_writer_never_gets_a_lock_error() {
     assert!(written > 0);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM image_meta").fetch_one(&pool).await.unwrap();
     assert_eq!(left as u64, 20_000 + written);
+    assert_connections_restored(&pool).await;
+}
+
+async fn count(pool: &sqlx::SqlitePool, kind: ImageType) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM image_meta WHERE image_type = ?")
+        .bind(kind.db_value())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Make the delete fail on its very last row. Earlier batches have committed by
+/// then; one big statement or transaction would have been undone entirely.
+#[tokio::test]
+async fn rows_are_deleted_in_separately_committed_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = image_rows_pool(&dir, 30_000).await;
+    let conn = sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone());
+    sqlx::raw_sql(
+        "CREATE TRIGGER t BEFORE DELETE ON image_meta WHEN OLD.rowid = 29999 BEGIN SELECT RAISE(ABORT, 'no'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(db::delete_image_meta_by_kind(&conn, ImageType::Poster).await.is_err());
+    let left = count(&pool, ImageType::Poster).await;
+    assert!(0 < left && left < 20_000, "{left} of 20000 rows left");
+}
+
+/// `(busy, log, checkpointed)`, in WAL frames.
+async fn passive_checkpoint(pool: &sqlx::SqlitePool) -> (i64, i64, i64) {
+    sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn large_wal_is_restarted_and_busy_timeout_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = image_rows_pool(&dir, 30).await;
+    let conn = sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone());
+
+    // Grow the WAL past the restart threshold.
+    let mut grow = pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "PRAGMA wal_autocheckpoint = 0; CREATE TABLE filler (b BLOB); \
+         INSERT INTO filler VALUES (zeroblob(70000000)); PRAGMA wal_autocheckpoint = 1000;",
+    )
+    .execute(&mut *grow)
+    .await
+    .unwrap();
+    drop(grow);
+
+    // A reader keeps the WAL from being restarted. Nearly all of it is copied, so
+    // a restart is attempted, and waits for the reader.
+    let mut reader = pool.begin().await.unwrap();
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM image_meta").fetch_one(&mut *reader).await.unwrap();
+    let (_, log, _) = passive_checkpoint(&pool).await;
+    assert!(log > 16_384, "{log} frames");
+
+    let start = std::time::Instant::now();
+    assert_eq!(db::delete_image_meta_by_kind(&conn, ImageType::Poster).await.unwrap(), 20);
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(90), "no restart was attempted: {took:?}");
+    assert!(took < Duration::from_secs(4), "the restart waited for the full busy timeout: {took:?}");
+    let (_, log, _) = passive_checkpoint(&pool).await;
+    assert!(log > 16_384, "restarted under a reader: {log} frames");
+    reader.rollback().await.unwrap();
+    assert_connections_restored(&pool).await;
+
+    // With the reader gone the restart succeeds, and the next write starts over.
+    assert_eq!(db::delete_image_meta_by_kind(&conn, ImageType::Logo).await.unwrap(), 10);
+    cache::upsert_meta_db(&conn, "imdb/tt1", None, ImageType::Logo).await.unwrap();
+    let (_, log, _) = passive_checkpoint(&pool).await;
+    assert!(log < 100, "WAL was not restarted: {log} frames");
     assert_connections_restored(&pool).await;
 }

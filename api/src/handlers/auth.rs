@@ -253,19 +253,21 @@ pub async fn refresh(
     State(state): State<Arc<AppState>>,
     req_headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<Value>), AppError> {
-    use sea_orm::TransactionTrait;
-
     let raw_token =
         extract_refresh_token_from_cookies(&req_headers).ok_or(AppError::Unauthorized)?;
 
-    let txn = state
-        .db
-        .begin()
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
-
     let token_hash = hash_refresh_token(&raw_token);
 
+    // Turn unknown tokens away before the transaction, so that junk cookies can't
+    // make other writers wait for the lock.
+    if db::find_refresh_token_by_hash(&state.db, &token_hash).await?.is_none() {
+        return Err(AppError::Unauthorized);
+    }
+
+    let txn = db::begin_write(&state.db).await?;
+
+    // Look again now that nobody else can write: a parallel refresh may have used
+    // the token up in the meantime.
     let stored = db::find_refresh_token_by_hash(&txn, &token_hash)
         .await?
         .ok_or(AppError::Unauthorized)?;

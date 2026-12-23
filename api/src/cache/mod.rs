@@ -15,8 +15,9 @@ pub struct CacheEntry {
 #[derive(Clone)]
 pub struct MemCacheEntry {
     pub bytes: bytes::Bytes,
-    /// Release date stored in `image_meta` for this image. Only used to work out
-    /// the CDN `max-age`; kept here so a memory hit needs no database read.
+    /// Release date stored in `image_meta` for this image. Used to work out the
+    /// CDN `max-age`, and in the staleness check when a recheck can't read the
+    /// database. Kept here so a memory hit needs no database read.
     pub release_date: Option<std::sync::Arc<str>>,
     pub last_checked: Instant,
 }

@@ -1,4 +1,4 @@
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, Set, TransactionTrait};
 use zeroize::Zeroizing;
 
 use std::collections::HashMap;
@@ -1755,6 +1755,21 @@ mod tests {
 
 // --- Admin user CRUD ---
 
+/// Begin a transaction that reads and then writes based on what it read.
+///
+/// A plain `begin()` only takes SQLite's write lock at the first write. If the
+/// transaction has read something by then, and another writer holds the lock or
+/// has committed since, SQLite fails at once with "database is locked" instead of
+/// waiting, because the data read may be out of date. Writing first, even to no
+/// rows, takes the lock up front, where the busy timeout does apply.
+pub async fn begin_write(db: &DatabaseConnection) -> Result<DatabaseTransaction, AppError> {
+    let txn = db.begin().await.map_err(|e| AppError::DbError(e.to_string()))?;
+    txn.execute_unprepared("UPDATE refresh_tokens SET id = id WHERE 0")
+        .await
+        .map_err(|e| AppError::DbError(e.to_string()))?;
+    Ok(txn)
+}
+
 pub async fn count_admin_users(db: &impl ConnectionTrait) -> Result<u64, AppError> {
     use sea_orm::PaginatorTrait;
     admin_user::Entity::find()
@@ -1794,10 +1809,7 @@ pub async fn create_first_admin_user(
 ) -> Result<admin_user::Model, AppError> {
     use sea_orm::PaginatorTrait;
 
-    let txn = db
-        .begin()
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
+    let txn = begin_write(db).await?;
 
     let count = admin_user::Entity::find()
         .count(&txn)

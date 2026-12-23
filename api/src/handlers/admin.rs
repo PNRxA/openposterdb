@@ -796,8 +796,17 @@ async fn clear_kind(
     state: Arc<AppState>,
     image_type: cache::ImageType,
 ) -> Result<Json<PurgeKindResponse>, AppError> {
-    tokio::spawn(async move { run_clear_kind(&state, image_type).await })
-        .await
+    let task = tokio::spawn(async move {
+        let result = run_clear_kind(&state, image_type).await;
+        // Logged here because the client may be gone by now.
+        let kind = image_type.label();
+        match &result {
+            Ok(Json(cleared)) => tracing::info!(kind, meta_deleted = cleared.meta_deleted, "cleared cached images"),
+            Err(e) => tracing::error!(kind, error = %e, "failed to clear cached images"),
+        }
+        result
+    });
+    task.await
         .map_err(|e| AppError::Other(e.to_string()))?
 }
 
