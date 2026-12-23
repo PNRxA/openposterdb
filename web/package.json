@@ -17,6 +17,8 @@
     "format": "oxfmt src/"
   },
   "dependencies": {
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
     "@scalar/api-reference": "^1.48.7",
     "@tailwindcss/vite": "^4.2.1",
     "@tanstack/vue-query": "^5.92.9",

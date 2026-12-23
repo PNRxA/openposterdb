@@ -8,6 +8,7 @@ import ImageListView from '@/components/ImageListView.vue'
     kind="logo"
     :list-fn="adminApi.getLogos"
     :image-fn="adminApi.getLogoImage"
+    :thumb-fn="adminApi.getLogoThumb"
     :fetch-fn="adminApi.fetchLogo"
     :delete-fn="adminApi.purgeLogo"
     :clear-all-fn="adminApi.clearLogos"

@@ -26,8 +26,8 @@ watch(() => props.fetching, (now, was) => {
 </script>
 
 <template>
-  <Button variant="outline" size="sm" :disabled="fetching" @click="emit('refresh')">
-    <span class="relative size-4">
+  <Button variant="outline" :disabled="fetching" @click="emit('refresh')">
+    <span class="relative size-4.25">
       <Transition
         enter-active-class="transition duration-200 ease-out"
         enter-from-class="opacity-0 scale-50"
@@ -36,8 +36,8 @@ watch(() => props.fetching, (now, was) => {
         leave-from-class="opacity-100 scale-100"
         leave-to-class="opacity-0 scale-50"
       >
-        <Check v-if="showCheck" class="absolute inset-0 size-4 text-green-500" />
-        <RefreshCw v-else class="absolute inset-0 size-4" :class="{ 'animate-spin': fetching }" />
+        <Check v-if="showCheck" class="absolute inset-0 size-4 text-success" />
+        <RefreshCw v-else class="absolute inset-0 size-4.25" :class="{ 'animate-spin': fetching }" />
       </Transition>
     </span>
     Refresh

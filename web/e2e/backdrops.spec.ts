@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { mockImageList } from './helpers'
 
 test.describe('backdrops page', () => {
   test.beforeEach(async ({ page, request }) => {
@@ -12,20 +13,25 @@ test.describe('backdrops page', () => {
     await page.click('button[type="submit"]')
     await expect(page).toHaveURL(/\/admin/)
 
-    await page.click('text=Backdrops')
+    await page.getByRole('link', { name: /^Backdrops/ }).click()
     await expect(page).toHaveURL(/\/admin\/backdrops/)
   })
 
   test('shows table headers', async ({ page }) => {
-    await expect(page.locator('th:has-text("ID Type")')).toBeVisible()
-    await expect(page.locator('th:has-text("ID Value")')).toBeVisible()
-    await expect(page.locator('th:has-text("Release Date")')).toBeVisible()
-    await expect(page.locator('th:has-text("Last Updated")')).toBeVisible()
-    await expect(page.locator('th:has-text("Created")')).toBeVisible()
+    await mockImageList(page, 'backdrops', 60)
+    await page.reload()
+    for (const name of ['Backdrop', 'ID', 'Badges', 'Updated']) {
+      await expect(page.getByRole('columnheader', { name, exact: true })).toBeVisible()
+    }
+    // The remaining columns need a wider window.
+    await page.setViewportSize({ width: 1800, height: 900 })
+    for (const name of ['Type', 'Size', 'Release date', 'Created']) {
+      await expect(page.getByRole('columnheader', { name, exact: true })).toBeVisible()
+    }
   })
 
   test('shows backdrop count', async ({ page }) => {
-    await expect(page.getByText(/\d+ backdrops? total/)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('cached-total')).toHaveText(/^[\d,]+ cached$/, { timeout: 15_000 })
   })
 
   test('has refresh button', async ({ page }) => {
@@ -33,9 +39,29 @@ test.describe('backdrops page', () => {
   })
 
   test('has pagination controls', async ({ page }) => {
-    await expect(page.locator('button:has-text("Previous")')).toBeVisible()
-    await expect(page.locator('button:has-text("Next")')).toBeVisible()
-    await expect(page.locator('text=/Page \\d+ of \\d+/')).toBeVisible()
+    await mockImageList(page, 'backdrops', 60)
+    await page.reload()
+    await expect(page.getByText('1 to 50 of 60 backdrops')).toBeVisible()
+    await expect(page.getByText('Page 1 of 2')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+
+    await page.getByRole('button', { name: 'Next page' }).click()
+    await expect(page).toHaveURL(/page=2/)
+    await expect(page.getByText('51 to 60 of 60 backdrops')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Next page' })).toBeDisabled()
+
+    await page.goBack()
+    await expect(page.getByText('Page 1 of 2')).toBeVisible()
+  })
+
+  test('searching without matches offers to clear the filters', async ({ page }) => {
+    await page.getByLabel('Find an ID').fill('no-such-title')
+    await expect(page).toHaveURL(/q=no-such-title/)
+    await expect(page.getByText('No backdrops match these filters.')).toBeVisible()
+
+    await page.getByRole('button', { name: 'Clear filters' }).click()
+    await expect(page).toHaveURL(/\/admin\/backdrops$/)
+    await expect(page.getByLabel('Find an ID')).toHaveValue('')
   })
 
   test('has fetch button', async ({ page }) => {
@@ -44,10 +70,10 @@ test.describe('backdrops page', () => {
 
   test('fetch button opens modal with form', async ({ page }) => {
     await page.click('button:has-text("Fetch")')
-    await expect(page.getByText('Fetch Backdrop')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Fetch backdrop' })).toBeVisible()
     const modal = page.getByRole('dialog')
-    await expect(modal.getByText('ID Type')).toBeVisible()
-    await expect(modal.getByText('ID Value')).toBeVisible()
+    await expect(modal.getByText('ID type')).toBeVisible()
+    await expect(modal.getByText('ID value')).toBeVisible()
     await expect(modal.getByTestId('fetch-id-type-select')).toBeVisible()
     await expect(modal.locator('input[placeholder="e.g. tt1234567"]')).toBeVisible()
   })

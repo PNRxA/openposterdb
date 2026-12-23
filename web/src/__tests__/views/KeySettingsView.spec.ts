@@ -16,6 +16,7 @@ const mockAuthStore = {
 
 vi.mock('vue-router', () => ({
   useRouter: () => mockRouter,
+  useRoute: () => ({ query: {} }),
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -33,23 +34,21 @@ vi.mock('@/lib/api', () => ({
   selfApi: mockSelfApi,
 }))
 
+const mockForm = vi.hoisted(() => ({ isDefault: false, saving: false, reset: vi.fn() }))
+
 function mountView() {
   return mount(KeySettingsView, {
     global: {
       plugins: [createPinia()],
       stubs: {
-        Button: {
-          template: '<button @click="$emit(\'click\')"><slot /></button>',
-          props: ['disabled', 'variant', 'size'],
-        },
-        Input: {
-          template:
-            '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-          props: ['modelValue', 'type', 'placeholder'],
-        },
+        PublicHeader: { template: '<header><slot name="nav" /></header>' },
+        'router-link': { template: '<a><slot /></a>', props: ['to'] },
         RenderSettingsForm: {
           template: '<div data-testid="settings-form">RenderSettingsForm</div>',
           props: ['settings', 'uid', 'loadSettings', 'saveSettings', 'resetSettings'],
+          setup(_: unknown, { expose }: { expose: (exposed: object) => void }) {
+            expose(mockForm)
+          },
         },
       },
     },
@@ -84,6 +83,7 @@ describe('KeySettingsView', () => {
     vi.clearAllMocks()
     mockAuthStore.apiKey = 'test-key'
     mockAuthStore.apiKeyInfo = null
+    mockForm.isDefault = false
   })
 
   it('loads and displays key info and settings form', async () => {
@@ -115,7 +115,7 @@ describe('KeySettingsView', () => {
     expect(mockRouter.replace).toHaveBeenCalledWith('/login')
   })
 
-  it('logout button clears session and navigates to login', async () => {
+  it('sign out button clears session and navigates to login', async () => {
     mockSelfApi.getInfo.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve({ name: 'k', key_prefix: 'ab' }),
@@ -128,7 +128,7 @@ describe('KeySettingsView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const logoutBtn = wrapper.findAll('button').find((b) => b.text().includes('Logout'))
+    const logoutBtn = wrapper.findAll('button').find((b) => b.text() === 'Sign out')
     expect(logoutBtn).toBeDefined()
     await logoutBtn!.trigger('click')
 
@@ -136,7 +136,7 @@ describe('KeySettingsView', () => {
     expect(mockRouter.push).toHaveBeenCalledWith('/login')
   })
 
-  it('shows heading "Poster Settings"', async () => {
+  it('shows heading "Image settings"', async () => {
     mockSelfApi.getInfo.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve({ name: 'k', key_prefix: 'ab' }),
@@ -149,6 +149,46 @@ describe('KeySettingsView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.find('h1').text()).toContain('Image Settings')
+    expect(wrapper.find('h1').text()).toContain('Image settings')
+  })
+
+  function mockLoaded() {
+    mockSelfApi.getInfo.mockResolvedValue({ ok: true, json: () => Promise.resolve({ name: 'k', key_prefix: 'ab' }) })
+    mockSelfApi.getSettings.mockResolvedValue({ ok: true, json: () => Promise.resolve(sampleSettings) })
+  }
+
+  it('offers a reset when the key has settings of its own', async () => {
+    mockLoaded()
+    const wrapper = mountView()
+    await flushPromises()
+
+    const reset = wrapper.findAll('button').find((b) => b.text() === 'Reset to defaults')
+    await reset!.trigger('click')
+    expect(mockForm.reset).toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('Using defaults')
+  })
+
+  it('says "Using defaults" instead when it has none', async () => {
+    mockForm.isDefault = true
+    mockLoaded()
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Using defaults')
+    expect(wrapper.text()).not.toContain('Reset to defaults')
+  })
+
+  it('shows an error with a retry when the server cannot be reached', async () => {
+    mockSelfApi.getInfo.mockRejectedValue(new Error('offline'))
+    mockSelfApi.getSettings.mockRejectedValue(new Error('offline'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toContain('Failed to load settings')
+    expect(mockAuthStore.logoutApiKey).not.toHaveBeenCalled()
+
+    mockLoaded()
+    await wrapper.find('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="settings-form"]').exists()).toBe(true)
   })
 })

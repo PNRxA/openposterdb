@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Trash2, Loader2 } from 'lucide-vue-next'
 import { adminApi } from '@/lib/api'
+import { clearProblem, problemOf } from '@/components/images/operations'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,7 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-withDefaults(defineProps<{ size?: 'sm' | 'default' }>(), { size: 'sm' })
+withDefaults(defineProps<{ size?: 'sm' | 'default' }>(), { size: 'default' })
 const emit = defineEmits<{ cleared: [message: string] }>()
 
 const open = ref(false)
@@ -24,18 +25,17 @@ async function confirmClear() {
   try {
     const res = await adminApi.purgeAll()
     if (!res.ok) {
-      const text = await res.text()
-      try { error.value = JSON.parse(text).error || text } catch { error.value = text || `Error ${res.status}` }
+      error.value = clearProblem(await problemOf(res))
       return
     }
     const body = await res.json()
     const message = body.external_cache_only
       ? 'Cache metadata cleared. Images are served from an external CDN and could not be purged from here.'
-      : `Cache cleared — removed ${body.meta_deleted} cached image${body.meta_deleted === 1 ? '' : 's'}.`
+      : `Cache cleared — removed ${body.meta_deleted.toLocaleString()} cached image${body.meta_deleted === 1 ? '' : 's'}.`
     open.value = false
     emit('cleared', message)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Clear failed'
+    error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })
   } finally {
     loading.value = false
   }
@@ -48,8 +48,8 @@ function openDialog() {
 </script>
 
 <template>
-  <Button variant="outline" :size="size" class="text-destructive hover:text-destructive" @click="openDialog">
-    <Trash2 class="size-4 mr-1" />
+  <Button variant="destructive-outline" :size="size" @click="openDialog">
+    <Trash2 />
     Clear cache
   </Button>
 
@@ -59,7 +59,7 @@ function openDialog() {
         <DialogTitle>Clear cache</DialogTitle>
       </DialogHeader>
       <div class="space-y-4">
-        <p class="text-sm text-muted-foreground">
+        <p class="text-md text-muted-foreground">
           This removes every cached poster, logo, backdrop, and episode — rendered
           images, raw downloads, and in-memory caches. Images are regenerated on the
           next request, so the first load of each title will be slower.
@@ -68,7 +68,7 @@ function openDialog() {
         <div class="flex justify-end gap-2">
           <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
           <Button variant="destructive" :disabled="loading" @click="confirmClear">
-            <Loader2 v-if="loading" class="size-4 animate-spin mr-1" />
+            <Loader2 v-if="loading" class="animate-spin" />
             Clear cache
           </Button>
         </div>

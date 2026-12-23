@@ -19,7 +19,7 @@ describe('NotFoundView', () => {
 
   it('renders 404 heading', () => {
     const wrapper = mountView()
-    expect(wrapper.find('h1').text()).toBe('404')
+    expect(wrapper.find('h1').text()).toContain('404')
   })
 
   it('renders descriptive message', () => {

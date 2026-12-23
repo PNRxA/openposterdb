@@ -33,12 +33,12 @@ test.describe('API key login flow', () => {
     await page.goto('/login')
 
     // Switch to API key mode
-    await page.click('text=Sign in with API key instead')
+    await page.getByRole('radio', { name: 'API key' }).click()
     await page.fill('#apikey', apiKey)
     await page.click('button[type="submit"]')
 
     await expect(page).toHaveURL(/\/key-settings/)
-    await expect(page.locator('h1')).toContainText('Image Settings')
+    await expect(page.locator('h1')).toContainText('Image settings')
     await expect(page.locator('text=e2e-test-key')).toBeVisible()
   })
 
@@ -49,7 +49,7 @@ test.describe('API key login flow', () => {
     })
 
     await page.goto('/login')
-    await page.click('text=Sign in with API key instead')
+    await page.getByRole('radio', { name: 'API key' }).click()
     await page.fill('#apikey', 'totally-bogus-key')
     await page.click('button[type="submit"]')
 
@@ -69,12 +69,12 @@ test.describe('API key login flow', () => {
     await expect(page.locator('#password')).toBeVisible()
 
     // Switch to API key mode
-    await page.click('text=Sign in with API key instead')
+    await page.getByRole('radio', { name: 'API key' }).click()
     await expect(page.locator('#apikey')).toBeVisible()
     await expect(page.locator('#username')).not.toBeVisible()
 
     // Switch back
-    await page.click('text=Sign in as admin instead')
+    await page.getByRole('radio', { name: 'Admin' }).click()
     await expect(page.locator('#username')).toBeVisible()
     await expect(page.locator('#apikey')).not.toBeVisible()
   })
@@ -83,7 +83,7 @@ test.describe('API key login flow', () => {
     const apiKey = await createApiKey(request)
 
     await page.goto('/login')
-    await page.click('text=Sign in with API key instead')
+    await page.getByRole('radio', { name: 'API key' }).click()
     await page.fill('#apikey', apiKey)
     await page.click('button[type="submit"]')
     await expect(page).toHaveURL(/\/key-settings/)
@@ -97,12 +97,12 @@ test.describe('API key login flow', () => {
     const apiKey = await createApiKey(request)
 
     await page.goto('/login')
-    await page.click('text=Sign in with API key instead')
+    await page.getByRole('radio', { name: 'API key' }).click()
     await page.fill('#apikey', apiKey)
     await page.click('button[type="submit"]')
     await expect(page).toHaveURL(/\/key-settings/)
 
-    await page.click('button:has-text("Logout")')
+    await page.getByRole('button', { name: 'Sign out' }).click()
     await expect(page).toHaveURL(/\/login/)
   })
 })

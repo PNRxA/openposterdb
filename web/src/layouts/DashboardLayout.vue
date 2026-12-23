@@ -1,38 +1,26 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
-import {
-  SidebarProvider,
-  SidebarInset,
-  SidebarTrigger,
-} from '@/components/ui/sidebar'
-import { Separator } from '@/components/ui/separator'
-import { Button } from '@/components/ui/button'
-import { BookOpen } from 'lucide-vue-next'
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import AppSidebar from '@/components/AppSidebar.vue'
-import { useAuthStore } from '@/stores/auth'
+import AppTopBar from '@/components/AppTopBar.vue'
 
+/**
+ * Admin shell. Each page renders its own <PageHeader> first; the page scrolls
+ * with the document. This layout applies the page gutters and bottom space. A
+ * route with `meta: { fullBleed: true }` gets neither and pads itself with the
+ * `page-x` utility.
+ */
 const route = useRoute()
-const auth = useAuthStore()
 </script>
 
 <template>
   <SidebarProvider>
     <AppSidebar />
-    <SidebarInset>
-      <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4 pr-6">
-        <SidebarTrigger class="-ml-1" />
-        <Separator orientation="vertical" class="mr-2 !h-4" />
-        <span class="text-sm font-medium">{{ route.meta.title || route.name }}</span>
-        <Button v-if="auth.disablePublicPages" as-child variant="outline" size="sm" class="ml-auto">
-          <router-link to="/docs">
-            <BookOpen class="h-4 w-4" />
-            API Docs
-          </router-link>
-        </Button>
-      </header>
-      <main class="flex-1 p-6">
+    <div class="flex min-w-0 flex-1 flex-col">
+      <AppTopBar />
+      <SidebarInset :class="!route.meta.fullBleed && 'page-x pb-8'">
         <RouterView />
-      </main>
-    </SidebarInset>
+      </SidebarInset>
+    </div>
   </SidebarProvider>
 </template>

@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import RenderSettingsForm from '@/components/RenderSettingsForm.vue'
-import type { RenderSettings } from '@/components/RenderSettingsForm.vue'
-import { shadcnStubs, SelectStub } from '@/__tests__/stubs'
+import type { RenderSettings, SettingsTab } from '@/components/settings/model'
+import { shadcnStubs } from '@/__tests__/stubs'
 
 vi.mock('@/lib/api', () => ({}))
+
+const { Select, SelectTrigger, SelectValue, SelectItem } = shadcnStubs
+const SelectContent = { ...shadcnStubs.SelectContent, inheritAttrs: false }
+const stubs = { Select, SelectTrigger, SelectValue, SelectContent, SelectItem }
 
 const defaultSettings: RenderSettings = {
   image_source: 't',
@@ -67,369 +70,247 @@ function lastArg(call: unknown[]): unknown {
   return call[call.length - 1]
 }
 
-function mountForm(overrides: Partial<RenderSettings> = {}, fetchPreview = makeFetchPreview()) {
+type Props = InstanceType<typeof RenderSettingsForm>['$props']
+
+/** Every type has a tab unless `props` leaves its fetcher out with `undefined`. */
+function mountForm(
+  overrides: Partial<RenderSettings> = {},
+  props: Partial<Props> = {},
+  slots: Record<string, string> = {},
+) {
   const settings = { ...defaultSettings, ...overrides }
   return mount(RenderSettingsForm, {
     props: {
       settings,
       loadSettings: vi.fn().mockResolvedValue(settings),
       saveSettings: vi.fn().mockResolvedValue(null),
-      fetchPreview,
+      fetchPreview: makeFetchPreview(),
+      fetchLogoPreview: makeFetchPreview(),
+      fetchBackdropPreview: makeFetchPreview(),
+      fetchEpisodePreview: makeFetchPreview(),
+      ...props,
     },
-    global: {
-      plugins: [createPinia()],
-      stubs: shadcnStubs,
-    },
+    slots,
+    global: { stubs },
   })
+}
+
+const byId = (wrapper: VueWrapper, id: string) => wrapper.find(`[data-testid="${id}"]`)
+const isOn = (wrapper: VueWrapper, id: string) => byId(wrapper, id).attributes('aria-checked') === 'true'
+const status = (wrapper: VueWrapper) => byId(wrapper, 'save-status')
+const sourceOrder = (wrapper: VueWrapper) =>
+  wrapper.findAll('[data-source]').map((row) => row.attributes('data-source'))
+
+async function openTab(wrapper: VueWrapper, name: string) {
+  const trigger = wrapper.findAll('[role="tab"]').find((t) => t.text() === name)
+  await trigger!.trigger('mousedown', { button: 0 })
+  await flushPromises()
+}
+
+/** A promise settled by the test. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
 }
 
 describe('RenderSettingsForm', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
     vi.useFakeTimers()
+    let n = 0
+    URL.createObjectURL = vi.fn(() => `blob:preview-${++n}`)
+    URL.revokeObjectURL = vi.fn()
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('renders preview section', () => {
+  // --- Tabs ---
+
+  it('has a tab per image type plus General', () => {
     const wrapper = mountForm()
-    expect(wrapper.text()).toContain('Poster')
-    expect(wrapper.find('img[alt="Poster preview"]').exists()).toBe(true)
+    expect(wrapper.findAll('[role="tab"]').map((t) => t.text())).toEqual([
+      'General', 'Poster', 'Logo', 'Backdrop', 'Episode',
+    ])
   })
 
-  it('calls fetchPreview on mount', async () => {
+  it('leaves out the tab of a type without a preview fetcher', () => {
+    const wrapper = mountForm({}, { fetchEpisodePreview: undefined })
+    expect(wrapper.findAll('[role="tab"]').map((t) => t.text())).not.toContain('Episode')
+  })
+
+  it('shows the server slot on a Server tab of its own, without the preview', async () => {
+    const wrapper = mountForm({}, { tab: 'server' }, { server: '<p>server things</p>' })
+    expect(wrapper.text()).toContain('server things')
+    expect(wrapper.find('img[alt="Poster preview"]').element.closest('aside')!.parentElement!.style.display).toBe('none')
+  })
+
+  it('reports the chosen tab', async () => {
+    const wrapper = mountForm()
+    await openTab(wrapper, 'Logo')
+    expect(wrapper.emitted('update:tab')).toEqual([['logo']])
+  })
+
+  // --- Preview ---
+
+  it('previews the poster on the General tab', async () => {
     const fetchPreview = makeFetchPreview()
-    mountForm({}, fetchPreview)
+    const wrapper = mountForm({}, { fetchPreview })
     await flushPromises()
 
-    expect(fetchPreview).toHaveBeenCalledWith(3, 'mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert', 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
+    expect(wrapper.find('img[alt="Poster preview"]').attributes('src')).toContain('blob:')
+    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(3, 'mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert', 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
   })
 
   it('calls fetchPreview with correct params for custom settings', async () => {
     const fetchPreview = makeFetchPreview()
-    mountForm({ ratings_limit: 5, ratings_order: 'imdb,rt,tmdb' }, fetchPreview)
+    mountForm({ ratings_limit: 5, ratings_order: 'imdb,rt,tmdb', poster_position: 'l', poster_badge_direction: 'v' }, { fetchPreview })
     await flushPromises()
 
-    expect(fetchPreview).toHaveBeenCalledWith(5, expect.stringContaining('imdb'), expect.any(String), expect.any(String), expect.any(String), expect.any(String), expect.any(String), '', false, 'r', 'd', 'native', 'm')
+    expect(fetchPreview).toHaveBeenCalledWith(5, expect.stringMatching(/^imdb,rt,tmdb,/), 'l', 'h', 'i', 'v', 'm', '', false, 'r', 'd', 'native', 'm')
   })
 
-  it('sets preview src from blob after fetch', async () => {
-    const wrapper = mountForm()
-    await flushPromises()
-
-    const img = wrapper.find('img[alt="Poster preview"]')
-    const src = img.attributes('src')
-    expect(src).toBeTruthy()
-    expect(src).toContain('blob:')
-  })
-
-  it('updates preview when ratings_limit changes', async () => {
+  it('refreshes the preview once, after a pause in the edits', async () => {
     const fetchPreview = makeFetchPreview()
-    const wrapper = mountForm({}, fetchPreview)
+    const wrapper = mountForm({}, { fetchPreview, tab: 'poster' })
     await flushPromises()
     fetchPreview.mockClear()
 
-    // Change the limit
-    const limitInput = wrapper.find('input[type="number"]')
-    await limitInput.setValue(5)
+    await byId(wrapper, 'ratings-limit-increase').trigger('click')
+    vi.advanceTimersByTime(300)
+    await byId(wrapper, 'ratings-limit-increase').trigger('click')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(fetchPreview).not.toHaveBeenCalled()
 
-    // Advance past preview debounce timer
+    vi.advanceTimersByTime(200)
+    await flushPromises()
+    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(5, expect.any(String), 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview-1')
+  })
+
+  it('does not refresh the preview for a setting it does not show', async () => {
+    const fetchPreview = makeFetchPreview()
+    const wrapper = mountForm({}, { fetchPreview })
+    await flushPromises()
+    fetchPreview.mockClear()
+
+    await byId(wrapper, 'fanart').trigger('click')
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+    expect(fetchPreview).not.toHaveBeenCalled()
+  })
+
+  it('shows a spinner until the image has been drawn', async () => {
+    const wrapper = mountForm()
+    const img = wrapper.find<HTMLImageElement>('img[alt="Poster preview"]')
+    expect(wrapper.find('aside .animate-spin').exists()).toBe(true)
+    expect(img.element.style.display).toBe('none')
+
+    await flushPromises()
+    await img.trigger('load')
+    expect(wrapper.find('aside .animate-spin').exists()).toBe(false)
+    expect(img.element.style.display).toBe('')
+  })
+
+  it.each([
+    ['is refused', () => Promise.resolve({ ok: false })],
+    ['throws', () => Promise.reject(new Error('Network error'))],
+  ])('shows an error when the preview request %s', async (_, response) => {
+    const wrapper = mountForm({}, { fetchPreview: vi.fn(response) as never })
+    await flushPromises()
+
+    expect(wrapper.find('aside [role="alert"]').text()).toBe('Failed to load the preview')
+    expect(wrapper.find('aside .animate-spin').exists()).toBe(false)
+  })
+
+  it('ignores a preview that arrives after a newer one', async () => {
+    const slow = deferred<unknown>()
+    const fresh = await makeFetchPreview()()
+    const fetchPreview = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue(fresh)
+    const wrapper = mountForm({}, { fetchPreview: fetchPreview as never, tab: 'poster' })
+
+    await byId(wrapper, 'ratings-limit-increase').trigger('click')
     vi.advanceTimersByTime(500)
     await flushPromises()
-
-    expect(fetchPreview).toHaveBeenCalledWith(5, expect.any(String), expect.any(String), expect.any(String), expect.any(String), expect.any(String), expect.any(String), '', false, 'r', 'd', 'native', 'm')
-  })
-
-  it('shows loading state while preview loads', async () => {
-    // Use a fetch that never resolves to keep loading state
-    const fetchPreview = vi.fn().mockReturnValue(new Promise(() => {}))
-    const wrapper = mountForm({}, fetchPreview)
-
-    // previewLoading starts true on mount (updatePreview is called)
-    const spinner = wrapper.find('.animate-spin')
-    expect(spinner.exists()).toBe(true)
-
-    // Image should be hidden while loading (v-show)
     const img = wrapper.find('img[alt="Poster preview"]')
-    expect(img.isVisible()).toBe(false)
-  })
+    expect(img.attributes('src')).toBe('blob:preview-1')
 
-  it('hides loading spinner and shows image after successful fetch', async () => {
-    const wrapper = mountForm()
+    slow.resolve({ ok: false })
     await flushPromises()
-
-    // After fetch resolves, trigger image load
-    const img = wrapper.find('img[alt="Poster preview"]')
-    await img.trigger('load')
-    await flushPromises()
-
-    expect(wrapper.find('.animate-spin').exists()).toBe(false)
-    expect(img.isVisible()).toBe(true)
+    expect(img.attributes('src')).toBe('blob:preview-1')
+    expect(wrapper.find('aside [role="alert"]').exists()).toBe(false)
   })
 
-  it('shows error message when preview fetch fails', async () => {
-    const fetchPreview = vi.fn().mockResolvedValue({ ok: false })
-    const wrapper = mountForm({}, fetchPreview)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Failed')
-  })
-
-  it('shows error message when preview fetch throws', async () => {
-    const fetchPreview = vi.fn().mockRejectedValue(new Error('Network error'))
-    const wrapper = mountForm({}, fetchPreview)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Failed')
-  })
-
-  it('renders poster position dropdown', () => {
-    const wrapper = mountForm()
-    const select = wrapper.find('[data-testid="poster-position-select"]')
-    expect(select.exists()).toBe(true)
-  })
-
-  it('calls fetchPreview with posterPosition', async () => {
+  it('fetches each type when its tab opens, and not again until something it shows changes', async () => {
     const fetchPreview = makeFetchPreview()
-    mountForm({ poster_position: 'l' }, fetchPreview)
+    const fetchLogoPreview = makeFetchPreview()
+    const wrapper = mountForm({}, { fetchPreview, fetchLogoPreview })
     await flushPromises()
+    expect(fetchLogoPreview).not.toHaveBeenCalled()
 
-    expect(fetchPreview).toHaveBeenCalledWith(3, expect.any(String), 'l', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
+    await openTab(wrapper, 'Logo')
+    expect(fetchLogoPreview).toHaveBeenCalledTimes(1)
+    await openTab(wrapper, 'Poster')
+    await openTab(wrapper, 'Logo')
+    expect(fetchPreview).toHaveBeenCalledTimes(1)
+    expect(fetchLogoPreview).toHaveBeenCalledTimes(1)
+
+    // The rating order is on the General tab but shows on every type.
+    await openTab(wrapper, 'General')
+    await wrapper.find('[aria-label="Move IMDb up"]').trigger('click')
+    await openTab(wrapper, 'Logo')
+    expect(fetchLogoPreview).toHaveBeenCalledTimes(2)
   })
 
-  it('hides fanart checkbox when fanart_available is false', () => {
-    const wrapper = mountForm({ fanart_available: false })
-    expect(wrapper.find('[data-testid="fanart-checkbox"]').exists()).toBe(false)
-  })
-
-  it('shows fanart checkbox when fanart_available is true', () => {
-    const wrapper = mountForm({ fanart_available: true })
-    expect(wrapper.find('[data-testid="fanart-checkbox"]').exists()).toBe(true)
-  })
-
-  it('checks fanart checkbox when source is fanart', () => {
-    const wrapper = mountForm({ image_source: 'f' })
-    const checkbox = wrapper.find('[data-testid="fanart-checkbox"]')
-    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
-  })
-
-  it('language and textless are always enabled regardless of fanart checkbox', () => {
-    const wrapper = mountForm({ image_source: 't' })
-    expect((wrapper.find('[data-testid="textless-checkbox"]').element as HTMLInputElement).disabled).toBe(false)
-    expect((wrapper.find('[data-testid="lang-select"]').element as HTMLInputElement).disabled).toBe(false)
-  })
-
-  it('defaults language to en when lang is empty', async () => {
-    const saveSettings = vi.fn().mockResolvedValue(null)
-    const settings = { ...defaultSettings, image_source: 'f', lang: '' }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings,
-        fetchPreview: makeFetchPreview(),
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-
-    // Trigger auto-save by toggling textless to verify lang defaults to 'en'
-    await wrapper.find('[data-testid="textless-checkbox"]').setValue(true)
+  it('revokes the preview URLs when it goes away', async () => {
+    const wrapper = mountForm()
     await flushPromises()
+    await openTab(wrapper, 'Logo')
+    wrapper.unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
 
-    expect(saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ lang: 'en' }),
+  it.each([
+    ['poster', 'fetchPreview', 'xl'],
+    ['logo', 'fetchLogoPreview', 'l'],
+    ['backdrop', 'fetchBackdropPreview', 's'],
+    ['episode', 'fetchEpisodePreview', 'xs'],
+  ] as const)('previews the %s with its own font size', async (tab, fetcher, size) => {
+    const fetch = makeFetchPreview()
+    mountForm(
+      { poster_font_size: 'xl', logo_font_size: 'l', backdrop_font_size: 's', episode_font_size: 'xs' },
+      { tab, [fetcher]: fetch },
     )
-  })
-
-  it('renders badge direction dropdown', () => {
-    const wrapper = mountForm()
-    const select = wrapper.find('[data-testid="poster-badge-direction-select"]')
-    expect(select.exists()).toBe(true)
-  })
-
-  // --- Exclude ratings ---
-
-  it('renders an exclude checkbox for every rating source', () => {
-    const wrapper = mountForm()
-    for (const key of ['imdb', 'tmdb', 'rt', 'rta', 'mc', 'trakt', 'lb', 'mal', 'mdblist', 'ebert']) {
-      expect(wrapper.find(`[data-testid="exclude-${key}-checkbox"]`).exists()).toBe(true)
-    }
-  })
-
-  it('initializes exclude checkboxes from ratings_exclude', () => {
-    const wrapper = mountForm({ ratings_exclude: 'rt' })
-    expect((wrapper.find('[data-testid="exclude-rt-checkbox"]').element as HTMLInputElement).checked).toBe(true)
-    expect((wrapper.find('[data-testid="exclude-imdb-checkbox"]').element as HTMLInputElement).checked).toBe(false)
-  })
-
-  it('toggling an exclude checkbox auto-saves ratings_exclude', async () => {
-    const saveSettings = vi.fn().mockResolvedValue(null)
-    const settings = { ...defaultSettings, ratings_exclude: '' }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings,
-        fetchPreview: makeFetchPreview(),
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-
-    await wrapper.find('[data-testid="exclude-rt-checkbox"]').setValue(true)
     await flushPromises()
+    expect(lastArg(fetch.mock.calls[0]!)).toBe(size)
+  })
 
-    expect(saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ ratings_exclude: 'rt' }),
+  it('passes the logo settings to fetchLogoPreview', async () => {
+    const fetchLogoPreview = makeFetchPreview()
+    mountForm(
+      { logo_ratings_limit: 5, logo_badge_style: 'v', logo_label_style: 'o', logo_badge_size: 'l', logo_badge_shape: 's', logo_badge_background: 'n' },
+      { fetchLogoPreview, tab: 'logo' },
     )
-  })
-
-  it('calls fetchPreview with badge direction', async () => {
-    const fetchPreview = makeFetchPreview()
-    mountForm({ poster_badge_direction: 'v' }, fetchPreview)
     await flushPromises()
 
-    expect(fetchPreview).toHaveBeenCalledWith(3, expect.any(String), 'bc', 'h', 'i', 'v', 'm', '', false, 'r', 'd', 'native', 'm')
-  })
-
-  // --- Episode preview ---
-
-  it('renders episode section when fetchEpisodePreview is provided', () => {
-    const fetchEpisodePreview = makeFetchPreview()
-    const settings = { ...defaultSettings }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings: vi.fn().mockResolvedValue(null),
-        fetchPreview: makeFetchPreview(),
-        fetchEpisodePreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-    expect(wrapper.text()).toContain('Episode')
-    expect(wrapper.find('img[alt="Episode preview"]').exists()).toBe(true)
-  })
-
-  it('does not render episode section when fetchEpisodePreview is absent', () => {
-    const wrapper = mountForm()
-    expect(wrapper.find('img[alt="Episode preview"]').exists()).toBe(false)
-  })
-
-  it('calls fetchEpisodePreview on mount with episode settings', async () => {
-    const fetchEpisodePreview = makeFetchPreview()
-    const settings = { ...defaultSettings }
-    mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings: vi.fn().mockResolvedValue(null),
-        fetchPreview: makeFetchPreview(),
-        fetchEpisodePreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-    await flushPromises()
-
-    expect(fetchEpisodePreview).toHaveBeenCalledWith(
-      1, // episode_ratings_limit
+    expect(fetchLogoPreview).toHaveBeenCalledWith(
+      5, // logo_ratings_limit
       expect.any(String), // ratings_order
-      'v', // episode_badge_style
-      'o', // episode_label_style
-      'l', // episode_badge_size
-      'tr', // episode_position
-      'v', // episode_badge_direction
-      false, // episode_blur
+      'v', // logo_badge_style
+      'o', // logo_label_style
+      'l', // logo_badge_size
       '', // ratings_exclude
-      'r', // episode_badge_shape
-      'd', // episode_badge_background
-      'm', // episode_font_size
+      's', // logo_badge_shape
+      'n', // logo_badge_background
+      'm', // logo_font_size
     )
   })
 
-  it('renders episode position and blur controls', () => {
-    const fetchEpisodePreview = makeFetchPreview()
-    const settings = { ...defaultSettings }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings: vi.fn().mockResolvedValue(null),
-        fetchPreview: makeFetchPreview(),
-        fetchEpisodePreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-    expect(wrapper.find('[data-testid="episode-position-select"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="episode-badge-style-select"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="episode-badge-direction-select"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="episode-blur-checkbox"]').exists()).toBe(true)
-  })
-
-  // --- Backdrop edge inset ---
-
-  function mountWithBackdrop(
-    overrides: Partial<RenderSettings> = {},
-    fetchBackdropPreview = makeFetchPreview(),
-    saveSettings = vi.fn().mockResolvedValue(null),
-  ) {
-    const settings = { ...defaultSettings, ...overrides }
-    return mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings,
-        fetchPreview: makeFetchPreview(),
-        fetchBackdropPreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-  }
-
-  it('shows both edge-inset inputs for a corner backdrop position', () => {
-    const wrapper = mountWithBackdrop({ backdrop_position: 'tr' })
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-x"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-y"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Space from top')
-    expect(wrapper.text()).toContain('Space from right')
-  })
-
-  it('shows only the vertical edge-inset input for a top-center position', () => {
-    const wrapper = mountWithBackdrop({ backdrop_position: 'tc' })
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-x"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-y"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Space from top')
-  })
-
-  it('shows only the horizontal edge-inset input for a right position', () => {
-    const wrapper = mountWithBackdrop({ backdrop_position: 'r' })
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-x"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="backdrop-edge-inset-y"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Space from right')
-  })
-
-  it('passes edge insets to fetchBackdropPreview', async () => {
+  it('passes the backdrop settings to fetchBackdropPreview', async () => {
     const fetchBackdropPreview = makeFetchPreview()
-    mountWithBackdrop({ backdrop_position: 'tr', backdrop_edge_inset_x: 12, backdrop_edge_inset_y: 7 }, fetchBackdropPreview)
+    mountForm({ backdrop_edge_inset_x: 12, backdrop_edge_inset_y: 7 }, { fetchBackdropPreview, tab: 'backdrop' })
     await flushPromises()
 
     expect(fetchBackdropPreview).toHaveBeenCalledWith(
@@ -449,82 +330,128 @@ describe('RenderSettingsForm', () => {
     )
   })
 
-  it('editing a backdrop edge inset auto-saves the new value', async () => {
-    const saveSettings = vi.fn().mockResolvedValue(null)
-    const wrapper = mountWithBackdrop({ backdrop_position: 'tr' }, makeFetchPreview(), saveSettings)
-
-    await wrapper.find('[data-testid="backdrop-edge-inset-y"]').setValue(15)
+  it('passes the episode settings to fetchEpisodePreview', async () => {
+    const fetchEpisodePreview = makeFetchPreview()
+    mountForm({}, { fetchEpisodePreview, tab: 'episode' })
     await flushPromises()
 
-    expect(saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ backdrop_edge_inset_y: 15 }),
+    expect(fetchEpisodePreview).toHaveBeenCalledWith(
+      1, // episode_ratings_limit
+      expect.any(String), // ratings_order
+      'v', // episode_badge_style
+      'o', // episode_label_style
+      'l', // episode_badge_size
+      'tr', // episode_position
+      'v', // episode_badge_direction
+      false, // episode_blur
+      '', // ratings_exclude
+      'r', // episode_badge_shape
+      'd', // episode_badge_background
+      'm', // episode_font_size
     )
   })
 
-  // --- Font size ---
+  // --- General ---
 
-  it('renders a font size control for every image type', () => {
-    const settings = { ...defaultSettings }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings: vi.fn().mockResolvedValue(null),
-        fetchPreview: makeFetchPreview(),
-        fetchLogoPreview: makeFetchPreview(),
-        fetchBackdropPreview: makeFetchPreview(),
-        fetchEpisodePreview: makeFetchPreview(),
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
-    for (const kind of ['poster', 'logo', 'backdrop', 'episode']) {
-      expect(wrapper.find(`[data-testid="${kind}-font-size-select"]`).exists()).toBe(true)
-    }
-    expect(wrapper.text()).toContain('Font size')
+  it.each([true, false])('offers Fanart.tv only when available (%s)', (fanart_available) => {
+    expect(byId(mountForm({ fanart_available }), 'fanart').exists()).toBe(fanart_available)
   })
 
-  it('passes per-type font sizes to every preview fetcher', async () => {
-    const fetchPreview = makeFetchPreview()
-    const fetchLogoPreview = makeFetchPreview()
-    const fetchBackdropPreview = makeFetchPreview()
-    const fetchEpisodePreview = makeFetchPreview()
-    const settings = {
-      ...defaultSettings,
-      poster_font_size: 'xl',
-      logo_font_size: 'l',
-      backdrop_font_size: 's',
-      episode_font_size: 'xs',
-    }
-    mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings: vi.fn().mockResolvedValue(null),
-        fetchPreview,
-        fetchLogoPreview,
-        fetchBackdropPreview,
-        fetchEpisodePreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
+  it('switches Fanart.tv on when it is the source', () => {
+    expect(isOn(mountForm({ image_source: 'f' }), 'fanart')).toBe(true)
+    expect(isOn(mountForm({ image_source: 't' }), 'fanart')).toBe(false)
+  })
+
+  it('language and textless are always enabled regardless of Fanart.tv', async () => {
+    const wrapper = mountForm({ image_source: 't' })
+    expect(byId(wrapper, 'lang-select').attributes('disabled')).toBeUndefined()
+    await openTab(wrapper, 'Poster')
+    expect(byId(wrapper, 'textless').attributes('disabled')).toBeUndefined()
+  })
+
+  it('defaults language to en when lang is empty', async () => {
+    const wrapper = mountForm({ image_source: 'f', lang: '' }, { tab: 'poster' })
+    await byId(wrapper, 'textless').trigger('click')
     await flushPromises()
 
-    expect(lastArg(fetchPreview.mock.calls[0]!)).toBe('xl')
-    expect(lastArg(fetchLogoPreview.mock.calls[0]!)).toBe('l')
-    expect(lastArg(fetchBackdropPreview.mock.calls[0]!)).toBe('s')
-    expect(lastArg(fetchEpisodePreview.mock.calls[0]!)).toBe('xs')
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ lang: 'en', textless: true }))
   })
 
-  it('defaults a missing font size to medium', async () => {
-    // Settings from a server that predates the font-size fields. Mount directly
-    // (not via mountForm, whose merge with defaultSettings would put 'm' back)
-    // so the form's own fallback is what supplies the value.
+  it('has a switch for every rating source, off for the excluded ones', () => {
+    const wrapper = mountForm({ ratings_exclude: 'rt' })
+    for (const key of ['imdb', 'tmdb', 'rt', 'rta', 'mc', 'trakt', 'lb', 'mal', 'mdblist', 'ebert']) {
+      expect(isOn(wrapper, `source-${key}`)).toBe(key !== 'rt')
+    }
+  })
+
+  it('switching a source off auto-saves ratings_exclude', async () => {
+    const wrapper = mountForm()
+    await byId(wrapper, 'source-rt').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ ratings_exclude: 'rt' }))
+  })
+
+  it('moving a source auto-saves ratings_order', async () => {
+    const wrapper = mountForm()
+    expect(wrapper.find('[aria-label="Move MyAnimeList up"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[aria-label="Move IMDb up"]').trigger('click')
+    await flushPromises()
+
+    expect(sourceOrder(wrapper).slice(0, 3)).toEqual(['imdb', 'mal', 'lb'])
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(
+      expect.objectContaining({ ratings_order: 'imdb,mal,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert' }),
+    )
+    expect(wrapper.text()).toContain('IMDb, position 1 of 10')
+  })
+
+  // --- Per type ---
+
+  it.each<[SettingsTab, string[]]>([
+    ['poster', ['poster-position', 'poster-badge-direction', 'poster-badge-style', 'poster-badge-split', 'ratings-limit', 'poster-fit', 'textless']],
+    ['logo', ['logo-badge-style', 'logo-ratings-limit']],
+    ['backdrop', ['backdrop-position', 'backdrop-badge-direction', 'backdrop-badge-style', 'backdrop-ratings-limit']],
+    ['episode', ['episode-position', 'episode-badge-direction', 'episode-badge-style', 'episode-ratings-limit', 'episode-blur']],
+  ])('has every %s control', (tab, ids) => {
+    const wrapper = mountForm({}, { tab })
+    const shared = ['label-style', 'badge-size', 'font-size', 'badge-shape', 'badge-background'].map((f) => `${tab}-${f}`)
+    expect([...ids, ...shared].filter((id) => !byId(wrapper, id).exists())).toEqual([])
+  })
+
+  it('locks the badge style while the shape is pill', async () => {
+    const wrapper = mountForm({ logo_badge_shape: 'p' }, { tab: 'logo' })
+    expect(byId(wrapper, 'logo-badge-style-v').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Pills always render horizontally.')
+
+    await byId(wrapper, 'logo-badge-shape-r').trigger('click')
+    expect(byId(wrapper, 'logo-badge-style-v').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([
+    ['tr', ['Space from top', 'Space from right']],
+    ['bl', ['Space from bottom', 'Space from left']],
+    ['tc', ['Space from top']],
+    ['r', ['Space from right']],
+  ])('offers the edge insets that apply at position %s', (backdrop_position, labels) => {
+    const wrapper = mountForm({ backdrop_position }, { tab: 'backdrop' })
+    expect(wrapper.findAll('label').map((l) => l.text()).filter((t) => t.startsWith('Space'))).toEqual(labels)
+  })
+
+  it('editing a backdrop edge inset auto-saves the new value', async () => {
+    const wrapper = mountForm({}, { tab: 'backdrop' })
+    await byId(wrapper, 'backdrop-edge-inset-y').setValue(15)
+    await flushPromises()
+
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ backdrop_edge_inset_y: 15 }))
+  })
+
+  it('makes input ids unique with uid', () => {
+    const wrapper = mountForm({}, { tab: 'poster', uid: 'self' })
+    expect(wrapper.find('input#ratings-limit-self').exists()).toBe(true)
+    expect(wrapper.find('label[for="ratings-limit-self"]').exists()).toBe(true)
+  })
+
+  it('fills fields an older server does not send', async () => {
     const {
       poster_font_size: _p,
       logo_font_size: _l,
@@ -532,39 +459,14 @@ describe('RenderSettingsForm', () => {
       episode_font_size: _e,
       ...legacy
     } = defaultSettings
-    const settings = legacy as RenderSettings
-    expect('poster_font_size' in settings).toBe(false)
     const fetchPreview = makeFetchPreview()
-    const fetchLogoPreview = makeFetchPreview()
-    const fetchBackdropPreview = makeFetchPreview()
-    const fetchEpisodePreview = makeFetchPreview()
-    const saveSettings = vi.fn().mockResolvedValue(null)
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings,
-        fetchPreview,
-        fetchLogoPreview,
-        fetchBackdropPreview,
-        fetchEpisodePreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
-    })
+    const wrapper = mountForm({}, { settings: legacy as RenderSettings, fetchPreview, tab: 'poster' })
     await flushPromises()
-
     expect(lastArg(fetchPreview.mock.calls[0]!)).toBe('m')
-    expect(lastArg(fetchLogoPreview.mock.calls[0]!)).toBe('m')
-    expect(lastArg(fetchBackdropPreview.mock.calls[0]!)).toBe('m')
-    expect(lastArg(fetchEpisodePreview.mock.calls[0]!)).toBe('m')
 
-    // Any edit triggers an auto-save; the saved payload carries 'm' too.
-    await wrapper.find('[data-testid="textless-checkbox"]').setValue(true)
+    await byId(wrapper, 'textless').trigger('click')
     await flushPromises()
-    expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({
       poster_font_size: 'm',
       logo_font_size: 'm',
       backdrop_font_size: 'm',
@@ -572,37 +474,111 @@ describe('RenderSettingsForm', () => {
     }))
   })
 
-  it('changing the font size auto-saves it and refreshes the preview', async () => {
-    const saveSettings = vi.fn().mockResolvedValue(null)
+  // --- Saving ---
+
+  it('saves an edit with every other setting unchanged and no read-only fields', async () => {
+    const wrapper = mountForm({}, { tab: 'poster' })
+    await flushPromises()
+    expect(wrapper.props('saveSettings')).not.toHaveBeenCalled()
+
+    await byId(wrapper, 'poster-font-size-l').trigger('click')
+    await flushPromises()
+
+    const { fanart_available: _, ...saved } = defaultSettings
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledExactlyOnceWith({
+      ...saved,
+      ratings_order: `${saved.ratings_order},mdblist,ebert`,
+      poster_font_size: 'l',
+    })
+    expect(status(wrapper).text()).toBe('Saved')
+  })
+
+  it('sends edits made during a save together in one more, and keeps them on screen', async () => {
+    const first = deferred<string | null>()
+    let stored: RenderSettings = { ...defaultSettings }
+    const saveSettings = vi.fn(async (s) => {
+      if (saveSettings.mock.calls.length === 1) await first.promise
+      stored = { ...stored, ...s }
+      return null
+    })
+    const wrapper = mountForm({}, { tab: 'poster', saveSettings, loadSettings: async () => ({ ...stored }) })
+
+    await byId(wrapper, 'textless').trigger('click')
+    expect(status(wrapper).attributes('data-status')).toBe('saving')
+    await byId(wrapper, 'poster-font-size-l').trigger('click')
+    // A tab switch must not lose them either.
+    await openTab(wrapper, 'Logo')
+    await byId(wrapper, 'logo-badge-size-xl').trigger('click')
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+
+    first.resolve(null)
+    await flushPromises()
+    expect(saveSettings).toHaveBeenCalledTimes(2)
+    expect(saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ textless: true, poster_font_size: 'l', logo_badge_size: 'xl' }),
+    )
+    expect(isOn(wrapper, 'logo-badge-size-xl')).toBe(true)
+    expect(status(wrapper).attributes('data-status')).toBe('saved')
+  })
+
+  it('goes back to the saved value and says why when a save fails', async () => {
     const fetchPreview = makeFetchPreview()
-    const settings = { ...defaultSettings }
-    const wrapper = mount(RenderSettingsForm, {
-      props: {
-        settings,
-        loadSettings: vi.fn().mockResolvedValue(settings),
-        saveSettings,
-        fetchPreview,
-      },
-      global: {
-        plugins: [createPinia()],
-        stubs: shadcnStubs,
-      },
+    const wrapper = mountForm({}, {
+      tab: 'poster',
+      fetchPreview,
+      saveSettings: vi.fn().mockResolvedValue('Invalid font size'),
     })
     await flushPromises()
-    fetchPreview.mockClear()
 
-    // Emit on the Select stub that wraps the poster font-size trigger.
-    const select = wrapper
-      .findAllComponents(SelectStub)
-      .find(c => c.find('[data-testid="poster-font-size-select"]').exists())
-    expect(select).toBeTruthy()
-    select!.vm.$emit('update:modelValue', 'l')
+    await byId(wrapper, 'poster-font-size-l').trigger('click')
+    await flushPromises()
+    expect(status(wrapper).text()).toBe('Invalid font size')
+    expect(isOn(wrapper, 'poster-font-size-m')).toBe(true)
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when the save request itself fails', async () => {
+    const wrapper = mountForm({}, { saveSettings: vi.fn().mockRejectedValue(new Error('offline')) })
+    await byId(wrapper, 'fanart').trigger('click')
+    await flushPromises()
+    expect(status(wrapper).text()).toBe('Failed to save')
+    expect(isOn(wrapper, 'fanart')).toBe(false)
+  })
+
+  it('takes over refreshed settings without saving them back', async () => {
+    const wrapper = mountForm()
+    await wrapper.setProps({ settings: { ...defaultSettings, image_source: 'f' } })
+    await flushPromises()
+    expect(isOn(wrapper, 'fanart')).toBe(true)
+    expect(wrapper.props('saveSettings')).not.toHaveBeenCalled()
+  })
+
+  it('reset shows the defaults and refreshes the preview without saving', async () => {
+    const fetchPreview = makeFetchPreview()
+    const wrapper = mountForm({ ratings_limit: 7, is_default: false }, {
+      tab: 'poster',
+      fetchPreview,
+      resetSettings: vi.fn().mockResolvedValue(true),
+      loadSettings: vi.fn().mockResolvedValue({ ...defaultSettings, is_default: true }),
+    })
+    await flushPromises()
+    expect(wrapper.vm.isDefault).toBe(false)
+
+    await wrapper.vm.reset()
+    vi.advanceTimersByTime(500)
     await flushPromises()
 
-    expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ poster_font_size: 'l', logo_font_size: 'm' }))
-    vi.advanceTimersByTime(600)
+    expect(wrapper.vm.isDefault).toBe(true)
+    expect((byId(wrapper, 'ratings-limit').element as HTMLInputElement).value).toBe('3')
+    expect(fetchPreview.mock.lastCall![0]).toBe(3)
+    expect(wrapper.props('saveSettings')).not.toHaveBeenCalled()
+  })
+
+  it('a failed reset keeps the settings', async () => {
+    const wrapper = mountForm({ ratings_limit: 7 }, { tab: 'poster', resetSettings: vi.fn().mockResolvedValue(false) })
+    await wrapper.vm.reset()
     await flushPromises()
-    expect(fetchPreview).toHaveBeenCalled()
-    expect(lastArg(fetchPreview.mock.calls[fetchPreview.mock.calls.length - 1]!)).toBe('l')
+    expect(status(wrapper).text()).toBe('Failed to reset')
+    expect((byId(wrapper, 'ratings-limit').element as HTMLInputElement).value).toBe('7')
   })
 })

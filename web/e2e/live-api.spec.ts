@@ -9,7 +9,7 @@ import { test, expect } from '@playwright/test'
 
 // The Shawshank Redemption — stable, well-known title
 const TEST_IMDB_ID = 'tt0111161'
-const TEST_TMDB_ID = '278'
+const TEST_TMDB_ID = 'movie-278'
 
 /** Set up admin, create an API key, return raw key + admin JWT. */
 async function setupAdminAndKey(request: any): Promise<{ apiKey: string; jwt: string }> {
@@ -372,7 +372,7 @@ test.describe('live API - UI poster fetch', () => {
 
     // Use Fetch button to fetch a poster
     await page.click('button:has-text("Fetch")')
-    await expect(page.getByText('Fetch Poster')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Fetch poster' })).toBeVisible()
 
     // Fill in IMDb ID (The Dark Knight — different from other tests)
     const modal = page.getByRole('dialog')
@@ -382,8 +382,8 @@ test.describe('live API - UI poster fetch', () => {
     await submitButton.click()
 
     // After fetch, a preview dialog opens — wait for it then close it
-    const previewDialog = page.locator('[role="dialog"][data-state="open"]')
-    await expect(previewDialog).toBeVisible({ timeout: 60_000 })
+    const previewDialog = page.getByRole('dialog', { name: 'imdb/tt0468569' })
+    await expect(previewDialog.locator('img')).toBeVisible({ timeout: 60_000 })
     await page.keyboard.press('Escape')
     await expect(previewDialog).not.toBeVisible({ timeout: 15_000 })
 

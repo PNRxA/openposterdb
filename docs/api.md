@@ -5,6 +5,7 @@ OpenPosterDB is a drop-in replacement for [RPDB](https://ratingposterdb.com) —
 - [Endpoints](#endpoints)
 - [Common parameters](#common-parameters)
 - [Image sizes](#image-sizes)
+- [Admin: cached images](#admin-cached-images)
 
 ## Endpoints
 
@@ -59,7 +60,7 @@ GET /{api_key}/isValid
 - Returns `200 OK` if the API key is valid, `401 Unauthorized` otherwise
 - Compatible with RPDB integrations that validate keys before use
 
-Management endpoints (auth, keys, settings) are under `/api/` and return JSON.
+Management endpoints (auth, keys, settings) are under `/api/` and return JSON. The ones for browsing the image cache are described under [Admin: cached images](#admin-cached-images).
 
 ## Common parameters
 
@@ -130,3 +131,42 @@ Heights are representative for a standard ~2:3 source under the default `native`
 | `very-large` / `verylarge` | 1920 × 1080 |
 
 `small` is only valid for backdrops and episodes — requesting it for posters or logos returns `400 Bad Request`. `verylarge` is accepted as an alias for `very-large` for RPDB compatibility.
+
+## Admin: cached images
+
+These endpoints need an admin session (`Authorization: Bearer {token}`). For purging, see [Clearing the cache](architecture.md#clearing-the-cache).
+
+### List
+
+```
+GET /api/admin/{posters|logos|backdrops|episodes}
+```
+
+Returns `{ items, total, page, page_size }`. Each item has `cache_key`, `release_date`, `created_at` and `updated_at`. All parameters are optional and can be combined; `total` counts every image that matches the filters.
+
+- `?page={n}` / `?page_size={1-100}`: defaults `1` and `50`
+- `?q={text}`: part of the title ID, case-insensitive, up to 64 characters. Matches only the ID itself (e.g. `tt0111161`, `movie-278`), not the ID type or the render settings in the cache key. `%` and `_` have no special meaning
+- `?id_type={imdb|tmdb|tvdb}`
+- `?size={small|medium|large|very-large}`: rendered image size. Images cached by versions that predate image sizes have no recorded size and match none of these
+- `?updated_within={1|7|30|90}`: updated in the last given number of days
+- `?sort={created|updated}`: default `created`
+- `?order={asc|desc}`: default `desc`
+
+An unsupported value returns `400 Bad Request`.
+
+### Image
+
+```
+GET /api/admin/{posters|episodes}/{id_type}/{cache_value}/image
+GET /api/admin/{logos|backdrops}/{id_type}/{cache_value}
+```
+
+Returns the cached file. `{id_type}/{cache_value}` is an item's `cache_key`. With `?thumb=true`, returns a rendition at most 360px wide with the same aspect ratio: PNG with transparency for logos, JPEG for the rest. Smaller images are not enlarged. Returns `404` when the file is missing, or when a thumbnail is requested and the file cannot be decoded.
+
+### Stats
+
+```
+GET /api/admin/stats
+```
+
+Returns the number of cached images (`total_images`, and per type `total_posters`, `total_logos`, `total_backdrops`, `total_episodes`), the number of API keys, and in-memory cache figures.

@@ -28,7 +28,11 @@ function makeDefaults(overrides: Partial<FreeKeyDefaults> = {}): FreeKeyDefaults
     backdrop_edge_inset_x: 0, backdrop_edge_inset_y: 0,
     episode_ratings_limit: 3, episode_badge_style: 'v', episode_label_style: 'o',
     episode_badge_size: 'm', episode_position: 'bc', episode_badge_direction: 'd',
-    episode_blur: false, poster_fit: 'native', ...overrides,
+    episode_blur: false, poster_fit: 'native',
+    poster_badge_shape: 'r', logo_badge_shape: 'r', backdrop_badge_shape: 'r', episode_badge_shape: 'r',
+    poster_badge_background: 'd', logo_badge_background: 'd', backdrop_badge_background: 'd', episode_badge_background: 'd',
+    poster_font_size: 'm', logo_font_size: 'm', backdrop_font_size: 'm', episode_font_size: 'm',
+    ...overrides,
   }
 }
 
@@ -68,7 +72,7 @@ describe('FreeApiKeyCard trigger display across image-type switches', () => {
   it('clears a chosen position override from the trigger when switching type', async () => {
     const wrapper = mountReal()
     await flushPromises()
-    expect(triggerText(wrapper, 'free-image-position')).toBe('Position: default (Bottom Center)')
+    expect(triggerText(wrapper, 'free-image-position')).toBe('Default (Bottom Center)')
 
     await setSelect(wrapper, 'free-image-position', 'tr')
     expect(triggerText(wrapper, 'free-image-position')).toBe('Top Right')
@@ -83,29 +87,29 @@ describe('FreeApiKeyCard trigger display across image-type switches', () => {
     // across this switch, so this guards the reka-ui stale-text path specifically.
     const wrapper = mountReal()
     await flushPromises()
-    expect(triggerText(wrapper, 'free-image-position')).toBe('Position: default (Bottom Center)')
+    expect(triggerText(wrapper, 'free-image-position')).toBe('Default (Bottom Center)')
 
     await setSelect(wrapper, 'free-image-type', 'backdrop')
-    expect(triggerText(wrapper, 'free-image-position')).toBe('Position: default (Top Center)')
+    expect(triggerText(wrapper, 'free-image-position')).toBe('Default (Top Center)')
 
     await setSelect(wrapper, 'free-image-type', 'poster')
-    expect(triggerText(wrapper, 'free-image-position')).toBe('Position: default (Bottom Center)')
+    expect(triggerText(wrapper, 'free-image-position')).toBe('Default (Bottom Center)')
   })
 
   it('updates the badge-style default annotation per type', async () => {
     // poster_badge_style=v (Vertical), backdrop_badge_style=h (Horizontal)
     const wrapper = mountReal()
     await flushPromises()
-    expect(triggerText(wrapper, 'free-badge-style')).toBe('Badge style: default (Vertical)')
+    expect(triggerText(wrapper, 'free-badge-style')).toBe('Default (Vertical)')
 
     await setSelect(wrapper, 'free-image-type', 'backdrop')
-    expect(triggerText(wrapper, 'free-badge-style')).toBe('Badge style: default (Horizontal)')
+    expect(triggerText(wrapper, 'free-badge-style')).toBe('Default (Horizontal)')
   })
 
   it('reflects the poster fit default annotation', async () => {
     const wrapper = mountReal(makeDefaults({ poster_fit: 'cover' }))
     await flushPromises()
-    expect(triggerText(wrapper, 'free-fit')).toBe('Fit: default (Crop to 2:3)')
+    expect(triggerText(wrapper, 'free-fit')).toBe('Default (Crop to 2:3)')
   })
 
   it('reflects the server default annotation once defaults load after mount', async () => {
@@ -114,10 +118,10 @@ describe('FreeApiKeyCard trigger display across image-type switches', () => {
     // appears on the closed trigger without any user interaction.
     const wrapper = mountReal(null)
     await flushPromises()
-    expect(triggerText(wrapper, 'free-badge-style')).toBe('Badge style: default')
+    expect(triggerText(wrapper, 'free-badge-style')).toBe('Default')
 
     useAuthStore().freeKeyDefaults = makeDefaults({ poster_badge_style: 'h' })
     await flushPromises()
-    expect(triggerText(wrapper, 'free-badge-style')).toBe('Badge style: default (Horizontal)')
+    expect(triggerText(wrapper, 'free-badge-style')).toBe('Default (Horizontal)')
   })
 })

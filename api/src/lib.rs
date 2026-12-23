@@ -72,6 +72,8 @@ pub struct AppState {
     /// In-memory cache for `available_ratings` SQLite lookups.
     /// Avoids hitting the database on every image request when the entry is already known.
     pub available_ratings_cache: moka::future::Cache<String, Option<String>>,
+    /// Purged titles waiting for their leftover files to be removed.
+    pub title_sweeps: Arc<cache::TitleSweeps>,
 }
 
 impl AppState {
@@ -294,6 +296,12 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_image_meta_type_created ON image_meta(image_type, created_at DESC)",
+        "already exists",
+    ),
+    (
+        // Serves the admin image lists: `sort=updated` in either direction, and
+        // counting with filters on the key or `updated_at`, from the index alone.
+        "CREATE INDEX IF NOT EXISTS idx_image_meta_type_updated ON image_meta(image_type, updated_at DESC, cache_key)",
         "already exists",
     ),
     (

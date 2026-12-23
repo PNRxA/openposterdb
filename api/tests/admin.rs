@@ -36,6 +36,10 @@ async fn stats_returns_counts() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
     assert_eq!(json["total_images"], 0);
+    assert_eq!(json["total_posters"], 0);
+    assert_eq!(json["total_logos"], 0);
+    assert_eq!(json["total_backdrops"], 0);
+    assert_eq!(json["total_episodes"], 0);
     assert_eq!(json["total_api_keys"], 0);
     assert!(json["mem_cache_entries"].is_number());
     assert!(json["id_cache_entries"].is_number());
@@ -98,6 +102,27 @@ async fn list_posters_default_pagination() {
 
     assert_eq!(json["page"], 1);
     assert_eq!(json["page_size"], 50);
+}
+
+#[tokio::test]
+async fn list_page_too_large_for_an_offset_is_empty() {
+    let (app, _state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+
+    for page_size in [1, 50, 100] {
+        let req = Request::builder()
+            .uri(format!("/api/admin/posters?page={}&page_size={page_size}", u64::MAX))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["items"].as_array().unwrap().len(), 0);
+    }
 }
 
 #[tokio::test]
@@ -787,6 +812,85 @@ async fn purge_poster_clears_all_layers_and_spares_siblings() {
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 
+/// Files are found through their rows; one without a row goes in the background sweep.
+#[tokio::test]
+async fn purge_title_removes_files_without_a_row_in_the_background() {
+    use openposterdb_api::cache::{self, ImageType, MemCacheEntry};
+    use openposterdb_api::entity::image_meta;
+    use sea_orm::{EntityTrait, Set};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_string_lossy().to_string();
+    let (app, state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    let path = |value: &str| cache::typed_cache_path(&cache_dir, ImageType::Poster, "imdb", value).unwrap();
+    for value in ["tt1@i.zm", "tt1@legacy", "tt1_t_de@orphan", "tt2@orphan", "tt12@orphan", "tt3@orphan"] {
+        cache::write(&path(value), b"old").await.unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(path(value)).unwrap().set_modified(hour_ago).unwrap();
+    }
+    cache::upsert_meta_db(&state.db, "imdb/tt1@i.zm", None, ImageType::Poster).await.unwrap();
+    // From before the `image_type` column, whose default matches no kind.
+    image_meta::Entity::insert(image_meta::ActiveModel {
+        cache_key: Set("imdb/tt1@legacy".into()),
+        release_date: Set(None),
+        image_type: Set("poster".into()),
+        created_at: Set(1),
+        updated_at: Set(1),
+    })
+    .exec(&state.db)
+    .await
+    .unwrap();
+
+    let purge = async |title: &str| {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/admin/posters/imdb/{title}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+    let json = purge("tt1").await;
+    assert_eq!(json["files_deleted"], 2);
+    assert_eq!(json["meta_deleted"], 1);
+    assert!(!path("tt1@i.zm").exists());
+    assert!(!path("tt1@legacy").exists());
+    purge("tt2").await; // joins the sweep already scheduled
+
+    // Before the sweep, a leftover gets into memory and the purged one is rendered again.
+    let orphan_key = "imdb/tt1_t_de@orphan";
+    let entry = MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() };
+    state.image_mem_cache.insert(orphan_key.into(), entry).await;
+    state.title_sweeps.write(&path("tt1@i.zm"), "new".into()).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path("tt1_t_de@orphan").exists() || path("tt2@orphan").exists() || state.image_mem_cache.contains_key(orphan_key) {
+        assert!(Instant::now() < deadline, "leftover files were not swept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(path("tt1@i.zm").exists(), "rendered after the purge");
+    assert!(path("tt12@orphan").exists(), "another title");
+    assert!(path("tt3@orphan").exists(), "not purged");
+
+    // A purge after the sweep has ended starts a new one.
+    purge("tt3").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path("tt3@orphan").exists() {
+        assert!(Instant::now() < deadline, "leftover file was not swept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn purge_all_clears_disk_db_and_memory() {
     use openposterdb_api::cache::{self, ImageType, MemCacheEntry};
@@ -837,7 +941,7 @@ async fn purge_all_clears_disk_db_and_memory() {
     assert_eq!(json["external_cache_only"], false);
     assert_eq!(json["dirs_cleared"], 1); // only posters/ existed
 
-    assert_eq!(db::count_image_meta(&state.db).await.unwrap(), 0);
+    assert_eq!(db::count_image_meta_by_kind(&state.db).await.unwrap().total, 0);
     assert!(!std::path::Path::new(&cache_dir).join("posters").exists());
 
     state.image_mem_cache.run_pending_tasks().await;
@@ -1041,7 +1145,7 @@ async fn purge_all_external_cache_only_skips_disk() {
     assert_eq!(json["meta_deleted"], 1);
 
     // DB is still cleared; no cache directory is ever created.
-    assert_eq!(openposterdb_api::services::db::count_image_meta(&state.db).await.unwrap(), 0);
+    assert_eq!(openposterdb_api::services::db::count_image_meta_by_kind(&state.db).await.unwrap().total, 0);
     assert!(!std::path::Path::new(&cache_dir).exists());
 }
 
@@ -1151,4 +1255,430 @@ async fn clear_posters_removes_only_posters() {
     assert!(image_meta::Entity::find_by_id("imdb/tt1_l@i").one(&state.db).await.unwrap().is_some());
 
     let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+// --- List filters, sorting and thumbnails ---
+
+async fn get(app: &axum::Router, token: &str, uri: &str) -> axum::response::Response {
+    let req = Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn get_json(app: &axum::Router, token: &str, uri: &str) -> serde_json::Value {
+    let res = get(app, token, uri).await;
+    assert_eq!(res.status(), StatusCode::OK, "{uri}");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// The listed cache keys, in order, and the reported total.
+async fn list_keys(app: &axum::Router, token: &str, uri: &str) -> (Vec<String>, u64) {
+    let json = get_json(app, token, uri).await;
+    let keys = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["cache_key"].as_str().unwrap().to_string())
+        .collect();
+    (keys, json["total"].as_u64().unwrap())
+}
+
+const DAY: i64 = 86_400;
+const MOVIE: &str = "imdb/tt0111161@mil.pbc.sh.li.dd.bm.shr.bgd.zm";
+const MOVIE_LARGE: &str = "imdb/tt0111161_t_de@mil.pbc.sh.li.dd.bl.shr.bgd.zl";
+const SERIES: &str = "tmdb/series-1396_f_fallback@.pbc.sh.li.dd.bm.shr.bgd.zvl";
+const TVDB: &str = "tvdb/81189@i.pbc.sh.li.dd.bm.shr.bgd.x1.zm";
+/// Orphan from before image sizes were part of the key.
+const LEGACY: &str = "imdb/tt0000001@il";
+
+/// Seed posters with known timestamps (created and updated deliberately disagree).
+async fn seed_posters(state: &openposterdb_api::AppState) {
+    use openposterdb_api::entity::image_meta;
+    use sea_orm::{EntityTrait, Set};
+
+    let now = chrono::Utc::now().timestamp();
+    let rows = [
+        // key, release date, created (days ago), updated (days ago)
+        (MOVIE, Some("1994-09-23"), 50, 0),
+        (MOVIE_LARGE, None, 40, 40),
+        (SERIES, Some("2008-01-20"), 30, 3),
+        (TVDB, Some(""), 20, 20),
+        (LEGACY, Some("1950-01-01"), 100, 100),
+    ];
+    for (key, release_date, created, updated) in rows {
+        image_meta::Entity::insert(image_meta::ActiveModel {
+            cache_key: Set(key.into()),
+            release_date: Set(release_date.map(Into::into)),
+            image_type: Set("p".into()),
+            created_at: Set(now - created * DAY),
+            // A minute inside the day boundary, so the clock can tick mid-test.
+            updated_at: Set(now - updated * DAY + 60),
+        })
+        .exec(&state.db)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn list_without_filters_is_newest_created_first() {
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+    seed_posters(&state).await;
+
+    let all = vec![TVDB, SERIES, MOVIE_LARGE, MOVIE, LEGACY];
+    for uri in ["/api/admin/posters", "/api/admin/posters?sort=created&order=desc", "/api/admin/posters?q=", "/api/admin/posters?q=%20"] {
+        let (keys, total) = list_keys(&app, &token, uri).await;
+        assert_eq!(keys, all, "{uri}");
+        assert_eq!(total, 5, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn list_filters_alone_and_combined() {
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+    seed_posters(&state).await;
+
+    let cases: &[(&str, &[&str])] = &[
+        // q: any part of the id, any case.
+        ("q=tt0111161", &[MOVIE_LARGE, MOVIE]),
+        ("q=0111", &[MOVIE_LARGE, MOVIE]),
+        ("q=TT0111161", &[MOVIE_LARGE, MOVIE]),
+        ("q=Series-13", &[SERIES]),
+        ("q=%2081189%20", &[TVDB]),
+        // ...but never the id type, variant or settings suffix.
+        ("q=imdb", &[]),
+        ("q=imdb/tt", &[]),
+        ("q=tvdb", &[]),
+        ("q=fallback", &[]),
+        ("q=pbc", &[]),
+        ("q=mil", &[]),
+        ("q=zm", &[]),
+        ("q=@", &[]),
+        // Wildcards are literal.
+        ("q=%25", &[]),
+        ("q=_", &[]),
+        ("q=tt%25161", &[]),
+        ("q=tt011116_", &[]),
+        ("q=%5C", &[]),
+        ("q='", &[]),
+        ("id_type=imdb", &[MOVIE_LARGE, MOVIE, LEGACY]),
+        ("id_type=tmdb", &[SERIES]),
+        ("id_type=tvdb", &[TVDB]),
+        // Badge size `.bl` is not image size `.zl`, `.zl` is not `.zvl`, and a
+        // key without a size matches none.
+        ("size=small", &[]),
+        ("size=medium", &[TVDB, MOVIE]),
+        ("size=large", &[MOVIE_LARGE]),
+        ("size=very-large", &[SERIES]),
+        ("updated_within=1", &[MOVIE]),
+        ("updated_within=7", &[SERIES, MOVIE]),
+        ("updated_within=30", &[TVDB, SERIES, MOVIE]),
+        ("updated_within=90", &[TVDB, SERIES, MOVIE_LARGE, MOVIE]),
+        ("q=tt0&id_type=imdb&size=medium&updated_within=7", &[MOVIE]),
+        ("q=tt0&id_type=tmdb", &[]),
+        ("q=1&updated_within=30&sort=updated&order=asc", &[TVDB, SERIES, MOVIE]),
+    ];
+    for (query, expected) in cases {
+        let (keys, total) = list_keys(&app, &token, &format!("/api/admin/posters?{query}")).await;
+        assert_eq!(&keys, expected, "{query}");
+        assert_eq!(total, expected.len() as u64, "{query}");
+    }
+
+    // Filters stay within the requested kind.
+    let (keys, total) = list_keys(&app, &token, "/api/admin/logos?q=tt0111161").await;
+    assert!(keys.is_empty());
+    assert_eq!(total, 0);
+}
+
+#[tokio::test]
+async fn list_total_counts_filtered_set_across_pages() {
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+    seed_posters(&state).await;
+
+    let base = "/api/admin/posters?id_type=imdb&page_size=2";
+    let (first, total) = list_keys(&app, &token, base).await;
+    assert_eq!(first, [MOVIE_LARGE, MOVIE]);
+    assert_eq!(total, 3);
+    let (second, total) = list_keys(&app, &token, &format!("{base}&page=2")).await;
+    assert_eq!(second, [LEGACY]);
+    assert_eq!(total, 3);
+}
+
+#[tokio::test]
+async fn list_sorts_both_ways() {
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+    seed_posters(&state).await;
+
+    let cases: &[(&str, &[&str])] = &[
+        ("sort=created&order=asc", &[LEGACY, MOVIE, MOVIE_LARGE, SERIES, TVDB]),
+        ("sort=updated", &[MOVIE, SERIES, TVDB, MOVIE_LARGE, LEGACY]),
+        ("sort=updated&order=asc", &[LEGACY, MOVIE_LARGE, TVDB, SERIES, MOVIE]),
+        ("sort=created&q=1&updated_within=30", &[TVDB, SERIES, MOVIE]),
+        ("sort=updated&page_size=2&page=3", &[LEGACY]),
+        ("sort=updated&page_size=2&page=4", &[]),
+    ];
+    for (query, expected) in cases {
+        let (keys, _) = list_keys(&app, &token, &format!("/api/admin/posters?{query}")).await;
+        assert_eq!(&keys, expected, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn list_size_filter_matches_real_keys_of_every_kind() {
+    use openposterdb_api::cache::{self, ImageType};
+    use openposterdb_api::image::serve::settings_cache_suffix;
+    use openposterdb_api::services::db::{ImageSize, RenderSettings};
+
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+
+    let sizes = [
+        (None, "medium"), // the default
+        (Some(ImageSize::Small), "small"),
+        (Some(ImageSize::Large), "large"),
+        (Some(ImageSize::VeryLarge), "very-large"),
+    ];
+    // Defaults, and every optional segment that can sit next to the size.
+    let mut decorated = RenderSettings::default();
+    decorated.poster_badge_split = true;
+    decorated.episode_blur = true;
+    decorated.backdrop_edge_inset_x = 5;
+    decorated.backdrop_edge_inset_y = 5;
+
+    for kind in [ImageType::Poster, ImageType::Logo, ImageType::Backdrop, ImageType::Episode] {
+        for (i, settings) in [RenderSettings::default(), decorated.clone()].iter().enumerate() {
+            for (size, name) in sizes {
+                let key = format!("imdb/tt{i}{name}{}{}", kind.kind_prefix(), settings_cache_suffix(settings, kind, size));
+                cache::upsert_meta_db(&state.db, &key, None, kind).await.unwrap();
+            }
+        }
+        for (_, name) in sizes {
+            let (keys, total) = list_keys(&app, &token, &format!("/api/admin/{}?size={name}", kind.subdir())).await;
+            assert_eq!(total, 2, "{kind:?} {name}");
+            assert!(keys.iter().all(|k| k.contains(&format!("{name}{}@", kind.kind_prefix()))), "{kind:?} {name}: {keys:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn list_rejects_bad_filter_values() {
+    let (app, _state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+
+    let long = "a".repeat(65);
+    for query in [
+        "id_type=anidb",
+        "id_type=",
+        "size=huge",
+        "size=.zm",
+        "updated_within=2",
+        "updated_within=0",
+        "updated_within=-1",
+        "updated_within=week",
+        "sort=name",
+        "sort=created_at",
+        "sort=release_date",
+        "order=up",
+        &format!("q={long}"),
+    ] {
+        for kind in ["posters", "logos", "backdrops", "episodes"] {
+            let res = get(&app, &token, &format!("/api/admin/{kind}?{query}")).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{kind}?{query}");
+        }
+    }
+    let res = get(&app, &token, &format!("/api/admin/posters?q={}", &long[..64])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn stats_counts_images_per_kind() {
+    use openposterdb_api::cache::{self, ImageType};
+
+    let (app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+    for (kind, n) in [(ImageType::Poster, 4), (ImageType::Logo, 3), (ImageType::Backdrop, 2), (ImageType::Episode, 1)] {
+        for i in 0..n {
+            let key = format!("imdb/tt{i}{}@.zm", kind.kind_prefix());
+            cache::upsert_meta_db(&state.db, &key, None, kind).await.unwrap();
+        }
+    }
+
+    let json = get_json(&app, &token, "/api/admin/stats").await;
+    assert_eq!(json["total_images"], 10);
+    assert_eq!(json["total_posters"], 4);
+    assert_eq!(json["total_logos"], 3);
+    assert_eq!(json["total_backdrops"], 2);
+    assert_eq!(json["total_episodes"], 1);
+}
+
+/// Admin URI serving the cached image of `kind` stored under `imdb/{value}`.
+fn image_uri(kind: openposterdb_api::cache::ImageType, value: &str) -> String {
+    use openposterdb_api::cache::ImageType;
+    let tail = match kind {
+        ImageType::Poster | ImageType::Episode => "/image",
+        ImageType::Logo | ImageType::Backdrop => "",
+    };
+    format!("/api/admin/{}/imdb/{value}{tail}", kind.subdir())
+}
+
+/// Encode a solid-colour image in the format `kind` is cached in. The left half
+/// of a logo is fully transparent.
+fn encoded_image(kind: openposterdb_api::cache::ImageType, w: u32, h: u32) -> Vec<u8> {
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+    use openposterdb_api::cache::ImageType;
+
+    let mut buf = std::io::Cursor::new(Vec::new());
+    match kind {
+        ImageType::Logo => {
+            let img = RgbaImage::from_fn(w, h, |x, _| {
+                if x < w / 2 { Rgba([0, 0, 0, 0]) } else { Rgba([255, 255, 255, 255]) }
+            });
+            DynamicImage::ImageRgba8(img).write_to(&mut buf, ImageFormat::Png).unwrap();
+        }
+        _ => {
+            let img = RgbImage::from_pixel(w, h, Rgb([200, 30, 30]));
+            DynamicImage::ImageRgb8(img).write_to(&mut buf, ImageFormat::Jpeg).unwrap();
+        }
+    }
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn thumb_shrinks_each_kind_and_leaves_the_cache_alone() {
+    use openposterdb_api::cache::{self, ImageType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_string_lossy().to_string();
+    let (app, _state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    for (kind, w, h, thumb_h) in [
+        (ImageType::Poster, 580, 870, 540),
+        (ImageType::Logo, 780, 260, 120),
+        (ImageType::Backdrop, 1920, 1080, 203), // 202.5, rounded
+        (ImageType::Episode, 780, 439, 203),
+    ] {
+        let original = encoded_image(kind, w, h);
+        let path = cache::typed_cache_path(&cache_dir, kind, "imdb", "tt1@i.zm").unwrap();
+        cache::write(&path, &original).await.unwrap();
+        let uri = image_uri(kind, "tt1@i.zm");
+
+        // Full image: unchanged, with or without an explicit thumb=false.
+        for uri in [uri.clone(), format!("{uri}?thumb=false")] {
+            let res = get(&app, &token, &uri).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert!(res.headers().get("cache-control").is_none());
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), original);
+        }
+
+        let res = get(&app, &token, &format!("{uri}?thumb=true")).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()["content-type"], kind.content_type());
+        assert_eq!(res.headers()["cache-control"], "private, no-cache");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let format = image::guess_format(&bytes).unwrap();
+        assert_eq!(format.to_mime_type(), kind.content_type());
+        let thumb = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (360, thumb_h), "{kind:?}");
+
+        if kind == ImageType::Logo {
+            assert!(thumb.color().has_alpha());
+            let thumb = thumb.to_rgba8();
+            assert_eq!(thumb.get_pixel(10, 60)[3], 0);
+            assert_eq!(thumb.get_pixel(350, 60).0, [255, 255, 255, 255]);
+            // White on transparent stays white at the edge: no dark fringe.
+            for p in thumb.pixels().filter(|p| p[3] > 0) {
+                assert!(p[0] >= 250, "fringe pixel {p:?}");
+            }
+        }
+
+        // Nothing extra was written next to the cached file.
+        let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(files, 1);
+    }
+    let subdirs = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(subdirs, 4);
+}
+
+#[tokio::test]
+async fn thumb_never_upscales() {
+    use openposterdb_api::cache::{self, ImageType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_string_lossy().to_string();
+    let (app, _state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    for (w, h) in [(120, 180), (360, 540)] {
+        let original = encoded_image(ImageType::Poster, w, h);
+        let path = cache::typed_cache_path(&cache_dir, ImageType::Poster, "imdb", "tt1@i.zm").unwrap();
+        cache::write(&path, &original).await.unwrap();
+        let res = get(&app, &token, "/api/admin/posters/imdb/tt1@i.zm/image?thumb=true").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), original);
+    }
+}
+
+#[tokio::test]
+async fn thumb_errors_match_the_full_image_endpoint() {
+    use openposterdb_api::cache::{self, ImageType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_string_lossy().to_string();
+    let (app, _state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    async fn parts(res: axum::response::Response) -> (StatusCode, String) {
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    for kind in [ImageType::Poster, ImageType::Logo, ImageType::Backdrop, ImageType::Episode] {
+        let uri = image_uri(kind, "tt1@i.zm");
+        let thumb_uri = format!("{uri}?thumb=true");
+
+        // No session.
+        let req = Request::builder().uri(&thumb_uri).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        // Missing file, unknown id type, path traversal: same answer as the full image.
+        let missing = parts(get(&app, &token, &uri).await).await;
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        assert_eq!(parts(get(&app, &token, &thumb_uri).await).await, missing);
+        for bad in [uri.replace("imdb", "anidb"), uri.replace("tt1@i.zm", "..%2Ftt1")] {
+            let full = parts(get(&app, &token, &bad).await).await;
+            assert_eq!(full.0, StatusCode::BAD_REQUEST, "{bad}");
+            assert_eq!(parts(get(&app, &token, &format!("{bad}?thumb=true")).await).await, full);
+        }
+
+        // Undecodable files (garbage, empty, truncated) answer like a missing one.
+        let path = cache::typed_cache_path(&cache_dir, kind, "imdb", "tt1@i.zm").unwrap();
+        let mut truncated = encoded_image(kind, 780, 439);
+        truncated.truncate(40);
+        for corrupt in [b"not an image".to_vec(), Vec::new(), truncated] {
+            cache::write(&path, &corrupt).await.unwrap();
+            assert_eq!(parts(get(&app, &token, &thumb_uri).await).await, missing, "{kind:?}");
+        }
+    }
 }

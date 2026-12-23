@@ -42,7 +42,7 @@ describe('api', () => {
     await get('/api/test')
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/test')
     expect(options.headers.get('Authorization')).toBe('Bearer test-token')
   })
@@ -53,7 +53,7 @@ describe('api', () => {
 
     await post('/api/items', { name: 'test' })
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.method).toBe('POST')
     expect(options.headers.get('Content-Type')).toBe('application/json')
     expect(options.body).toBe(JSON.stringify({ name: 'test' }))
@@ -65,7 +65,7 @@ describe('api', () => {
 
     await del('/api/items/1')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.method).toBe('DELETE')
   })
 
@@ -115,7 +115,7 @@ describe('api', () => {
 
     await get('/api/test')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.credentials).toBe('include')
   })
 
@@ -126,7 +126,7 @@ describe('api', () => {
 
     await get('/api/public')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers.has('Authorization')).toBe(false)
   })
 
@@ -154,7 +154,7 @@ describe('api', () => {
 
     await put('/api/settings', { image_source: 'f' })
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.method).toBe('PUT')
     expect(options.headers.get('Content-Type')).toBe('application/json')
     expect(options.body).toBe(JSON.stringify({ image_source: 'f' }))
@@ -166,7 +166,7 @@ describe('api', () => {
 
     await post('/api/action')
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers.has('Content-Type')).toBe(false)
     expect(options.body).toBeUndefined()
   })
@@ -177,7 +177,7 @@ describe('api', () => {
 
     await adminApi.fetchPoster('imdb', 'tt0111161')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/posters/imdb/tt0111161/fetch')
     expect(options.method).toBe('POST')
   })
@@ -188,7 +188,7 @@ describe('api', () => {
 
     await adminApi.fetchPoster('tmdb', '550')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/posters/tmdb/550/fetch')
   })
 
@@ -198,7 +198,7 @@ describe('api', () => {
 
     await adminApi.purgeAll()
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/cache/purge')
     expect(options.method).toBe('POST')
   })
@@ -209,7 +209,7 @@ describe('api', () => {
 
     await adminApi.clearPosters()
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/posters')
     expect(options.method).toBe('DELETE')
   })
@@ -220,7 +220,7 @@ describe('api', () => {
 
     await adminApi.purgePoster('imdb', 'tt0111161')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/posters/imdb/tt0111161')
     expect(options.method).toBe('DELETE')
   })
@@ -231,7 +231,7 @@ describe('api', () => {
 
     await adminApi.purgeEpisode('tmdb', 'episode-1396-S1E1')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/episodes/tmdb/episode-1396-S1E1')
     expect(options.method).toBe('DELETE')
   })
@@ -242,7 +242,7 @@ describe('api', () => {
 
     await adminApi.purgePoster('imdb', 'tt0111161_t_de@imc', 'variant')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/posters/imdb/tt0111161_t_de%40imc?scope=variant')
     expect(options.method).toBe('DELETE')
   })
@@ -253,7 +253,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt,tmdb')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/admin/preview/poster')
     expect(url).toContain('ratings_limit=3')
     expect(url).toContain('ratings_order=imdb%2Crt%2Ctmdb')
@@ -287,7 +287,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt', 'l')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('position=l')
   })
 
@@ -297,7 +297,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).not.toContain('position')
   })
 
@@ -307,7 +307,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt', 'bc', 'h', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -317,7 +317,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt', 'bc', 'h', 'i', 'v')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('badge_direction=v')
   })
 
@@ -327,7 +327,7 @@ describe('api', () => {
 
     await adminApi.previewPoster(3, 'imdb,rt')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).not.toContain('badge_direction')
   })
 
@@ -337,7 +337,7 @@ describe('api', () => {
 
     await adminApi.previewLogo(3, 'imdb,rt', 'h', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -347,17 +347,51 @@ describe('api', () => {
 
     await adminApi.previewBackdrop(3, 'imdb,rt', 'v', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
+  })
+
+  it('list functions send only the params that are set', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => makeFetchResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await adminApi.getPosters({ page: 2, page_size: 50, q: ' tt00&1 ', id_type: 'imdb', size: 'very-large', updated_within: 7, sort: 'updated', order: 'asc' })
+    await adminApi.getLogos({ q: '  ', id_type: undefined })
+    await adminApi.getBackdrops({ page: 1 })
+    await adminApi.getEpisodes({ size: 'small' })
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/admin/posters?page=2&page_size=50&q=tt00%261&id_type=imdb&size=very-large&updated_within=7&sort=updated&order=asc',
+      '/api/admin/logos',
+      '/api/admin/backdrops?page=1',
+      '/api/admin/episodes?size=small',
+    ])
+  })
+
+  it('thumbnail getters ask the image endpoints for the small rendition', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => makeFetchResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await adminApi.getPosterThumb('imdb/tt1@i.zm')
+    await adminApi.getLogoThumb('imdb/tt1@i.zm')
+    await adminApi.getBackdropThumb('imdb/tt1@i.zm')
+    await adminApi.getEpisodeThumb('imdb/tt1@i.zm')
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/admin/posters/imdb/tt1@i.zm/image?thumb=true',
+      '/api/admin/logos/imdb/tt1@i.zm?thumb=true',
+      '/api/admin/backdrops/imdb/tt1@i.zm?thumb=true',
+      '/api/admin/episodes/imdb/tt1@i.zm/image?thumb=true',
+    ])
   })
 
   it('adminApi.getLogos calls GET with correct URL', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getLogos(1, 50)
+    await adminApi.getLogos({ page: 1, page_size: 50 })
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/logos?page=1&page_size=50')
   })
 
@@ -367,7 +401,7 @@ describe('api', () => {
 
     await adminApi.getLogoImage('imdb/tt0111161')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/logos/imdb/tt0111161')
   })
 
@@ -377,7 +411,7 @@ describe('api', () => {
 
     await adminApi.fetchLogo('imdb', 'tt0111161')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/logos/imdb/tt0111161/fetch')
     expect(options.method).toBe('POST')
   })
@@ -386,9 +420,9 @@ describe('api', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getBackdrops(1, 50)
+    await adminApi.getBackdrops({ page: 1, page_size: 50 })
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/backdrops?page=1&page_size=50')
   })
 
@@ -398,7 +432,7 @@ describe('api', () => {
 
     await adminApi.getBackdropImage('tmdb/550')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/backdrops/tmdb/550')
   })
 
@@ -408,7 +442,7 @@ describe('api', () => {
 
     await adminApi.fetchBackdrop('tmdb', '550')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/backdrops/tmdb/550/fetch')
     expect(options.method).toBe('POST')
   })
@@ -417,9 +451,9 @@ describe('api', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.getEpisodes(1, 50)
+    await adminApi.getEpisodes({ page: 1, page_size: 50 })
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/episodes?page=1&page_size=50')
   })
 
@@ -429,7 +463,7 @@ describe('api', () => {
 
     await adminApi.getEpisodeImage('tmdb/episode-1396-S1E1')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/episodes/tmdb/episode-1396-S1E1/image')
   })
 
@@ -439,7 +473,7 @@ describe('api', () => {
 
     await adminApi.fetchEpisode('tmdb', 'episode-1396-S1E1')
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/admin/episodes/tmdb/episode-1396-S1E1/fetch')
     expect(options.method).toBe('POST')
   })
@@ -450,7 +484,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt,tmdb')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/admin/preview/episode')
     expect(url).toContain('ratings_limit=3')
     expect(url).toContain('ratings_order=imdb%2Crt%2Ctmdb')
@@ -462,7 +496,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, 'tr')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('position=tr')
   })
 
@@ -472,7 +506,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, 'tr', 'h')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('badge_direction=h')
   })
 
@@ -482,7 +516,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, undefined, undefined, true)
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('blur=true')
   })
 
@@ -492,7 +526,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, undefined, undefined, false)
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).not.toContain('blur')
   })
 
@@ -502,7 +536,7 @@ describe('api', () => {
 
     await adminApi.previewEpisode(3, 'imdb,rt', 'v', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 })
