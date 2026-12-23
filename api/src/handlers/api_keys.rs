@@ -3,8 +3,9 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::Extension;
 use axum::Json;
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::auth::AuthUser;
@@ -152,7 +153,7 @@ pub async fn get_settings(
     db::find_api_key_by_id(&state.db, id)
         .await?
         .ok_or_else(|| AppError::IdNotFound(format!("API key {id} not found")))?;
-    let settings = db::get_effective_render_settings(&state.db, id, None).await;
+    let settings = db::load_render_settings(&state.db, id).await?;
     Ok(Json(settings_to_response(&settings, state.fanart.is_some())))
 }
 
@@ -349,6 +350,37 @@ fn build_upsert(id: i32, req: &UpdateSettingsRequest) -> db::UpsertApiKeySetting
     }
 }
 
+async fn save_settings(
+    db: &impl ConnectionTrait,
+    id: i32,
+    req: &UpdateSettingsRequest,
+) -> Result<(), AppError> {
+    db::validate_render_settings(&req.lang, req.ratings_limit, &req.ratings_order, &req.ratings_exclude, req.logo_ratings_limit, req.backdrop_ratings_limit, req.episode_ratings_limit)?;
+    db::upsert_api_key_settings(db, build_upsert(id, req)).await
+}
+
+/// Change only the settings in `patch`. A key without settings of its own gets a
+/// copy of the global ones with the change, unless there is nothing to change.
+/// Returns what is saved then, or `None` if there is no such key.
+async fn patch_key_settings(
+    state: &AppState,
+    id: i32,
+    patch: Map<String, Value>,
+) -> Result<Option<Json<RenderSettingsResponse>>, AppError> {
+    let txn = db::begin_write(&state.db).await?;
+    if db::find_api_key_by_id(&txn, id).await?.is_none() {
+        return Ok(None);
+    }
+    let mut settings = db::load_render_settings(&txn, id).await?;
+    if !patch.is_empty() {
+        save_settings(&txn, id, &db::merge_settings(&settings, patch, &[])?).await?;
+        settings = db::load_render_settings(&txn, id).await?;
+    }
+    txn.commit().await?;
+    state.settings_cache.invalidate(&id).await;
+    Ok(Some(Json(settings_to_response(&settings, state.fanart.is_some()))))
+}
+
 pub async fn update_settings(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i32>,
@@ -357,10 +389,19 @@ pub async fn update_settings(
     db::find_api_key_by_id(&state.db, id)
         .await?
         .ok_or_else(|| AppError::IdNotFound(format!("API key {id} not found")))?;
-    db::validate_render_settings(&req.lang, req.ratings_limit, &req.ratings_order, &req.ratings_exclude, req.logo_ratings_limit, req.backdrop_ratings_limit, req.episode_ratings_limit)?;
-    db::upsert_api_key_settings(&state.db, build_upsert(id, &req)).await?;
+    save_settings(&state.db, id, &req).await?;
     state.settings_cache.invalidate(&id).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn patch_settings(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i32>,
+    Json(patch): Json<Map<String, Value>>,
+) -> Result<Json<RenderSettingsResponse>, AppError> {
+    patch_key_settings(&state, id, patch)
+        .await?
+        .ok_or_else(|| AppError::IdNotFound(format!("API key {id} not found")))
 }
 
 pub async fn delete_settings(
@@ -394,8 +435,7 @@ pub async fn get_own_settings(
     State(state): State<Arc<AppState>>,
     Extension(api_key_user): Extension<ApiKeyUser>,
 ) -> Result<Json<RenderSettingsResponse>, AppError> {
-    let settings =
-        db::get_effective_render_settings(&state.db, api_key_user.key_id, None).await;
+    let settings = db::load_render_settings(&state.db, api_key_user.key_id).await?;
     Ok(Json(settings_to_response(&settings, state.fanart.is_some())))
 }
 
@@ -405,10 +445,19 @@ pub async fn update_own_settings(
     Json(req): Json<UpdateSettingsRequest>,
 ) -> Result<Json<Value>, AppError> {
     let id = api_key_user.key_id;
-    db::validate_render_settings(&req.lang, req.ratings_limit, &req.ratings_order, &req.ratings_exclude, req.logo_ratings_limit, req.backdrop_ratings_limit, req.episode_ratings_limit)?;
-    db::upsert_api_key_settings(&state.db, build_upsert(id, &req)).await?;
+    save_settings(&state.db, id, &req).await?;
     state.settings_cache.invalidate(&id).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn patch_own_settings(
+    State(state): State<Arc<AppState>>,
+    Extension(api_key_user): Extension<ApiKeyUser>,
+    Json(patch): Json<Map<String, Value>>,
+) -> Result<Json<RenderSettingsResponse>, AppError> {
+    patch_key_settings(&state, api_key_user.key_id, patch)
+        .await?
+        .ok_or(AppError::Unauthorized)
 }
 
 pub async fn reset_own_settings(

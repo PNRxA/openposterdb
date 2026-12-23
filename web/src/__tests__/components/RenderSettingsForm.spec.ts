@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import RenderSettingsForm from '@/components/RenderSettingsForm.vue'
 import type { RenderSettings, SettingsTab } from '@/components/settings/model'
@@ -83,7 +83,7 @@ function mountForm(
     props: {
       settings,
       loadSettings: vi.fn().mockResolvedValue(settings),
-      saveSettings: vi.fn().mockResolvedValue(null),
+      saveSettings: vi.fn(async (changes) => ({ ...settings, ...changes })),
       fetchPreview: makeFetchPreview(),
       fetchLogoPreview: makeFetchPreview(),
       fetchBackdropPreview: makeFetchPreview(),
@@ -374,7 +374,10 @@ describe('RenderSettingsForm', () => {
     await byId(wrapper, 'textless').trigger('click')
     await flushPromises()
 
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ lang: 'en', textless: true }))
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith({ textless: true })
+    expect(byId(wrapper, 'lang-select').exists()).toBe(false)
+    await openTab(wrapper, 'General')
+    expect(wrapper.findComponent(Select).props('modelValue')).toBe('en')
   })
 
   it('has a switch for every rating source, off for the excluded ones', () => {
@@ -389,7 +392,7 @@ describe('RenderSettingsForm', () => {
     await byId(wrapper, 'source-rt').trigger('click')
     await flushPromises()
 
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ ratings_exclude: 'rt' }))
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith({ ratings_exclude: 'rt' })
   })
 
   it('moving a source auto-saves ratings_order', async () => {
@@ -399,9 +402,9 @@ describe('RenderSettingsForm', () => {
     await flushPromises()
 
     expect(sourceOrder(wrapper).slice(0, 3)).toEqual(['imdb', 'mal', 'lb'])
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(
-      expect.objectContaining({ ratings_order: 'imdb,mal,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert' }),
-    )
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith({
+      ratings_order: 'imdb,mal,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert',
+    })
     expect(wrapper.text()).toContain('IMDb, position 1 of 10')
   })
 
@@ -442,7 +445,7 @@ describe('RenderSettingsForm', () => {
     await byId(wrapper, 'backdrop-edge-inset-y').setValue(15)
     await flushPromises()
 
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({ backdrop_edge_inset_y: 15 }))
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith({ backdrop_edge_inset_y: 15 })
   })
 
   it('makes input ids unique with uid', () => {
@@ -466,17 +469,12 @@ describe('RenderSettingsForm', () => {
 
     await byId(wrapper, 'textless').trigger('click')
     await flushPromises()
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledWith(expect.objectContaining({
-      poster_font_size: 'm',
-      logo_font_size: 'm',
-      backdrop_font_size: 'm',
-      episode_font_size: 'm',
-    }))
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledExactlyOnceWith({ textless: true })
   })
 
   // --- Saving ---
 
-  it('saves an edit with every other setting unchanged and no read-only fields', async () => {
+  it('saves only what was edited', async () => {
     const wrapper = mountForm({}, { tab: 'poster' })
     await flushPromises()
     expect(wrapper.props('saveSettings')).not.toHaveBeenCalled()
@@ -484,24 +482,19 @@ describe('RenderSettingsForm', () => {
     await byId(wrapper, 'poster-font-size-l').trigger('click')
     await flushPromises()
 
-    const { fanart_available: _, ...saved } = defaultSettings
-    expect(wrapper.props('saveSettings')).toHaveBeenCalledExactlyOnceWith({
-      ...saved,
-      ratings_order: `${saved.ratings_order},mdblist,ebert`,
-      poster_font_size: 'l',
-    })
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledExactlyOnceWith({ poster_font_size: 'l' })
     expect(status(wrapper).text()).toBe('Saved')
   })
 
   it('sends edits made during a save together in one more, and keeps them on screen', async () => {
-    const first = deferred<string | null>()
+    const first = deferred<void>()
     let stored: RenderSettings = { ...defaultSettings }
-    const saveSettings = vi.fn(async (s) => {
+    const saveSettings: Mock<Props['saveSettings']> = vi.fn(async (changes) => {
       if (saveSettings.mock.calls.length === 1) await first.promise
-      stored = { ...stored, ...s }
-      return null
+      stored = { ...stored, ...changes }
+      return stored
     })
-    const wrapper = mountForm({}, { tab: 'poster', saveSettings, loadSettings: async () => ({ ...stored }) })
+    const wrapper = mountForm({}, { tab: 'poster', saveSettings })
 
     await byId(wrapper, 'textless').trigger('click')
     expect(status(wrapper).attributes('data-status')).toBe('saving')
@@ -511,13 +504,12 @@ describe('RenderSettingsForm', () => {
     await byId(wrapper, 'logo-badge-size-xl').trigger('click')
     expect(saveSettings).toHaveBeenCalledTimes(1)
 
-    first.resolve(null)
+    first.resolve()
     await flushPromises()
     expect(saveSettings).toHaveBeenCalledTimes(2)
-    expect(saveSettings).toHaveBeenLastCalledWith(
-      expect.objectContaining({ textless: true, poster_font_size: 'l', logo_badge_size: 'xl' }),
-    )
+    expect(saveSettings).toHaveBeenLastCalledWith({ poster_font_size: 'l', logo_badge_size: 'xl' })
     expect(isOn(wrapper, 'logo-badge-size-xl')).toBe(true)
+    expect(stored.textless).toBe(true)
     expect(status(wrapper).attributes('data-status')).toBe('saved')
   })
 

@@ -45,9 +45,9 @@ export async function post(path: string, body?: unknown): Promise<Response> {
   })
 }
 
-export async function put(path: string, body?: unknown): Promise<Response> {
+export async function patch(path: string, body?: unknown): Promise<Response> {
   return request(path, {
-    method: 'PUT',
+    method: 'PATCH',
     body: body ? JSON.stringify(body) : undefined,
   })
 }
@@ -205,7 +205,8 @@ export const adminApi = {
   getPosterThumb: (key: string): Promise<Response> =>
     get(`/api/admin/posters/${key}/image?thumb=true`),
   getSettings: (): Promise<Response> => get('/api/admin/settings'),
-  updateSettings: (settings: Partial<SaveSettingsPayload> & { image_source: string; free_api_key_enabled?: boolean }): Promise<Response> => put('/api/admin/settings', settings),
+  /** Fields that are left out keep their value. Answers with all settings, like `getSettings`. */
+  updateSettings: (changes: Partial<SaveSettingsPayload> & { free_api_key_enabled?: boolean }): Promise<Response> => patch('/api/admin/settings', changes),
   fetchPoster: (idType: string, idValue: string): Promise<Response> =>
     post(`/api/admin/posters/${idType}/${idValue}/fetch`),
   purgePoster: (idType: string, idValue: string, scope: PurgeScope = 'title'): Promise<Response> =>
@@ -272,10 +273,11 @@ function keyRequest(path: string, options: RequestInit = {}): Promise<Response> 
 export const selfApi = {
   getInfo: (): Promise<Response> => keyRequest('/api/key/me'),
   getSettings: (): Promise<Response> => keyRequest('/api/key/me/settings'),
-  updateSettings: (settings: SaveSettingsPayload): Promise<Response> =>
+  /** As in `adminApi`. */
+  updateSettings: (changes: Partial<SaveSettingsPayload>): Promise<Response> =>
     keyRequest('/api/key/me/settings', {
-      method: 'PUT',
-      body: JSON.stringify(settings),
+      method: 'PATCH',
+      body: JSON.stringify(changes),
     }),
   resetSettings: (): Promise<Response> =>
     keyRequest('/api/key/me/settings', { method: 'DELETE' }),
@@ -294,6 +296,7 @@ export const keysApi = {
   create: (name: string): Promise<Response> => post('/api/keys', { name }),
   delete: (id: number): Promise<Response> => del(`/api/keys/${id}`),
   getSettings: (id: number): Promise<Response> => get(`/api/keys/${id}/settings`),
-  updateSettings: (id: number, settings: SaveSettingsPayload): Promise<Response> => put(`/api/keys/${id}/settings`, settings),
+  /** As in `adminApi`. */
+  updateSettings: (id: number, changes: Partial<SaveSettingsPayload>): Promise<Response> => patch(`/api/keys/${id}/settings`, changes),
   deleteSettings: (id: number): Promise<Response> => del(`/api/keys/${id}/settings`),
 }

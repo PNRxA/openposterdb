@@ -259,4 +259,31 @@ test.describe('settings', () => {
     await expect(page.locator('h1')).toContainText('Settings')
     await expect(page.getByTestId('poster-label-style-t')).toBeChecked()
   })
+
+  test('two open pages keep each other\'s changes', async ({ page, context }) => {
+    const other = await context.newPage()
+    await other.goto('/admin/settings?tab=poster')
+    await expect(other.getByTestId('textless')).not.toBeChecked()
+
+    const saved = (p: Page) => p.waitForResponse((r) => r.url().endsWith('/api/admin/settings') && r.request().method() !== 'GET')
+    const [first] = await Promise.all([saved(page), page.getByTestId('fanart').click()])
+    expect(first.request().postDataJSON()).toEqual({ image_source: 'f' })
+
+    // This page still has the old image source.
+    const [second] = await Promise.all([saved(other), other.getByTestId('textless').click()])
+    expect(await second.json()).toMatchObject({ image_source: 'f', textless: true })
+    await openTab(other, 'General')
+    await expect(other.getByTestId('fanart')).toBeChecked()
+
+    // Coming back to the first page shows what the other one saved.
+    await openTab(page, 'Poster')
+    await expect(page.getByTestId('textless')).not.toBeChecked()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByTestId('textless')).toBeChecked()
+
+    await page.reload()
+    await expect(page.getByTestId('textless')).toBeChecked()
+    await openTab(page, 'General')
+    await expect(page.getByTestId('fanart')).toBeChecked()
+  })
 })

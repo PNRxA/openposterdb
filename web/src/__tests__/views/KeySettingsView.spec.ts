@@ -44,6 +44,7 @@ function mountView() {
         PublicHeader: { template: '<header><slot name="nav" /></header>' },
         'router-link': { template: '<a><slot /></a>', props: ['to'] },
         RenderSettingsForm: {
+          name: 'RenderSettingsForm',
           template: '<div data-testid="settings-form">RenderSettingsForm</div>',
           props: ['settings', 'uid', 'loadSettings', 'saveSettings', 'resetSettings'],
           setup(_: unknown, { expose }: { expose: (exposed: object) => void }) {
@@ -190,5 +191,21 @@ describe('KeySettingsView', () => {
     await wrapper.find('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="settings-form"]').exists()).toBe(true)
+  })
+
+  it('answers a save with the settings as saved, or with the reason it failed', async () => {
+    mockLoaded()
+    const wrapper = mountView()
+    await flushPromises()
+    const save = wrapper.findComponent({ name: 'RenderSettingsForm' }).props('saveSettings')
+
+    mockSelfApi.updateSettings.mockResolvedValue({ ok: true, json: () => Promise.resolve({ lang: 'de' }) })
+    expect(await save({ lang: 'de' })).toEqual({ lang: 'de' })
+    expect(mockSelfApi.updateSettings).toHaveBeenCalledWith({ lang: 'de' })
+
+    mockSelfApi.updateSettings.mockResolvedValue({ ok: false, json: () => Promise.resolve({ error: 'Bad' }) })
+    expect(await save({ lang: 'x' })).toBe('Bad')
+    mockSelfApi.updateSettings.mockResolvedValue({ ok: false, json: () => Promise.reject(new Error('no body')) })
+    expect(await save({ lang: 'x' })).toBe('Failed to save')
   })
 })

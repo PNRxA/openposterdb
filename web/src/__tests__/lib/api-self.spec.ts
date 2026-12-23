@@ -12,7 +12,7 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => mockAuthStore,
 }))
 
-import { selfApi, type SaveSettingsPayload } from '@/lib/api'
+import { selfApi } from '@/lib/api'
 
 function makeFetchResponse(status: number, body: unknown = {}) {
   return {
@@ -20,54 +20,6 @@ function makeFetchResponse(status: number, body: unknown = {}) {
     status,
     json: () => Promise.resolve(body),
   }
-}
-
-/** A complete payload; the tests override what they check. */
-const SETTINGS: SaveSettingsPayload = {
-  image_source: 't',
-  lang: 'en',
-  textless: false,
-  ratings_limit: 3,
-  ratings_order: 'imdb,rt,tmdb',
-  ratings_exclude: '',
-  poster_position: 'bc',
-  poster_badge_direction: 'd',
-  poster_badge_split: false,
-  poster_fit: 'native',
-  poster_badge_style: 'h',
-  poster_label_style: 't',
-  poster_badge_size: 'l',
-  poster_badge_shape: 'r',
-  poster_badge_background: 'd',
-  poster_font_size: 'm',
-  logo_ratings_limit: 3,
-  logo_badge_style: 'h',
-  logo_label_style: 't',
-  logo_badge_size: 's',
-  logo_badge_shape: 'r',
-  logo_badge_background: 'd',
-  logo_font_size: 'm',
-  backdrop_ratings_limit: 3,
-  backdrop_position: 'tr',
-  backdrop_badge_direction: 'v',
-  backdrop_edge_inset_x: 0,
-  backdrop_edge_inset_y: 0,
-  backdrop_badge_style: 'v',
-  backdrop_label_style: 't',
-  backdrop_badge_size: 'xl',
-  backdrop_badge_shape: 'r',
-  backdrop_badge_background: 'd',
-  backdrop_font_size: 'm',
-  episode_ratings_limit: 1,
-  episode_position: 'tr',
-  episode_badge_direction: 'v',
-  episode_badge_style: 'v',
-  episode_label_style: 'o',
-  episode_badge_size: 'l',
-  episode_badge_shape: 'r',
-  episode_badge_background: 'd',
-  episode_font_size: 'm',
-  episode_blur: false,
 }
 
 describe('selfApi', () => {
@@ -100,23 +52,16 @@ describe('selfApi', () => {
     expect(url).toContain('/api/key/me/settings')
   })
 
-  it('updateSettings sends PUT with JSON body', async () => {
+  it('updateSettings sends PATCH with only the given fields', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200, { ok: true }))
     vi.stubGlobal('fetch', fetchMock)
 
-    const payload: SaveSettingsPayload = {
-      ...SETTINGS,
-      image_source: 'f',
-      lang: 'de',
-      textless: true,
-      ratings_order: 'mal,imdb,trakt',
-      ratings_exclude: 'rt',
-    }
+    const payload = { lang: 'de', textless: true, episode_blur: true }
     await selfApi.updateSettings(payload)
 
     const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me/settings')
-    expect(options.method).toBe('PUT')
+    expect(options.method).toBe('PATCH')
     expect(options.headers.get('Content-Type')).toBe('application/json')
     expect(JSON.parse(options.body)).toEqual(payload)
   })
@@ -281,22 +226,5 @@ describe('selfApi', () => {
 
     const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
-  })
-
-  it('updateSettings includes episode fields', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200, { ok: true }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await selfApi.updateSettings({ ...SETTINGS, episode_ratings_limit: 2, episode_badge_size: 'xl', episode_blur: true })
-
-    const [, options] = fetchMock.mock.calls[0]!
-    const body = JSON.parse(options.body)
-    expect(body.episode_ratings_limit).toBe(2)
-    expect(body.episode_badge_style).toBe('v')
-    expect(body.episode_label_style).toBe('o')
-    expect(body.episode_badge_size).toBe('xl')
-    expect(body.episode_position).toBe('tr')
-    expect(body.episode_badge_direction).toBe('v')
-    expect(body.episode_blur).toBe(true)
   })
 })

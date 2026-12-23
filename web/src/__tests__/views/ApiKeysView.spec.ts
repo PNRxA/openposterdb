@@ -368,7 +368,7 @@ describe('ApiKeysView', () => {
 
     it("shows the key's settings and updates the list when they are saved or reset", async () => {
       mockKeysApi.getSettings.mockResolvedValue({ ok: true, json: () => Promise.resolve({ lang: 'de' }) })
-      mockKeysApi.updateSettings.mockResolvedValue({ ok: true })
+      mockKeysApi.updateSettings.mockResolvedValue({ ok: true, json: () => Promise.resolve({ lang: 'fr' }) })
       mockKeysApi.deleteSettings.mockResolvedValue({ ok: true })
       const wrapper = await openSettings()
 
@@ -376,7 +376,7 @@ describe('ApiKeysView', () => {
       const form = wrapper.findComponent({ name: 'RenderSettingsForm' })
       expect(form.props()).toMatchObject({ settings: { lang: 'de' }, uid: '2', layout: 'dialog' })
 
-      expect(await form.props('saveSettings')({ lang: 'fr' })).toBeNull()
+      expect(await form.props('saveSettings')({ lang: 'fr' })).toEqual({ lang: 'fr' })
       expect(mockKeysApi.updateSettings).toHaveBeenCalledWith(2, { lang: 'fr' })
       expect(invalidated()).toEqual([['api-keys']])
 

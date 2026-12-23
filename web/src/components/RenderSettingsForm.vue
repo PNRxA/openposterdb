@@ -37,7 +37,7 @@ const props = withDefaults(
     /** `dialog` scrolls inside its container instead of with the page. */
     layout?: 'page' | 'dialog'
     loadSettings: () => Promise<RenderSettings | null>
-    saveSettings: (s: SaveSettingsPayload) => Promise<string | null>
+    saveSettings: (changes: Partial<SaveSettingsPayload>) => Promise<RenderSettings | string>
     resetSettings?: () => Promise<boolean>
     fetchPreview: PreviewFetcher<'poster'>
     /** A type without a fetcher gets no tab. */

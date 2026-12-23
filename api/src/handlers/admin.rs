@@ -4,7 +4,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::cache;
 use crate::error::AppError;
@@ -219,18 +221,22 @@ pub struct GlobalSettingsResponse {
 pub async fn get_settings(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<GlobalSettingsResponse>, AppError> {
-    let db_ref = state.db.clone();
-    let settings = state
-        .global_settings_cache
-        .try_get_with((), async move {
-            let globals = db::get_global_settings(&db_ref).await?;
-            Ok::<_, AppError>(Arc::new(db::parse_global_render_settings(&globals)))
-        })
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(Json(load_settings(&state, &state.db).await?))
+}
+
+/// Read past the caches: a page that edits the settings must see what is saved.
+async fn load_settings(
+    state: &AppState,
+    db: &impl ConnectionTrait,
+) -> Result<GlobalSettingsResponse, AppError> {
+    let globals = db::get_global_settings(db).await?;
+    let settings = db::parse_global_render_settings(&globals);
     let free_api_key_locked = state.config.free_key_enabled.is_some();
-    let free_api_key_enabled = state.is_free_api_key_enabled().await;
-    Ok(Json(GlobalSettingsResponse {
+    let free_api_key_enabled = state
+        .config
+        .free_key_enabled
+        .unwrap_or_else(|| globals.get("free_api_key_enabled").is_some_and(|v| v == "true"));
+    Ok(GlobalSettingsResponse {
         image_source: settings.image_source,
         lang: settings.lang.to_string(),
         textless: settings.textless,
@@ -278,7 +284,7 @@ pub async fn get_settings(
         logo_font_size: settings.logo_font_size,
         backdrop_font_size: settings.backdrop_font_size,
         episode_font_size: settings.episode_font_size,
-    }))
+    })
 }
 
 #[derive(Deserialize)]
@@ -378,6 +384,34 @@ pub async fn update_settings(
     State(state): State<Arc<AppState>>,
     Json(req): Json<UpdateGlobalSettingsRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    save_settings(&state, &state.db, &req).await?;
+    invalidate_settings(&state, req.free_api_key_enabled.is_some()).await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Change only the settings in the body. Returns all of them as they are then.
+pub async fn patch_settings(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<Map<String, Value>>,
+) -> Result<Json<GlobalSettingsResponse>, AppError> {
+    let free_key_sent = patch.contains_key("free_api_key_enabled");
+    let txn = db::begin_write(&state.db).await?;
+    if !patch.is_empty() {
+        let current = db::parse_global_render_settings(&db::get_global_settings(&txn).await?);
+        let req = db::merge_settings(&current, patch, &["free_api_key_enabled"])?;
+        save_settings(&state, &txn, &req).await?;
+    }
+    let saved = load_settings(&state, &txn).await?;
+    txn.commit().await?;
+    invalidate_settings(&state, free_key_sent).await;
+    Ok(Json(saved))
+}
+
+async fn save_settings(
+    state: &AppState,
+    db: &impl TransactionTrait,
+    req: &UpdateGlobalSettingsRequest,
+) -> Result<(), AppError> {
     db::validate_render_settings(&req.lang, req.ratings_limit, &req.ratings_order, &req.ratings_exclude, req.logo_ratings_limit, req.backdrop_ratings_limit, req.episode_ratings_limit)?;
     let textless_str = if req.textless { "true" } else { "false" };
     let limit_str = req.ratings_limit.to_string();
@@ -441,14 +475,17 @@ pub async fn update_settings(
             batch.push(("free_api_key_enabled", free_key_str));
         }
     }
-    db::set_global_settings_batch(&state.db, &batch).await?;
-    // Invalidate caches (preview_cache needs no invalidation — keys encode the config)
+    db::set_global_settings_batch(db, &batch).await
+}
+
+/// Only after the commit, or a reader would cache the old values again.
+/// (preview_cache needs no invalidation — keys encode the config)
+async fn invalidate_settings(state: &AppState, free_key: bool) {
     state.global_settings_cache.invalidate(&()).await;
     state.settings_cache.invalidate_all();
-    if req.free_api_key_enabled.is_some() && state.config.free_key_enabled.is_none() {
+    if free_key && state.config.free_key_enabled.is_none() {
         state.free_api_key_cache.invalidate(&()).await;
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 pub async fn fetch_poster(
