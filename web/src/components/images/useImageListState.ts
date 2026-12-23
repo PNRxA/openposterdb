@@ -73,6 +73,9 @@ function parse(query: LocationQuery, kind: ImageKind): ImageListState {
   }
 }
 
+/** The router also matches other letter case and a trailing slash, but drops both on the next change. */
+const normalize = (path: string) => path.toLowerCase().replace(/\/+$/, '')
+
 /** Page, search, filters, sort and view of an image list, kept in the URL query. */
 export function useImageListState(kind: ImageKind) {
   const route = useRoute()
@@ -80,12 +83,12 @@ export function useImageListState(kind: ImageKind) {
 
   // While leaving, the route already points at the next page but this list is
   // still mounted; ignore that query so it doesn't trigger another request.
-  const path = route.path
+  const path = normalize(route.path)
   const query = shallowRef(route.query)
   watch(
     () => route.query,
     (next) => {
-      if (route.path === path) query.value = next
+      if (normalize(route.path) === path) query.value = next
     },
     { flush: 'sync' },
   )
@@ -94,7 +97,7 @@ export function useImageListState(kind: ImageKind) {
 
   /** Anything but a page or view change goes back to page 1. */
   function update(patch: Partial<ImageListState>, { replace = false } = {}) {
-    if (route.path !== path) return
+    if (normalize(route.path) !== path) return
     const next: LocationQuery = { ...route.query }
     const changes: Partial<ImageListState> = { ...patch }
     if (!('page' in patch) && Object.keys(patch).some((key) => key !== 'view')) changes.page = 1

@@ -26,6 +26,10 @@ const error = ref('')
 watch(open, (isOpen) => {
   if (isOpen) error.value = ''
 })
+// Stays open while it runs, so the result is not lost.
+function onOpenChange(value: boolean) {
+  if (!loading.value) open.value = value
+}
 
 async function confirm() {
   loading.value = true
@@ -50,8 +54,8 @@ async function confirm() {
 </script>
 
 <template>
-  <Dialog v-model:open="open">
-    <DialogContent class="sm:max-w-sm" @close-auto-focus="returnFocus">
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent class="sm:max-w-sm" :show-close-button="!loading" @close-auto-focus="returnFocus">
       <DialogHeader>
         <DialogTitle>Clear {{ KINDS[kind].plural }}</DialogTitle>
         <DialogDescription>
