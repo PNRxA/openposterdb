@@ -657,13 +657,16 @@ pub async fn upsert_available_ratings(
     Ok(())
 }
 
-/// Parse "YYYY-MM-DD" to Unix epoch seconds. Returns `None` for invalid input.
-fn date_str_to_epoch(s: &str) -> Option<u64> {
+/// Parse "YYYY-MM-DD" to Unix epoch seconds, negative before 1970.
+/// Returns `None` for invalid input.
+fn date_str_to_epoch(s: &str) -> Option<i64> {
     let mut parts = s.split('-');
-    let year: u64 = parts.next()?.parse().ok()?;
-    let month: u64 = parts.next()?.parse().ok()?;
-    let day: u64 = parts.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || year < 1970 {
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    // Four-digit years only: placeholders like 0000-00-00 or 0001-01-01 stay
+    // unknown, and the arithmetic below can't overflow.
+    if !(1000..=9999).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
     let max_day = max_days_in_month(year, month);
@@ -674,7 +677,7 @@ fn date_str_to_epoch(s: &str) -> Option<u64> {
     Some(days_from_epoch(year, month, day) * 86400)
 }
 
-fn max_days_in_month(year: u64, month: u64) -> u64 {
+fn max_days_in_month(year: i64, month: i64) -> i64 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -683,17 +686,17 @@ fn max_days_in_month(year: u64, month: u64) -> u64 {
     }
 }
 
-/// Days from 1970-01-01 to the given date, using a closed-form leap year count.
-fn days_from_epoch(year: u64, month: u64, day: u64) -> u64 {
+/// Days from 1970-01-01 to the given date (negative before it), using a closed-form leap year count.
+fn days_from_epoch(year: i64, month: i64, day: i64) -> i64 {
     // Leap years in [1, y] = y/4 - y/100 + y/400
-    let leaps_before = |y: u64| y / 4 - y / 100 + y / 400;
+    let leaps_before = |y: i64| y / 4 - y / 100 + y / 400;
     let prev = year - 1;
     let days_to_year = 365 * (year - 1970) + leaps_before(prev) - leaps_before(1969);
 
     let days_in_month = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut month_days: u64 = 0;
+    let mut month_days = 0;
     for m in 1..month {
-        month_days += days_in_month[m as usize] as u64;
+        month_days += days_in_month[m as usize];
     }
     if month > 2 && is_leap(year) {
         month_days += 1;
@@ -702,7 +705,7 @@ fn days_from_epoch(year: u64, month: u64, day: u64) -> u64 {
     days_to_year + month_days + day - 1
 }
 
-fn is_leap(y: u64) -> bool {
+fn is_leap(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
@@ -716,7 +719,7 @@ pub fn compute_stale_secs(
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_secs() as i64;
 
     let epoch = match release_date_str.and_then(date_str_to_epoch) {
         Some(e) => e,
@@ -728,7 +731,7 @@ pub fn compute_stale_secs(
         return min_stale;
     }
 
-    let film_age = now - epoch;
+    let film_age = (now - epoch) as u64;
     if film_age >= max_age {
         return 0; // never stale
     }
@@ -749,8 +752,9 @@ mod tests {
 
     #[test]
     fn compute_stale_invalid_date() {
-        let result = compute_stale_secs(Some("not-a-date"), 86400, 31_536_000);
-        assert_eq!(result, 86400);
+        for date in ["not-a-date", "", "1969-02-30", "0000-00-00", "0001-01-01"] {
+            assert_eq!(compute_stale_secs(Some(date), 86400, 31_536_000), 86400, "{date:?}");
+        }
     }
 
     #[test]
@@ -761,9 +765,17 @@ mod tests {
 
     #[test]
     fn compute_stale_old_film() {
-        // Film from 2000 — age far exceeds max_age of 1 year
-        let result = compute_stale_secs(Some("2000-01-01"), 86400, 31_536_000);
-        assert_eq!(result, 0);
+        // Films older than max_age (1 year) → never stale
+        for date in ["2000-01-01", "1970-01-01", "1969-12-31", "1902-09-01"] {
+            assert_eq!(compute_stale_secs(Some(date), 86400, 31_536_000), 0, "{date}");
+        }
+    }
+
+    #[test]
+    fn compute_stale_pre_epoch_film_younger_than_max_age() {
+        let max_age = 130 * 31_536_000;
+        let result = compute_stale_secs(Some("1969-12-31"), 86400, max_age);
+        assert!(result > 86400 && result < max_age, "{result}");
     }
 
     #[test]
@@ -789,7 +801,19 @@ mod tests {
 
     #[test]
     fn date_str_to_epoch_pre_epoch() {
-        assert_eq!(date_str_to_epoch("1969-01-01"), None);
+        assert_eq!(date_str_to_epoch("1969-12-31"), Some(-86400));
+        assert_eq!(date_str_to_epoch("1969-01-01"), Some(-31_536_000));
+        assert_eq!(date_str_to_epoch("1968-03-01"), Some(-57_974_400));
+        assert_eq!(date_str_to_epoch("1968-02-29"), Some(-58_060_800));
+        assert_eq!(date_str_to_epoch("1902-09-01"), Some(-2_124_921_600));
+        assert_eq!(date_str_to_epoch("1900-02-29"), None);
+    }
+
+    #[test]
+    fn date_str_to_epoch_year_out_of_range() {
+        for date in ["0000-00-00", "0001-01-01", "69-12-31", "999-12-31", "10000-01-01"] {
+            assert_eq!(date_str_to_epoch(date), None, "{date}");
+        }
     }
 
     #[test]
