@@ -211,7 +211,8 @@ function purgeUrl(kind: string, idType: string, idValue: string, scope: PurgeSco
 
 export const adminApi = {
   getStats: (): Promise<Response> => get('/api/admin/stats'),
-  purgeAll: (): Promise<Response> => post('/api/admin/cache/purge'),
+  /** Clear every cached image, and the index of which rating sources each title has if asked to. */
+  purgeAll: (ratingsIndex: boolean): Promise<Response> => post(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`),
   clearPosters: (): Promise<Response> => del('/api/admin/posters'),
   clearLogos: (): Promise<Response> => del('/api/admin/logos'),
   clearBackdrops: (): Promise<Response> => del('/api/admin/backdrops'),

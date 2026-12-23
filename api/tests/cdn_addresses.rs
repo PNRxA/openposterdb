@@ -591,7 +591,7 @@ async fn cleanup_removes_old_settings_unless_an_image_has_them() {
     assert_eq!(ids(db).await, ["2", "3"]);
 
     // The id of a deleted row is never given to another.
-    db::delete_all_image_meta(db).await.unwrap();
+    db::delete_all_image_meta(db, i64::MAX).await.unwrap();
     assert_eq!(db::delete_unused_cdn_settings(db, NOW + 2 * DAY).await.unwrap(), 2);
     let id = db::upsert_cdn_settings(db, "a", "", &settings()).await.unwrap();
     assert!(id > 3, "{id}");

@@ -863,6 +863,7 @@ pub struct PurgeAllResponse {
     /// background removal). 0 under `EXTERNAL_CACHE_ONLY`.
     pub dirs_cleared: u64,
     pub meta_deleted: u64,
+    /// 0 if the `available_ratings` index was kept.
     pub ratings_deleted: u64,
 }
 
@@ -1159,12 +1160,47 @@ pub async fn clear_episodes(State(state): State<Arc<AppState>>) -> Result<Json<P
     clear_kind(state, cache::ImageType::Episode).await
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct PurgeAllQuery {
+    /// Whether to clear the `available_ratings` index too.
+    #[serde(default = "default_true")]
+    pub ratings_index: bool,
+}
+
 /// Clear the entire image cache: all rendered files + raw downloads on disk,
 /// all `image_meta` / `available_ratings` rows, and every image-related
-/// in-memory cache. Auth and settings caches are intentionally left intact.
+/// in-memory cache. Auth and settings caches are intentionally left intact, and
+/// with `?ratings_index=false` so is the `available_ratings` index.
+///
+/// Runs in its own task, like [`clear_kind`].
 pub async fn purge_all(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<PurgeAllQuery>,
 ) -> Result<Json<PurgeAllResponse>, AppError> {
+    let ratings_index = query.ratings_index;
+    let task = tokio::spawn(async move {
+        let result = run_purge_all(&state, ratings_index).await;
+        // Logged here because the client may be gone by now.
+        match &result {
+            Ok(Json(cleared)) => tracing::info!(
+                ratings_index,
+                meta_deleted = cleared.meta_deleted,
+                ratings_deleted = cleared.ratings_deleted,
+                "cleared the image cache"
+            ),
+            Err(e) => tracing::error!(ratings_index, error = %e, "failed to clear the image cache"),
+        }
+        result
+    });
+    task.await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+async fn run_purge_all(state: &AppState, ratings_index: bool) -> Result<Json<PurgeAllResponse>, AppError> {
     // Rename the cache subdirs aside (O(1) regardless of file count) so the cache
     // is cleared instantly, then delete the staged dirs on a background task — a
     // huge cache (hundreds of thousands of files) must not block the request. Any
@@ -1180,19 +1216,32 @@ pub async fn purge_all(
         count
     };
 
-    let meta_deleted = db::delete_all_image_meta(&state.db).await?;
-    let ratings_deleted = db::delete_all_available_ratings(&state.db).await?;
+    // Rows written from here on are kept, also those of the index, although its
+    // turn may come much later.
+    let started_at = chrono::Utc::now().timestamp();
+    // Images rendered while the rows are being deleted stay, so they must not be
+    // made from old ratings and artwork.
+    invalidate_image_caches(state);
 
-    state.image_mem_cache.invalidate_all();
-    state.image_inflight.invalidate_all();
-    state.id_cache.invalidate_all();
-    state.ratings_cache.invalidate_all();
-    state.available_ratings_cache.invalidate_all();
-    state.fanart_cache.invalidate_all();
-    state.fanart_negative.invalidate_all();
-    state.fanart_failed.invalidate_all();
-    state.tmdb_images_cache.invalidate_all();
-    state.preview_cache.invalidate_all();
+    let deleted = async {
+        let meta_deleted = db::delete_all_image_meta(&state.db, started_at).await?;
+        let ratings_deleted = if ratings_index {
+            db::delete_all_available_ratings(&state.db, started_at).await?
+        } else {
+            0
+        };
+        Ok::<_, AppError>((meta_deleted, ratings_deleted))
+    }
+    .await;
+
+    // Again, for what requests under way at the start have put there since. Even if
+    // a delete failed part-way: the files are already gone, so memory must not keep
+    // serving the images.
+    invalidate_image_caches(state);
+    if ratings_index {
+        // Only now, as the rows could be read until they were deleted.
+        state.available_ratings_cache.invalidate_all();
+    }
 
     // `invalidate_all` is lazy. Flush the caches whose entry counts feed the stats
     // endpoint so the dashboard's immediate post-purge refetch shows zeroed counts
@@ -1200,6 +1249,7 @@ pub async fn purge_all(
     state.image_mem_cache.run_pending_tasks().await;
     state.id_cache.run_pending_tasks().await;
     state.ratings_cache.run_pending_tasks().await;
+    let (meta_deleted, ratings_deleted) = deleted?;
 
     Ok(Json(PurgeAllResponse {
         ok: true,
@@ -1208,4 +1258,17 @@ pub async fn purge_all(
         meta_deleted,
         ratings_deleted,
     }))
+}
+
+/// Empty every image-related in-memory cache but that of the `available_ratings` index.
+fn invalidate_image_caches(state: &AppState) {
+    state.image_mem_cache.invalidate_all();
+    state.image_inflight.invalidate_all();
+    state.id_cache.invalidate_all();
+    state.ratings_cache.invalidate_all();
+    state.fanart_cache.invalidate_all();
+    state.fanart_negative.invalidate_all();
+    state.fanart_failed.invalidate_all();
+    state.tmdb_images_cache.invalidate_all();
+    state.preview_cache.invalidate_all();
 }

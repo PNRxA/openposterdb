@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, useId } from 'vue'
 import { Trash2, Loader2 } from 'lucide-vue-next'
 import { adminApi } from '@/lib/api'
 import { clearProblem, problemOf } from '@/components/images/operations'
 import { CDN_KEEPS_COPIES } from '@/components/images/rows'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
 
 withDefaults(defineProps<{ size?: 'sm' | 'default' }>(), { size: 'default' })
 const emit = defineEmits<{ cleared: [message: string] }>()
@@ -18,13 +20,21 @@ const emit = defineEmits<{ cleared: [message: string] }>()
 const open = ref(false)
 const loading = ref(false)
 const error = ref('')
+const ratingsIndex = ref(false)
+const id = useId()
+
+// Stays open while it runs, so the result is not lost.
+function onOpenChange(value: boolean) {
+  if (!loading.value) open.value = value
+}
 
 async function confirmClear() {
+  if (loading.value) return
   loading.value = true
   error.value = ''
 
   try {
-    const res = await adminApi.purgeAll()
+    const res = await adminApi.purgeAll(ratingsIndex.value)
     if (!res.ok) {
       error.value = clearProblem(await problemOf(res))
       return
@@ -44,6 +54,7 @@ async function confirmClear() {
 
 function openDialog() {
   error.value = ''
+  ratingsIndex.value = false
   open.value = true
 }
 </script>
@@ -54,8 +65,8 @@ function openDialog() {
     Clear cache
   </Button>
 
-  <Dialog :open="open" @update:open="(v: boolean) => { if (!v) open = false }">
-    <DialogContent class="max-w-sm">
+  <Dialog :open="open" @update:open="onOpenChange">
+    <DialogContent class="max-w-sm" :show-close-button="!loading">
       <DialogHeader>
         <DialogTitle>Clear cache</DialogTitle>
       </DialogHeader>
@@ -65,10 +76,28 @@ function openDialog() {
           images, raw downloads, and in-memory caches. Images are regenerated on the
           next request, so the first load of each title will be slower.
         </p>
-        <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+        <div class="flex gap-2.5">
+          <Checkbox
+            :id="id"
+            v-model="ratingsIndex"
+            class="-mt-0.5"
+            :disabled="loading"
+            :aria-describedby="`${id}-note`"
+          />
+          <div class="space-y-1">
+            <Label :for="id">Also clear the ratings index</Label>
+            <p :id="`${id}-note`" class="text-sm text-muted-foreground">
+              It records which rating sources each title has. Without it, an image made
+              while a ratings provider is down can replace a complete one and stay
+              without some of its badges.
+            </p>
+          </div>
+        </div>
+        <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
         <div class="flex justify-end gap-2">
           <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
-          <Button variant="destructive" :disabled="loading" @click="confirmClear">
+          <!-- Not `disabled` while it runs: with nothing left to focus, Tab would leave the dialog. -->
+          <Button variant="destructive" class="aria-disabled:opacity-50" :aria-disabled="loading" @click="confirmClear">
             <Loader2 v-if="loading" class="animate-spin" />
             Clear cache
           </Button>

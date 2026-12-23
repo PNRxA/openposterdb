@@ -423,7 +423,7 @@ async fn title_purge_and_clear_all_force_a_rewrite() {
     fanart_request(&state).await;
     assert_rewritten(&state, "i", OLD_DATE).await;
 
-    let _ = admin::purge_all(State(state.clone())).await.unwrap();
+    let _ = admin::purge_all(State(state.clone()), Query(admin::PurgeAllQuery { ratings_index: true })).await.unwrap();
     assert!(ratings_row(&state).await.is_none());
     seed_title(&state, OLD_DATE).await;
     seed_ratings(&state, &[RatingSource::Imdb]).await;

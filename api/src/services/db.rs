@@ -2340,6 +2340,49 @@ pub const NEXT_IMAGE_META_OF_KIND_SQL: &str = "SELECT rowid AS next_rowid FROM i
 pub const DELETE_IMAGE_META_BATCH_SQL: &str = "DELETE FROM image_meta \
      WHERE rowid > ? AND rowid <= ? AND +image_type = ? AND updated_at <= ?";
 
+/// The rows that [`delete_in_batches`] removes. Its statements look at one rowid
+/// range at a time, and must find it by rowid, whatever indexes the table has.
+pub struct RowsToDelete {
+    /// Selects a `min_rowid` and `max_rowid` that all the rows lie between.
+    pub bounds_sql: String,
+    /// Selects the first matching row in a range, as `next_rowid`.
+    pub next_sql: String,
+    pub delete_sql: String,
+    /// Bound in each statement if set: the image kind.
+    kind: Option<&'static str>,
+}
+
+impl RowsToDelete {
+    fn image_meta_of_kind(image_type: crate::cache::ImageType) -> Self {
+        Self {
+            // `max(rowid)` of the whole table would be a single lookup, but then finding
+            // the first row, and that none are left, would scan the whole table for a kind
+            // with few or no rows. The kind's own bounds come from its index entries alone,
+            // all of which the delete has to visit anyway.
+            bounds_sql: "SELECT min(rowid) AS min_rowid, max(rowid) AS max_rowid FROM image_meta WHERE image_type = ?".into(),
+            next_sql: NEXT_IMAGE_META_OF_KIND_SQL.into(),
+            delete_sql: DELETE_IMAGE_META_BATCH_SQL.into(),
+            kind: Some(image_type.db_value()),
+        }
+    }
+
+    /// All rows of a table that has a rowid and an `updated_at`.
+    pub fn whole_table(table: &str) -> Self {
+        Self {
+            // Separate, because a single query for both would scan the whole table.
+            bounds_sql: format!(
+                "SELECT (SELECT min(rowid) FROM {table}) AS min_rowid, (SELECT max(rowid) FROM {table}) AS max_rowid"
+            ),
+            next_sql: format!(
+                "SELECT rowid AS next_rowid FROM {table} \
+                 WHERE rowid > ? AND rowid <= ? AND updated_at <= ? ORDER BY rowid LIMIT 1"
+            ),
+            delete_sql: format!("DELETE FROM {table} WHERE rowid > ? AND rowid <= ? AND updated_at <= ?"),
+            kind: None,
+        }
+    }
+}
+
 /// SQLite's default for `wal_autocheckpoint`, which the app leaves alone.
 const DEFAULT_WAL_AUTOCHECKPOINT: i64 = 1000;
 
@@ -2421,8 +2464,8 @@ async fn checkpoint_after_batches(mut conn: sqlx::pool::PoolConnection<sqlx::Sql
     took
 }
 
-/// Delete all `image_meta` rows of one image kind (clear-by-kind purge).
-/// Returns the number of rows removed.
+/// Delete the given rows that were last written at `cutoff` or before, in Unix
+/// seconds. Returns the number of rows removed.
 ///
 /// SQLite allows one writer at a time, and a single statement over a large table
 /// would hold that lock long enough for every other write to time out. So this
@@ -2435,12 +2478,8 @@ async fn checkpoint_after_batches(mut conn: sqlx::pool::PoolConnection<sqlx::Sql
 /// (see [`checkpoint_after_batches`]). They happen after the lock is released, so
 /// counting them would make a batch look slow and shrink the ranges needlessly.
 ///
-/// Rows written after the clear began are kept: they describe images rendered
-/// since. An error part-way leaves the earlier batches deleted.
-pub async fn delete_image_meta_by_kind(
-    db: &DatabaseConnection,
-    image_type: crate::cache::ImageType,
-) -> Result<u64, AppError> {
+/// An error part-way leaves the earlier batches deleted.
+async fn delete_in_batches(db: &DatabaseConnection, rows: &RowsToDelete, cutoff: i64) -> Result<u64, AppError> {
     use sea_orm::{DbBackend, Statement};
     use std::time::{Duration, Instant};
 
@@ -2454,26 +2493,11 @@ pub async fn delete_image_meta_by_kind(
     let pool = db.get_sqlite_connection_pool();
     let sqlx_err = |e: sqlx::Error| AppError::DbError(e.to_string());
 
-    let started_at = chrono::Utc::now().timestamp();
     let db_err = |e: sea_orm::DbErr| AppError::DbError(e.to_string());
-    let statement = |sql: &str, after: i64, up_to: i64| {
-        Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            sql,
-            [after.into(), up_to.into(), image_type.db_value().into(), started_at.into()],
-        )
-    };
+    let kind = || rows.kind.map(sea_orm::Value::from);
 
-    // `max(rowid)` of the whole table would be a single lookup, but then finding
-    // the first row, and that none are left, would scan the whole table for a kind
-    // with few or no rows. The kind's own bounds come from its index entries alone,
-    // all of which the delete has to visit anyway.
     let bounds = db
-        .query_one(Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "SELECT min(rowid) AS min_rowid, max(rowid) AS max_rowid FROM image_meta WHERE image_type = ?",
-            [image_type.db_value().into()],
-        ))
+        .query_one(Statement::from_sql_and_values(DbBackend::Sqlite, &rows.bounds_sql, kind()))
         .await
         .map_err(db_err)?;
     let Some(bounds) = bounds else { return Ok(0) };
@@ -2489,8 +2513,9 @@ pub async fn delete_image_meta_by_kind(
         // Jump to the next matching row with a read, which blocks nobody. A delete
         // takes the write lock even when it matches nothing, so walking through
         // gaps and other kinds' rows with deletes would keep writers waiting.
+        let values = [after.into(), max_rowid.into()].into_iter().chain(kind()).chain([cutoff.into()]);
         let next = db
-            .query_one(statement(NEXT_IMAGE_META_OF_KIND_SQL, after, max_rowid))
+            .query_one(Statement::from_sql_and_values(DbBackend::Sqlite, &rows.next_sql, values))
             .await
             .map_err(db_err)?;
         let Some(next) = next else { break };
@@ -2503,13 +2528,11 @@ pub async fn delete_image_meta_by_kind(
         let batch_start = Instant::now();
         let result = match autocheckpoint_off {
             Ok(()) => {
-                sqlx::query(DELETE_IMAGE_META_BATCH_SQL)
-                    .bind(first)
-                    .bind(last)
-                    .bind(image_type.db_value())
-                    .bind(started_at)
-                    .execute(&mut *conn)
-                    .await
+                let mut query = sqlx::query(&rows.delete_sql).bind(first).bind(last);
+                if let Some(kind) = rows.kind {
+                    query = query.bind(kind);
+                }
+                query.bind(cutoff).execute(&mut *conn).await
             }
             Err(e) => Err(e),
         };
@@ -2548,24 +2571,29 @@ pub async fn delete_image_meta_by_kind(
     Ok(deleted)
 }
 
-/// Delete all `image_meta` rows (clear-all purge). Returns the number removed.
-pub async fn delete_all_image_meta(db: &impl ConnectionTrait) -> Result<u64, AppError> {
-    use crate::entity::image_meta;
-    let result = image_meta::Entity::delete_many()
-        .exec(db)
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
-    Ok(result.rows_affected)
+/// Delete all `image_meta` rows of one image kind (clear-by-kind purge).
+/// Returns the number of rows removed.
+///
+/// Rows written after the clear began are kept: they describe images rendered
+/// since. See [`delete_in_batches`].
+pub async fn delete_image_meta_by_kind(
+    db: &DatabaseConnection,
+    image_type: crate::cache::ImageType,
+) -> Result<u64, AppError> {
+    let started_at = chrono::Utc::now().timestamp();
+    delete_in_batches(db, &RowsToDelete::image_meta_of_kind(image_type), started_at).await
 }
 
-/// Delete all `available_ratings` rows (clear-all purge). Returns the number removed.
-pub async fn delete_all_available_ratings(db: &impl ConnectionTrait) -> Result<u64, AppError> {
-    use crate::entity::available_ratings;
-    let result = available_ratings::Entity::delete_many()
-        .exec(db)
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
-    Ok(result.rows_affected)
+/// Delete all `image_meta` rows last written at `cutoff` or before (clear-all
+/// purge). Returns the number removed. See [`delete_in_batches`].
+pub async fn delete_all_image_meta(db: &DatabaseConnection, cutoff: i64) -> Result<u64, AppError> {
+    delete_in_batches(db, &RowsToDelete::whole_table("image_meta"), cutoff).await
+}
+
+/// Delete all `available_ratings` rows last written at `cutoff` or before (clear-all
+/// purge). Returns the number removed. See [`delete_in_batches`].
+pub async fn delete_all_available_ratings(db: &DatabaseConnection, cutoff: i64) -> Result<u64, AppError> {
+    delete_in_batches(db, &RowsToDelete::whole_table("available_ratings"), cutoff).await
 }
 
 // --- CDN settings ---

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ClearCacheButton from '@/components/ClearCacheButton.vue'
 
 const mockAdminApi = vi.hoisted(() => ({ purgeAll: vi.fn() }))
@@ -85,5 +85,85 @@ describe('ClearCacheButton', () => {
 
     expect(wrapper.emitted('cleared')).toBeFalsy()
     expect(wrapper.text()).toContain('boom. The server may still be clearing.')
+  })
+})
+
+describe('ClearCacheButton dialog', () => {
+  let wrapper: VueWrapper
+  let finish: (res: unknown) => void
+
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
+  const checkbox = () => dialog()!.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+  const button = (name: string) =>
+    [...dialog()!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)
+  const pressEscape = () =>
+    dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  const clickOutside = () => document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+
+  async function click(element: HTMLElement) {
+    element.click()
+    await flushPromises()
+  }
+  async function open() {
+    await click(wrapper.find('button').element)
+    // Clicks outside only count from the next task on.
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    mockAdminApi.purgeAll.mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    wrapper = mount(ClearCacheButton, { attachTo: document.body })
+    await open()
+  })
+  afterEach(() => wrapper.unmount())
+
+  it('keeps the ratings index by default', async () => {
+    expect(checkbox().getAttribute('aria-checked')).toBe('false')
+    await click(button('Clear cache')!)
+    expect(mockAdminApi.purgeAll.mock.calls).toEqual([[false]])
+  })
+
+  it('clears the ratings index if asked to, by a click on the label too', async () => {
+    await click(dialog()!.querySelector('label')!)
+    expect(checkbox().getAttribute('aria-checked')).toBe('true')
+    await click(button('Clear cache')!)
+    expect(mockAdminApi.purgeAll.mock.calls).toEqual([[true]])
+    expect(checkbox().disabled).toBe(true)
+  })
+
+  it('forgets the choice when it is opened again', async () => {
+    await click(checkbox())
+    expect(checkbox().getAttribute('aria-checked')).toBe('true')
+    await click(button('Cancel')!)
+    expect(dialog()).toBeNull()
+    await open()
+    expect(checkbox().getAttribute('aria-checked')).toBe('false')
+  })
+
+  it.each([
+    ['Escape', pressEscape],
+    ['a click outside', clickOutside],
+  ])('stays open on %s while it runs, so an error is not lost', async (_, requestClose) => {
+    await click(button('Clear cache')!)
+    expect(button('Close')).toBeUndefined()
+    requestClose()
+    await flushPromises()
+    expect(dialog()).not.toBeNull()
+
+    finish({ ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) })
+    await flushPromises()
+    expect(dialog()!.querySelector('[role="alert"]')!.textContent).toContain('boom')
+
+    requestClose()
+    await flushPromises()
+    expect(dialog()).toBeNull()
+  })
+
+  it('keeps a focusable button while it runs, that does not start it again', async () => {
+    await click(button('Clear cache')!)
+    expect(dialog()!.querySelectorAll('button:not(:disabled)')).toHaveLength(1)
+    await click(button('Clear cache')!)
+    expect(mockAdminApi.purgeAll).toHaveBeenCalledTimes(1)
   })
 })
