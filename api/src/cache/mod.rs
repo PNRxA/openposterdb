@@ -644,10 +644,11 @@ pub async fn read_available_ratings(
     Some(model.sources)
 }
 
-/// The stored rating sources of a title, however old the row is.
-pub async fn read_stored_ratings(db: &DatabaseConnection, id_key: &str) -> Option<String> {
-    let row = available_ratings::Entity::find_by_id(id_key).one(db).await;
-    row.ok().flatten().map(|m| m.sources)
+/// The stored rating sources of a title, however old the row is. A failed read is
+/// an error, so that it isn't taken for a missing row.
+pub async fn read_stored_ratings(db: &DatabaseConnection, id_key: &str) -> Result<Option<String>, AppError> {
+    let row = available_ratings::Entity::find_by_id(id_key).one(db).await?;
+    Ok(row.map(|m| m.sources))
 }
 
 /// Store which rating sources have data for a movie so the hot path can

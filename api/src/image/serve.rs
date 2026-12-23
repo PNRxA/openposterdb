@@ -381,7 +381,7 @@ pub fn settings_hash(settings: &RenderSettings, kind: cache::ImageType, image_si
 ///
 /// - Unreleased / unknown release date → 1 day
 /// - Just released → 1 day
-/// - Linearly scales up to 1 year as film age approaches `max_age_secs`
+/// - After that → `min_stale_secs` plus a quarter of the film's age
 /// - Older than `max_age_secs` → 1 year
 pub fn compute_cdn_max_age(release_date: Option<&str>, min_stale_secs: u64, max_age_secs: u64) -> u64 {
     let stale = cache::compute_stale_secs(release_date, min_stale_secs, max_age_secs);
@@ -501,23 +501,36 @@ async fn upsert_available_ratings_cached(
 /// made with them are better than anything that could be rendered now. They are
 /// put in memory even if the row has expired, so that the next requests find
 /// those images without looking up the title.
+///
+/// If a provider failed and the row can't be read, nothing is known about what is
+/// missing. Nothing is stored then, and the result is an error.
 async fn store_available_ratings(
     state: &AppState,
     id_key: &str,
     result: &ratings::RatingsResult,
     release_date: Option<&str>,
-) -> Option<String> {
+) -> Result<Option<String>, AppError> {
     let sources = ratings::available_sources_string(&result.badges);
-    if result.incomplete
-        && let Some(stored) = cache::read_stored_ratings(&state.db, id_key).await
-        && stored.chars().any(|c| !sources.contains(c))
-    {
-        let entry = AvailableRatingsEntry { sources: Some(stored.clone()), persisted: None };
-        state.available_ratings_cache.insert(id_key.to_string(), entry).await;
-        return Some(stored);
+    if result.incomplete {
+        let stored = cache::read_stored_ratings(&state.db, id_key).await.map_err(|e| {
+            tracing::warn!(error = %e, key = %id_key, "available_ratings read failed");
+            AppError::RatingsIncomplete
+        })?;
+        if let Some(stored) = stored
+            && stored.chars().any(|c| !sources.contains(c))
+        {
+            keep_stored_ratings(state, id_key, &stored).await;
+            return Ok(Some(stored));
+        }
     }
     upsert_available_ratings_cached(state, id_key, &sources, release_date).await;
-    None
+    Ok(None)
+}
+
+/// Put a row's sources in memory although the row may have expired.
+async fn keep_stored_ratings(state: &AppState, id_key: &str, stored: &str) {
+    let entry = AvailableRatingsEntry { sources: Some(stored.to_string()), persisted: None };
+    state.available_ratings_cache.insert(id_key.to_string(), entry).await;
 }
 
 /// Resolve an ID and fetch ratings.
@@ -836,6 +849,28 @@ impl ImageRequest<'_> {
         ))?;
         Ok(self.cached(&slot).await?.map(|entry| Served::new(entry, slot.key)))
     }
+
+    /// Answer a request whose title could not be looked up. If the reason is an
+    /// outage rather than the request or the title, the image made with the stored
+    /// sources is served, however old those are. Otherwise the error is returned.
+    async fn cached_despite(&self, error: AppError) -> Result<Served, AppError> {
+        let is_outage = !matches!(error, AppError::IdNotFound(_) | AppError::BadRequest(_) | AppError::InvalidIdType(_));
+        // Without ratings the fast path has already looked for the only image.
+        if !is_outage || self.ratings_limit == 0 {
+            return Err(error);
+        }
+        let id_key = format!("{}/{}", self.id_type.as_str(), self.id_value);
+        let Ok(Some(stored)) = cache::read_stored_ratings(&self.state.db, &id_key).await else {
+            return Err(error);
+        };
+        let Ok(Some(served)) = self.cached_for_sources(&stored).await else {
+            return Err(error);
+        };
+        tracing::warn!(key = %id_key, error = %error, "title lookup failed, serving the cached image");
+        // So that the next requests don't wait for the failing lookup.
+        keep_stored_ratings(self.state, &id_key, &stored).await;
+        Ok(served)
+    }
 }
 
 pub async fn handle_inner(
@@ -918,7 +953,13 @@ pub async fn handle_inner(
     let resolve_start = Instant::now();
     let skip_ratings = settings.ratings_limit == 0;
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await?;
+        match resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await {
+            Ok(found) => found,
+            // The TMDB poster is not what was asked for, and a CDN could keep it
+            // for months.
+            Err(e) if use_fanart => return Err(e),
+            Err(e) => return request.cached_despite(e).await,
+        };
     let resolve_ms = resolve_start.elapsed().as_millis() as u64;
 
     // Persist available sources for future fast-path lookups (always write,
@@ -929,7 +970,8 @@ pub async fn handle_inner(
     let kept_sources = if skip_ratings {
         None
     } else {
-        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+        // If the stored row can't be read, there is no known image to keep.
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.unwrap_or_default()
     };
 
     // Fanart-preferred requests are served entirely by `try_fanart_path`: a
@@ -1473,7 +1515,7 @@ fn trigger_background_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
                 return Err(AppError::RatingsIncomplete);
             }
         }
@@ -1509,7 +1551,7 @@ fn trigger_logo_backdrop_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
                 return Err(AppError::RatingsIncomplete);
             }
         }
@@ -1693,7 +1735,7 @@ fn trigger_episode_refresh(
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Episode, skip_ratings).await?;
         if !skip_ratings {
             let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.is_some() {
+            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
                 return Err(AppError::RatingsIncomplete);
             }
         }
@@ -2503,7 +2545,10 @@ pub async fn handle_episode_inner(
     // Slow path: resolve ID and fetch ratings (no episode uplift — this IS the episode endpoint)
     let skip_ratings = settings.episode_ratings_limit == 0;
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Episode, skip_ratings).await?;
+        match resolve_with_ratings(state, id_type, id_value, ResolvePreference::Episode, skip_ratings).await {
+            Ok(found) => found,
+            Err(e) => return request.cached_despite(e).await,
+        };
 
     require_episode(&resolved, id_value)?;
 
@@ -2511,7 +2556,8 @@ pub async fn handle_episode_inner(
     let kept_sources = if skip_ratings {
         None
     } else {
-        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+        // If the stored row can't be read, there is no known image to keep.
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.unwrap_or_default()
     };
 
     // A provider failed: rather than an image with fewer badges, serve the one
@@ -2650,7 +2696,10 @@ pub async fn handle_logo_backdrop_inner(
     let skip_ratings = type_ratings_limit == 0;
     let resolve_start = Instant::now();
     let (resolved, ratings_result, cross_ids) =
-        resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await?;
+        match resolve_with_ratings(state, id_type, id_value, ResolvePreference::Series, skip_ratings).await {
+            Ok(found) => found,
+            Err(e) => return request.cached_despite(e).await,
+        };
     let resolve_ms = resolve_start.elapsed().as_millis() as u64;
 
     // Persist available sources for future fast-path lookups (always write,
@@ -2660,7 +2709,8 @@ pub async fn handle_logo_backdrop_inner(
     let kept_sources = if skip_ratings {
         None
     } else {
-        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await
+        // If the stored row can't be read, there is no known image to keep.
+        store_available_ratings(state, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await.unwrap_or_default()
     };
 
     // A provider failed: rather than an image with fewer badges, serve the one

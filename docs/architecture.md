@@ -180,6 +180,8 @@ When a ratings provider fails (quota used up, server error, timeout), the badges
 - A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
 - Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
 
+If the title itself can't be looked up because TMDB is failing, a request with an expired row is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
+
 A provider that doesn't have the title (404) hasn't failed, so its badges do go away. Posters with fanart.tv as the preferred source are always looked up by the badges available now. During a failure they show fewer badges, but the complete image stays on disk and is used again afterwards.
 
 ### CDN caching
