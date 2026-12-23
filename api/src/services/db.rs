@@ -1,4 +1,5 @@
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, Set, TransactionTrait};
+use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use std::collections::HashMap;
@@ -2980,6 +2981,104 @@ pub fn parse_global_render_settings(globals: &HashMap<String, String>) -> Render
     }
 }
 
+fn parse_api_key_render_settings(s: &api_key_settings::Model) -> RenderSettings {
+    RenderSettings {
+        image_source: parse_setting_or_default(&s.image_source, "image_source", ImageSource::parse, ImageSource::Tmdb),
+        lang: Arc::from(s.lang.as_str()),
+        textless: s.textless,
+        ratings_limit: s.ratings_limit,
+        ratings_order: Arc::from(s.ratings_order.as_str()),
+        ratings_exclude: Arc::from(s.ratings_exclude.as_str()),
+        is_default: false,
+        poster_position: parse_setting_or_default(&s.poster_position, "poster_position", BadgePosition::parse, BadgePosition::BottomCenter),
+        logo_ratings_limit: s.logo_ratings_limit,
+        backdrop_ratings_limit: s.backdrop_ratings_limit,
+        poster_badge_style: parse_setting_or_default(&s.poster_badge_style, "poster_badge_style", BadgeStyle::parse, BadgeStyle::Default),
+        logo_badge_style: parse_setting_or_default(&s.logo_badge_style, "logo_badge_style", BadgeStyle::parse, BadgeStyle::Vertical),
+        backdrop_badge_style: parse_setting_or_default(&s.backdrop_badge_style, "backdrop_badge_style", BadgeStyle::parse, BadgeStyle::Vertical),
+        poster_label_style: parse_setting_or_default(&s.poster_label_style, "poster_label_style", LabelStyle::parse, LabelStyle::Official),
+        logo_label_style: parse_setting_or_default(&s.logo_label_style, "logo_label_style", LabelStyle::parse, LabelStyle::Official),
+        backdrop_label_style: parse_setting_or_default(&s.backdrop_label_style, "backdrop_label_style", LabelStyle::parse, LabelStyle::Official),
+        poster_badge_direction: parse_setting_or_default(&s.poster_badge_direction, "poster_badge_direction", BadgeDirection::parse, BadgeDirection::Default),
+        poster_badge_split: s.poster_badge_split,
+        poster_fit: parse_setting_or_default(&s.poster_fit, "poster_fit", PosterFit::parse, default_poster_fit()),
+        poster_badge_size: parse_setting_or_default(&s.poster_badge_size, "poster_badge_size", BadgeSize::parse, BadgeSize::Medium),
+        logo_badge_size: parse_setting_or_default(&s.logo_badge_size, "logo_badge_size", BadgeSize::parse, BadgeSize::Medium),
+        backdrop_badge_size: parse_setting_or_default(&s.backdrop_badge_size, "backdrop_badge_size", BadgeSize::parse, BadgeSize::Medium),
+        backdrop_position: parse_setting_or_default(&s.backdrop_position, "backdrop_position", BadgePosition::parse, default_backdrop_position()),
+        backdrop_badge_direction: parse_setting_or_default(&s.backdrop_badge_direction, "backdrop_badge_direction", BadgeDirection::parse, default_backdrop_badge_direction()),
+        backdrop_edge_inset_x: clamp_edge_inset(s.backdrop_edge_inset_x),
+        backdrop_edge_inset_y: clamp_edge_inset(s.backdrop_edge_inset_y),
+        episode_ratings_limit: s.episode_ratings_limit,
+        episode_badge_style: parse_setting_or_default(&s.episode_badge_style, "episode_badge_style", BadgeStyle::parse, default_episode_badge_style()),
+        episode_label_style: parse_setting_or_default(&s.episode_label_style, "episode_label_style", LabelStyle::parse, LabelStyle::Official),
+        episode_badge_size: parse_setting_or_default(&s.episode_badge_size, "episode_badge_size", BadgeSize::parse, default_episode_badge_size()),
+        episode_position: parse_setting_or_default(&s.episode_position, "episode_position", BadgePosition::parse, default_episode_position()),
+        episode_badge_direction: parse_setting_or_default(&s.episode_badge_direction, "episode_badge_direction", BadgeDirection::parse, default_episode_badge_direction()),
+        episode_blur: s.episode_blur,
+        poster_badge_shape: parse_setting_or_default(&s.poster_badge_shape, "poster_badge_shape", BadgeShape::parse, default_badge_shape()),
+        logo_badge_shape: parse_setting_or_default(&s.logo_badge_shape, "logo_badge_shape", BadgeShape::parse, default_badge_shape()),
+        backdrop_badge_shape: parse_setting_or_default(&s.backdrop_badge_shape, "backdrop_badge_shape", BadgeShape::parse, default_badge_shape()),
+        episode_badge_shape: parse_setting_or_default(&s.episode_badge_shape, "episode_badge_shape", BadgeShape::parse, default_badge_shape()),
+        poster_badge_background: parse_setting_or_default(&s.poster_badge_background, "poster_badge_background", BadgeBackground::parse, default_badge_background()),
+        logo_badge_background: parse_setting_or_default(&s.logo_badge_background, "logo_badge_background", BadgeBackground::parse, default_badge_background()),
+        backdrop_badge_background: parse_setting_or_default(&s.backdrop_badge_background, "backdrop_badge_background", BadgeBackground::parse, default_badge_background()),
+        episode_badge_background: parse_setting_or_default(&s.episode_badge_background, "episode_badge_background", BadgeBackground::parse, default_badge_background()),
+        poster_font_size: parse_setting_or_default(&s.poster_font_size, "poster_font_size", FontSize::parse, default_font_size()),
+        logo_font_size: parse_setting_or_default(&s.logo_font_size, "logo_font_size", FontSize::parse, default_font_size()),
+        backdrop_font_size: parse_setting_or_default(&s.backdrop_font_size, "backdrop_font_size", FontSize::parse, default_font_size()),
+        episode_font_size: parse_setting_or_default(&s.episode_font_size, "episode_font_size", FontSize::parse, default_font_size()),
+    }
+}
+
+/// The settings a key uses: its own, or else the global ones. Unlike
+/// [`get_effective_render_settings`] it fails when they cannot be read, so that
+/// defaults are never taken for what is stored.
+pub async fn load_render_settings(
+    db: &impl ConnectionTrait,
+    api_key_id: i32,
+) -> Result<RenderSettings, AppError> {
+    Ok(match get_api_key_settings(db, api_key_id).await? {
+        Some(s) => parse_api_key_render_settings(&s),
+        None => parse_global_render_settings(&get_global_settings(db).await?),
+    })
+}
+
+/// Lay the fields of a partial update over the `current` settings, giving the
+/// body of the full update that has the same effect. `extra` names fields that
+/// body can have but that are not render settings.
+pub fn merge_settings<T: serde::de::DeserializeOwned>(
+    current: &RenderSettings,
+    patch: Map<String, Value>,
+    extra: &[&str],
+) -> Result<T, AppError> {
+    let mut merged = serde_json::to_value(current).map_err(|e| AppError::Other(e.to_string()))?;
+    let fields = merged.as_object_mut().expect("a struct serializes to an object");
+    fields.remove("is_default");
+    let mut seen = std::collections::HashSet::new();
+    for (name, value) in patch {
+        // The older names the full update also takes. Next to the current name
+        // that is already in `fields` they would be a duplicate.
+        let key = match name.as_str() {
+            "poster_source" => "image_source",
+            "fanart_lang" => "lang",
+            "fanart_textless" => "textless",
+            other => other,
+        };
+        if !fields.contains_key(key) && !extra.contains(&key) {
+            return Err(AppError::BadRequest(format!("'{name}' is not a setting that can be changed")));
+        }
+        if value.is_null() {
+            return Err(AppError::BadRequest(format!("'{name}' must not be null")));
+        }
+        if !seen.insert(key.to_owned()) {
+            return Err(AppError::BadRequest(format!("'{key}' is given twice")));
+        }
+        fields.insert(key.to_owned(), value);
+    }
+    serde_json::from_value(merged).map_err(|e| AppError::BadRequest(e.to_string()))
+}
+
 pub async fn get_effective_render_settings(
     db: &impl ConnectionTrait,
     api_key_id: i32,
@@ -2987,55 +3086,7 @@ pub async fn get_effective_render_settings(
 ) -> RenderSettings {
     // Check per-key settings first
     match get_api_key_settings(db, api_key_id).await {
-        Ok(Some(s)) => {
-            return RenderSettings {
-                image_source: parse_setting_or_default(&s.image_source, "image_source", ImageSource::parse, ImageSource::Tmdb),
-                lang: Arc::from(s.lang.as_str()),
-                textless: s.textless,
-                ratings_limit: s.ratings_limit,
-                ratings_order: Arc::from(s.ratings_order.as_str()),
-                ratings_exclude: Arc::from(s.ratings_exclude.as_str()),
-                is_default: false,
-                poster_position: parse_setting_or_default(&s.poster_position, "poster_position", BadgePosition::parse, BadgePosition::BottomCenter),
-                logo_ratings_limit: s.logo_ratings_limit,
-                backdrop_ratings_limit: s.backdrop_ratings_limit,
-                poster_badge_style: parse_setting_or_default(&s.poster_badge_style, "poster_badge_style", BadgeStyle::parse, BadgeStyle::Default),
-                logo_badge_style: parse_setting_or_default(&s.logo_badge_style, "logo_badge_style", BadgeStyle::parse, BadgeStyle::Vertical),
-                backdrop_badge_style: parse_setting_or_default(&s.backdrop_badge_style, "backdrop_badge_style", BadgeStyle::parse, BadgeStyle::Vertical),
-                poster_label_style: parse_setting_or_default(&s.poster_label_style, "poster_label_style", LabelStyle::parse, LabelStyle::Official),
-                logo_label_style: parse_setting_or_default(&s.logo_label_style, "logo_label_style", LabelStyle::parse, LabelStyle::Official),
-                backdrop_label_style: parse_setting_or_default(&s.backdrop_label_style, "backdrop_label_style", LabelStyle::parse, LabelStyle::Official),
-                poster_badge_direction: parse_setting_or_default(&s.poster_badge_direction, "poster_badge_direction", BadgeDirection::parse, BadgeDirection::Default),
-                poster_badge_split: s.poster_badge_split,
-                poster_fit: parse_setting_or_default(&s.poster_fit, "poster_fit", PosterFit::parse, default_poster_fit()),
-                poster_badge_size: parse_setting_or_default(&s.poster_badge_size, "poster_badge_size", BadgeSize::parse, BadgeSize::Medium),
-                logo_badge_size: parse_setting_or_default(&s.logo_badge_size, "logo_badge_size", BadgeSize::parse, BadgeSize::Medium),
-                backdrop_badge_size: parse_setting_or_default(&s.backdrop_badge_size, "backdrop_badge_size", BadgeSize::parse, BadgeSize::Medium),
-                backdrop_position: parse_setting_or_default(&s.backdrop_position, "backdrop_position", BadgePosition::parse, default_backdrop_position()),
-                backdrop_badge_direction: parse_setting_or_default(&s.backdrop_badge_direction, "backdrop_badge_direction", BadgeDirection::parse, default_backdrop_badge_direction()),
-                backdrop_edge_inset_x: clamp_edge_inset(s.backdrop_edge_inset_x),
-                backdrop_edge_inset_y: clamp_edge_inset(s.backdrop_edge_inset_y),
-                episode_ratings_limit: s.episode_ratings_limit,
-                episode_badge_style: parse_setting_or_default(&s.episode_badge_style, "episode_badge_style", BadgeStyle::parse, default_episode_badge_style()),
-                episode_label_style: parse_setting_or_default(&s.episode_label_style, "episode_label_style", LabelStyle::parse, LabelStyle::Official),
-                episode_badge_size: parse_setting_or_default(&s.episode_badge_size, "episode_badge_size", BadgeSize::parse, default_episode_badge_size()),
-                episode_position: parse_setting_or_default(&s.episode_position, "episode_position", BadgePosition::parse, default_episode_position()),
-                episode_badge_direction: parse_setting_or_default(&s.episode_badge_direction, "episode_badge_direction", BadgeDirection::parse, default_episode_badge_direction()),
-                episode_blur: s.episode_blur,
-                poster_badge_shape: parse_setting_or_default(&s.poster_badge_shape, "poster_badge_shape", BadgeShape::parse, default_badge_shape()),
-                logo_badge_shape: parse_setting_or_default(&s.logo_badge_shape, "logo_badge_shape", BadgeShape::parse, default_badge_shape()),
-                backdrop_badge_shape: parse_setting_or_default(&s.backdrop_badge_shape, "backdrop_badge_shape", BadgeShape::parse, default_badge_shape()),
-                episode_badge_shape: parse_setting_or_default(&s.episode_badge_shape, "episode_badge_shape", BadgeShape::parse, default_badge_shape()),
-                poster_badge_background: parse_setting_or_default(&s.poster_badge_background, "poster_badge_background", BadgeBackground::parse, default_badge_background()),
-                logo_badge_background: parse_setting_or_default(&s.logo_badge_background, "logo_badge_background", BadgeBackground::parse, default_badge_background()),
-                backdrop_badge_background: parse_setting_or_default(&s.backdrop_badge_background, "backdrop_badge_background", BadgeBackground::parse, default_badge_background()),
-                episode_badge_background: parse_setting_or_default(&s.episode_badge_background, "episode_badge_background", BadgeBackground::parse, default_badge_background()),
-                poster_font_size: parse_setting_or_default(&s.poster_font_size, "poster_font_size", FontSize::parse, default_font_size()),
-                logo_font_size: parse_setting_or_default(&s.logo_font_size, "logo_font_size", FontSize::parse, default_font_size()),
-                backdrop_font_size: parse_setting_or_default(&s.backdrop_font_size, "backdrop_font_size", FontSize::parse, default_font_size()),
-                episode_font_size: parse_setting_or_default(&s.episode_font_size, "episode_font_size", FontSize::parse, default_font_size()),
-            };
-        }
+        Ok(Some(s)) => return parse_api_key_render_settings(&s),
         Ok(None) => {} // no per-key override, fall through
         Err(e) => {
             tracing::warn!(error = %e, api_key_id, "failed to load per-key settings, falling back");
@@ -3056,7 +3107,7 @@ pub async fn get_effective_render_settings(
 }
 
 pub async fn set_global_settings_batch(
-    db: &DatabaseConnection,
+    db: &impl TransactionTrait,
     settings: &[(&str, &str)],
 ) -> Result<(), AppError> {
     let txn = db

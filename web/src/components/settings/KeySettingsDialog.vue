@@ -7,7 +7,7 @@ import { adminApi, keysApi, type ApiKey, type SaveSettingsPayload } from '@/lib/
 import LoadError from './LoadError.vue'
 import SettingsActions from './SettingsActions.vue'
 import SettingsSkeleton from './SettingsSkeleton.vue'
-import type { RenderSettings } from './model'
+import { savedSettings, type RenderSettings } from './model'
 
 /** Admin editor for one key's own image settings. Mount it to open it. */
 const props = defineProps<{ apiKey: ApiKey }>()
@@ -20,14 +20,12 @@ const loading = ref(false)
 
 async function loadSettings(): Promise<RenderSettings | null> {
   const res = await keysApi.getSettings(props.apiKey.id).catch(() => null)
-  if (!res?.ok) return null
-  settings.value = await res.json()
-  return settings.value
+  return res?.ok ? res.json() : null
 }
 
 async function open() {
   loading.value = true
-  await loadSettings().catch(() => null)
+  settings.value = await loadSettings().catch(() => null)
   loading.value = false
 }
 void open()
@@ -35,14 +33,10 @@ void open()
 // The list says which keys have settings of their own.
 const refreshList = () => queryClient.invalidateQueries({ queryKey: ['api-keys'] })
 
-async function saveSettings(s: SaveSettingsPayload): Promise<string | null> {
-  const res = await keysApi.updateSettings(props.apiKey.id, s)
-  if (res.ok) {
-    void refreshList()
-    return null
-  }
-  const data = await res.json().catch(() => null)
-  return data?.error || 'Failed to save'
+async function saveSettings(changes: Partial<SaveSettingsPayload>): Promise<RenderSettings | string> {
+  const res = await keysApi.updateSettings(props.apiKey.id, changes)
+  if (res.ok) void refreshList()
+  return savedSettings(res)
 }
 
 async function resetSettings(): Promise<boolean> {

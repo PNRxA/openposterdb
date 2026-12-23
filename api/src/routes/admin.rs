@@ -30,6 +30,8 @@ pub fn admin_routes() -> Router<Arc<AppState>> {
         .route("/api/admin/preview/episode", get(handlers::preview::preview_episode))
         .route(
             "/api/admin/settings",
-            get(handlers::admin::get_settings).put(handlers::admin::update_settings),
+            get(handlers::admin::get_settings)
+                .put(handlers::admin::update_settings)
+                .patch(handlers::admin::patch_settings),
         )
 }

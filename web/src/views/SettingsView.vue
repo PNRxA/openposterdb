@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { adminApi, type SaveSettingsPayload } from '@/lib/api'
+import { adminApi } from '@/lib/api'
 import { ADMIN_STATS_KEY } from '@/lib/useAdminStats'
 import PageHeader from '@/components/PageHeader.vue'
 import RefreshButton from '@/components/RefreshButton.vue'
@@ -10,7 +10,7 @@ import LoadError from '@/components/settings/LoadError.vue'
 import ServerSettings from '@/components/settings/ServerSettings.vue'
 import SettingsSkeleton from '@/components/settings/SettingsSkeleton.vue'
 import { useSettingsTab } from '@/components/settings/useSettingsTab'
-import type { RenderSettings } from '@/components/settings/model'
+import { savedSettings, type RenderSettings } from '@/components/settings/model'
 
 type SettingsResponse = RenderSettings & { free_api_key_enabled: boolean; free_api_key_locked: boolean }
 
@@ -29,10 +29,12 @@ async function getSettings(): Promise<SettingsResponse> {
 const { data: settings, isFetching, isError, refetch } = useQuery<SettingsResponse>({
   queryKey: SETTINGS_KEY,
   queryFn: getSettings,
+  // Once there is a form, it does this itself, with care for unsaved edits.
+  refetchOnWindowFocus: ({ state }) => !state.data,
 })
 
-// Each write replaces every setting, so writes and the reads around them take
-// turns: none may work from values that another is about to change.
+// Every answer holds all settings, so requests take turns: an older answer must
+// not arrive after a newer one.
 let queue: Promise<unknown> = Promise.resolve()
 function inTurn<T>(task: () => Promise<T>): Promise<T> {
   const run = queue.then(task)
@@ -45,42 +47,36 @@ function refresh() {
   void queryClient.invalidateQueries({ queryKey: ADMIN_STATS_KEY })
 }
 
-/** Re-reads into the query, so everything here works from what is saved now. */
+/** Everything here shows what is in the query. */
+async function setSettings(latest: SettingsResponse) {
+  // A refresh that began earlier would bring the old values back.
+  await queryClient.cancelQueries({ queryKey: SETTINGS_KEY })
+  queryClient.setQueryData(SETTINGS_KEY, latest)
+}
+
 function loadSettings(): Promise<SettingsResponse> {
   return inTurn(async () => {
-    // A refresh that began before the save would bring the old values back.
-    await queryClient.cancelQueries({ queryKey: SETTINGS_KEY })
     const latest = await getSettings()
-    queryClient.setQueryData(SETTINGS_KEY, latest)
+    await setSettings(latest)
     return latest
   })
 }
 
-async function update(payload: Parameters<typeof adminApi.updateSettings>[0], fallback: string) {
-  const res = await adminApi.updateSettings(payload)
-  if (res.ok) return null
-  const data = await res.json().catch(() => null)
-  return (data?.error as string) || fallback
+function saveSettings(changes: Parameters<typeof adminApi.updateSettings>[0]): Promise<SettingsResponse | string> {
+  return inTurn(async () => {
+    const saved = await savedSettings<SettingsResponse>(await adminApi.updateSettings(changes))
+    if (typeof saved !== 'string') await setSettings(saved)
+    return saved
+  })
 }
-
-const saveSettings = (s: SaveSettingsPayload) => inTurn(() => update(s, 'Failed to save settings'))
 
 const freeKey = computed(
   () => settings.value && { enabled: settings.value.free_api_key_enabled, locked: !!settings.value.free_api_key_locked },
 )
 
-function setFreeKey(enabled: boolean): Promise<string | null> {
-  return inTurn(async () => {
-    // A setting that is left out goes back to its default, so send all of them
-    // as they are now. The server ignores the read-only ones.
-    const next = { ...(await getSettings()), free_api_key_enabled: enabled }
-    const failure = await update(next, 'Failed to save')
-    if (!failure) {
-      await queryClient.cancelQueries({ queryKey: SETTINGS_KEY })
-      queryClient.setQueryData<SettingsResponse>(SETTINGS_KEY, next)
-    }
-    return failure
-  })
+async function setFreeKey(enabled: boolean): Promise<string | null> {
+  const saved = await saveSettings({ free_api_key_enabled: enabled })
+  return typeof saved === 'string' ? saved : null
 }
 </script>
 

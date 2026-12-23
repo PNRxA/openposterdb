@@ -11,7 +11,7 @@ import LoadError from '@/components/settings/LoadError.vue'
 import SettingsActions from '@/components/settings/SettingsActions.vue'
 import SettingsSkeleton from '@/components/settings/SettingsSkeleton.vue'
 import { useSettingsTab } from '@/components/settings/useSettingsTab'
-import type { RenderSettings } from '@/components/settings/model'
+import { savedSettings, type RenderSettings } from '@/components/settings/model'
 import { Button } from '@/components/ui/button'
 
 const auth = useAuthStore()
@@ -56,16 +56,11 @@ onMounted(init)
 
 async function loadSettings(): Promise<RenderSettings | null> {
   const res = await selfApi.getSettings()
-  if (!res.ok) return null
-  settings.value = await res.json()
-  return settings.value
+  return res.ok ? res.json() : null
 }
 
-async function saveSettings(s: SaveSettingsPayload): Promise<string | null> {
-  const res = await selfApi.updateSettings(s)
-  if (res.ok) return null
-  const data = await res.json().catch(() => null)
-  return data?.error || 'Failed to save'
+async function saveSettings(changes: Partial<SaveSettingsPayload>): Promise<RenderSettings | string> {
+  return savedSettings(await selfApi.updateSettings(changes))
 }
 
 async function resetSettings(): Promise<boolean> {
