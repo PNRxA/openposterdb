@@ -32,6 +32,7 @@ function onOpenChange(value: boolean) {
 }
 
 async function confirm() {
+  if (loading.value) return
   loading.value = true
   error.value = ''
   try {
@@ -66,7 +67,8 @@ async function confirm() {
       <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
-        <Button variant="destructive" :disabled="loading" @click="confirm">
+        <!-- Not `disabled` while it runs: with nothing left to focus, Tab would leave the dialog. -->
+        <Button variant="destructive" class="aria-disabled:opacity-50" :aria-disabled="loading" @click="confirm">
           <Loader2 v-if="loading" class="animate-spin" />
           Clear {{ KINDS[kind].plural }}
         </Button>

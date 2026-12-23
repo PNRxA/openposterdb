@@ -14,9 +14,10 @@ const CLOSE_REQUESTS: [string, () => void][] = [
 describe('ClearAllDialog', () => {
   let wrapper: VueWrapper
   let finish: (res: unknown) => void
+  let clearAllFn: ReturnType<typeof vi.fn<() => Promise<Response>>>
 
   beforeEach(async () => {
-    const clearAllFn = vi.fn(() => new Promise<Response>((resolve) => (finish = resolve as typeof finish)))
+    clearAllFn = vi.fn(() => new Promise<Response>((resolve) => (finish = resolve as typeof finish)))
     wrapper = mount(ClearAllDialog, {
       props: { kind: 'poster', open: true, clearAllFn, 'onUpdate:open': (open: boolean) => wrapper.setProps({ open }) },
       global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] },
@@ -53,6 +54,13 @@ describe('ClearAllDialog', () => {
     requestClose()
     await flushPromises()
     expect(dialog()).toBeNull()
+  })
+
+  it('keeps a focusable button while it runs, that does not start it again', async () => {
+    await confirm()
+    expect(dialog()!.querySelectorAll('button:not(:disabled)')).toHaveLength(1)
+    await confirm()
+    expect(clearAllFn).toHaveBeenCalledTimes(1)
   })
 
   it('has no close button while it runs, and closes once cleared', async () => {
