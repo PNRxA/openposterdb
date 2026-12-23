@@ -46,8 +46,8 @@ async function handleSetup() {
     } else {
       fail('Setup failed. An admin account may already exist.')
     }
-  } catch {
-    fail('Setup failed')
+  } catch (e) {
+    fail(e instanceof Error ? e.message : 'Setup failed')
   } finally {
     loading.value = false
   }

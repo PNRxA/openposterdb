@@ -1,6 +1,29 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { readError } from '@/components/images/operations'
 import { authApi, type FreeKeyDefaults } from '@/lib/auth-api'
+
+const SERVER_PROBLEM = 'The server has a problem. Try again later.'
+
+/**
+ * The body of a sign-in or setup answer, or null when it has the status `refused`.
+ * Anything else that went wrong is thrown, with a message to show.
+ */
+async function answer(request: Promise<Response>, refused: number) {
+  const res = await request.catch(() => {
+    throw new Error('Could not reach the server. Check your connection and try again.')
+  })
+  if (res.status === refused) return null
+  if (res.status === 429) {
+    const seconds = Number(res.headers.get('Retry-After'))
+    throw new Error(`Too many attempts. Try again in ${seconds > 1 ? `${seconds} seconds` : 'a moment'}.`)
+  }
+  if (res.status >= 500) throw new Error(SERVER_PROBLEM)
+  if (!res.ok) throw new Error(await readError(res))
+  return res.json().catch(() => {
+    throw new Error(SERVER_PROBLEM)
+  })
+}
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem('token'))
@@ -61,27 +84,27 @@ export const useAuthStore = defineStore('auth', () => {
     return data.setup_required
   }
 
+  /** False when there already is an admin account. Throws for any other problem. */
   async function setup(username: string, password: string): Promise<boolean> {
-    const res = await authApi.setup(username, password)
-    if (!res.ok) return false
-    const data = await res.json()
+    const data = await answer(authApi.setup(username, password), 403)
+    if (!data) return false
     setToken(data.token)
     setupRequired.value = false
     return true
   }
 
+  /** False when the credentials are wrong. Throws for any other problem. */
   async function login(username: string, password: string): Promise<boolean> {
-    const res = await authApi.login(username, password)
-    if (!res.ok) return false
-    const data = await res.json()
+    const data = await answer(authApi.login(username, password), 401)
+    if (!data) return false
     setToken(data.token)
     return true
   }
 
+  /** False when the key is wrong. Throws for any other problem. */
   async function loginWithApiKey(key: string): Promise<boolean> {
-    const res = await authApi.keyLogin(key)
-    if (!res.ok) return false
-    const data = await res.json()
+    const data = await answer(authApi.keyLogin(key.trim()), 401)
+    if (!data) return false
     apiKeyToken.value = data.token
     sessionStorage.setItem('apiKeyToken', data.token)
     apiKeyInfo.value = { name: data.name, key_prefix: data.key_prefix }
@@ -98,7 +121,7 @@ export const useAuthStore = defineStore('auth', () => {
   // same time must share a single refresh.
   let refreshing: Promise<boolean> | null = null
 
-  /** False when refused. Rejects when the server can't be reached, which is no reason to sign out. */
+  /** False when refused. Rejects when the server gave no proper answer, which is no reason to sign out. */
   function refresh(): Promise<boolean> {
     refreshing ??= refreshAcrossTabs().finally(() => {
       refreshing = null
@@ -125,7 +148,8 @@ export const useAuthStore = defineStore('auth', () => {
   async function requestToken(): Promise<boolean> {
     const before = token.value
     const res = await authApi.refresh()
-    if (!res.ok) return false
+    if (res.status === 401) return false
+    if (!res.ok) throw new Error(`Your session could not be renewed (Error ${res.status}). Try again.`)
     const data = await res.json()
     // Signed out in the meantime: stay that way.
     if (token.value !== before) return token.value !== null

@@ -220,6 +220,19 @@ describe('LoginView', () => {
     document.body.innerHTML = ''
   })
 
+  it.each(['Admin', 'API key'])('shows any other problem as it is, without blaming the fields (%s)', async (mode) => {
+    const problem = () => Promise.reject(new Error('The server has a problem.'))
+    mockAuthStore.login.mockImplementation(problem)
+    mockAuthStore.loginWithApiKey.mockImplementation(problem)
+    const wrapper = mountView()
+    await flushPromises()
+    await chooseMode(wrapper, mode)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toBe('The server has a problem.')
+    expect(wrapper.find('[aria-invalid]').exists()).toBe(false)
+  })
+
   it('clears the error when the mode changes', async () => {
     mockAuthStore.login.mockResolvedValue(false)
     const wrapper = mountView()

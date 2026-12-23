@@ -155,4 +155,15 @@ describe('UrlBuilder', () => {
     expect(wrapper.find('[data-testid="companion-backdrop"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="companion-poster"]').exists()).toBe(true)
   })
+
+  it('names every badge background differently, also when the server uses the usual one', async () => {
+    await build({ free: true, defaults: { ...DEFAULTS, poster_badge_background: 'd' } })
+    await wrapper.findAll('button').find((b) => b.text() === 'More options')!.trigger('click')
+    await flushPromises()
+    const field = wrapper.getComponent({ name: 'ImageOptionFields' }).props('opts').fields
+      .find((f: { key: string }) => f.key === 'badge_background')
+    const labels = [field.defaultLabel, ...field.options.map((o: { label: string }) => o.label)]
+    expect(labels).toEqual(['Default (Source colors)', 'Source colors', 'Dark', 'Transparent', 'None'])
+    expect(wrapper.get('#free-badge-background').text()).toBe('Default (Source colors)')
+  })
 })

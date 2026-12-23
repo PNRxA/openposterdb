@@ -187,7 +187,7 @@ export function useImageOptions(
       id,
       label,
       options: options(labels),
-      defaultLabel: value == null || labels[String(value)] === 'Default' ? 'Default' : `Default (${labels[String(value)] ?? value})`,
+      defaultLabel: value == null ? 'Default' : `Default (${labels[String(value)] ?? value})`,
       ...more,
     })
     const list: (OptionField | false)[] = [

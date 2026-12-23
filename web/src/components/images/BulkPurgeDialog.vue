@@ -51,8 +51,7 @@ async function confirm() {
           {{ titleCount === 1 ? 'title' : 'titles' }} stay cached. Removed {{ KINDS[kind].plural }} regenerate on the next request.
         </DialogDescription>
         <DialogDescription v-else role="status">
-          Purged {{ finished - failures.length }} of {{ total }}.<template v-if="failures.length"> These are still cached:</template>
-          <template v-if="notStarted"> {{ notStarted }} not started.</template>
+          Purged {{ finished - failures.length }} of {{ total }}.{{ notStarted ? ` ${notStarted} not started.` : '' }}{{ failures.length ? ' These went wrong:' : '' }}
         </DialogDescription>
       </DialogHeader>
       <BulkProgress v-if="phase !== 'idle'" verb="Purging:" :running="phase === 'running'" :finished="finished" :total="total" :failures="failures" />

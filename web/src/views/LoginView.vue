@@ -21,6 +21,8 @@ const username = ref('')
 const password = ref('')
 const apiKeyInput = ref('')
 const error = ref('')
+/** Whether what was entered is wrong, rather than something else. */
+const refused = ref(false)
 const loading = ref(false)
 const checking = ref(true)
 
@@ -52,6 +54,7 @@ onMounted(async () => {
 
 async function handleLogin() {
   error.value = ''
+  refused.value = false
   loading.value = true
   try {
     if (mode.value === 'admin') {
@@ -60,6 +63,7 @@ async function handleLogin() {
         router.push('/admin')
       } else {
         error.value = 'Invalid username or password'
+        refused.value = true
       }
     } else {
       const ok = await auth.loginWithApiKey(apiKeyInput.value)
@@ -67,10 +71,11 @@ async function handleLogin() {
         router.push('/key-settings')
       } else {
         error.value = 'Invalid API key'
+        refused.value = true
       }
     }
-  } catch {
-    error.value = 'Login failed'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Login failed'
   } finally {
     loading.value = false
   }
@@ -119,7 +124,7 @@ watch(mode, () => {
             autocapitalize="none"
             spellcheck="false"
             required
-            :aria-invalid="!!error || undefined"
+            :aria-invalid="(!!error && refused) || undefined"
             :aria-describedby="error ? 'login-error' : undefined"
             class="lg:h-10.5 lg:text-base"
           />
@@ -133,7 +138,7 @@ watch(mode, () => {
             type="password"
             autocomplete="current-password"
             required
-            :aria-invalid="!!error || undefined"
+            :aria-invalid="(!!error && refused) || undefined"
             :aria-describedby="error ? 'login-error' : undefined"
             class="lg:h-10.5 lg:text-base"
           />
@@ -148,7 +153,7 @@ watch(mode, () => {
           type="password"
           autocomplete="off"
           required
-          :aria-invalid="!!error || undefined"
+          :aria-invalid="(!!error && refused) || undefined"
           :aria-describedby="error ? 'login-error' : undefined"
           class="font-mono lg:h-10.5 lg:text-md"
         />

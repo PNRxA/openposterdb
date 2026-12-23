@@ -127,7 +127,7 @@ describe('enum code → label maps', () => {
   })
 
   it('badge background maps the d/k/t/n codes', () => {
-    expect(BADGE_BACKGROUND_LABELS).toEqual({ d: 'Default', k: 'Dark', t: 'Transparent', n: 'None' })
+    expect(BADGE_BACKGROUND_LABELS).toEqual({ d: 'Source colors', k: 'Dark', t: 'Transparent', n: 'None' })
   })
 
   it('image source maps the t/f codes', () => {

@@ -26,10 +26,15 @@ export function useSelection(rows: Ref<ImageRow[]>, resetOn: () => unknown) {
     keys.value = new Set(on ? rows.value.map((row) => row.key) : [])
   }
 
+  /** Keep only those selected rows that `keep` says to. */
+  function retain(keep: (row: ImageRow) => boolean) {
+    keys.value = new Set(selected.value.filter(keep).map((row) => row.key))
+  }
+
   watch(resetOn, clear, { flush: 'sync' })
   watch(rows, () => {
     if (selected.value.length !== keys.value.size) keys.value = new Set(selected.value.map((row) => row.key))
   })
 
-  return { keys, selected, allState, clear, toggle, toggleAll }
+  return { keys, selected, allState, clear, toggle, toggleAll, retain }
 }

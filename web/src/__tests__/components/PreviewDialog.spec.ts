@@ -48,6 +48,21 @@ describe('PreviewDialog', () => {
     expect(imageFn).toHaveBeenCalledTimes(1)
   })
 
+  it('says so when the file is empty or damaged, and tries again when opened again', async () => {
+    const imageFn = vi.fn().mockResolvedValue(image)
+    const wrapper = mountDialog(imageFn)
+    await flushPromises()
+    await wrapper.get('img').trigger('error')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toBe('This poster is not stored on the server.')
+
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(imageFn).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('img').exists()).toBe(true)
+  })
+
   it('tells a file that is not there from a failed request', async () => {
     const wrapper = mountDialog(() => Promise.resolve({ ok: false, status: 404 }))
     await flushPromises()

@@ -111,7 +111,7 @@ describe('SetupView', () => {
 
   it.each([
     ['the server refuses', () => Promise.resolve(false), 'Setup failed. An admin account may already exist.'],
-    ['the request fails', () => Promise.reject(new Error('down')), 'Setup failed'],
+    ['something else is wrong', () => Promise.reject(new Error('Invalid username')), 'Invalid username'],
   ])('shows an error when %s', async (_, answer, message) => {
     mockAuthStore.setup.mockImplementation(answer)
     const wrapper = mountView()

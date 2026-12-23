@@ -85,12 +85,19 @@ describe('expired access token', () => {
     expect(onFailure).toHaveBeenCalledTimes(1)
   })
 
-  it('stays signed in when the refresh request gets no answer', async () => {
+  it.each([
+    ['gets no answer', () => Promise.reject(new TypeError('offline')), 'offline'],
+    ...[429, 500, 502, 503].map((status) => [
+      `fails with ${status}`,
+      () => Promise.resolve(json(status)),
+      `Your session could not be renewed (Error ${status}). Try again.`,
+    ] as const),
+  ] as const)('stays signed in when the refresh request %s', async (_, refresh, message) => {
     vi.stubGlobal('fetch', vi.fn((url: string) =>
-      url.endsWith('/refresh') ? Promise.reject(new TypeError('offline')) : Promise.resolve(json(401)),
+      url.endsWith('/refresh') ? refresh() : Promise.resolve(json(401)),
     ))
     const results = await Promise.allSettled([get('/api/a'), get('/api/b')])
-    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+    expect(results.map((r) => r.status === 'rejected' && r.reason.message)).toEqual([message, message])
     expect(auth.token).toBe('old')
     expect(stored.token).toBe('old')
     expect(onFailure).not.toHaveBeenCalled()

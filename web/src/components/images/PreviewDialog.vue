@@ -24,6 +24,7 @@ const url = shallowRef<string | null>(null)
 const loading = ref(false)
 const problem = ref('')
 let request = 0
+const NOT_STORED = `This ${props.kind} is not stored on the server.`
 
 function release() {
   request++
@@ -34,13 +35,13 @@ function release() {
 async function show(target: PreviewTarget) {
   release()
   const current = request
+  problem.value = ''
   if (target.blob) {
     url.value = URL.createObjectURL(target.blob)
     loading.value = false
     return
   }
   loading.value = true
-  problem.value = ''
   let blob: Blob | null = null
   let missing = false
   try {
@@ -53,8 +54,14 @@ async function show(target: PreviewTarget) {
   if (current !== request) return
   if (blob) url.value = URL.createObjectURL(blob)
   // Rows can outlive their files, and with an external cache there never are any.
-  else problem.value = missing ? `This ${props.kind} is not stored on the server.` : `Failed to load ${props.kind}`
+  else problem.value = missing ? NOT_STORED : `Failed to load ${props.kind}`
   loading.value = false
+}
+
+/** An empty or damaged file is as good as none. */
+function onUndecodable() {
+  release()
+  problem.value = NOT_STORED
 }
 
 watch(
@@ -97,6 +104,7 @@ const skeletonClass = computed(
           :src="url"
           :alt="target?.key"
           class="max-h-[70vh] max-w-full rounded-md object-contain"
+          @error="onUndecodable"
         >
         <p v-else class="text-sm text-muted-foreground" role="alert">{{ problem }}</p>
       </div>

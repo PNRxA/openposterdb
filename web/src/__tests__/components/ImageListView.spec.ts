@@ -171,6 +171,18 @@ describe('ImageListView', () => {
     expect(wrapper.text()).toContain('Page 1 of 1')
   })
 
+  it('groups the digits of large totals', async () => {
+    const mocks = makeMocks()
+    mocks.listFn.mockResolvedValue(ok(list(['imdb/tt1@i.zm'], 1800600, 36012)))
+    const router = makeRouter()
+    await router.push('/?page=36012')
+    const wrapper = mountView(mocks, 'poster', router)
+    await flushPromises()
+    const pagination = wrapper.get('nav').text()
+    expect(pagination).toContain('1,800,551 to 1,800,551 of 1,800,600 posters')
+    expect(pagination).toContain('Page 36,012 of 36,012')
+  })
+
   it('has a refresh button', async () => {
     const mocks = makeMocks()
     mocks.listFn.mockResolvedValue({
@@ -370,7 +382,7 @@ describe('ImageListView', () => {
     await flushPromises()
 
     expect(mocks.clearAllFn).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('boom')
+    expect(wrapper.text()).toContain('boom. The server may still be clearing. Refresh later')
     // Dialog stays open (the confirm button is still present).
     expect(wrapper.findAll('button').filter((b) => b.text().trim() === 'Clear posters').length).toBe(2)
   })
@@ -719,7 +731,7 @@ describe('ImageListView', () => {
     it('reports failed purges and failed fetches apart, per title', async () => {
       const { mocks, wrapper } = await mountSelected(['Select all on this page'])
       mocks.deleteFn.mockImplementation((type: string) =>
-        Promise.resolve(type === 'imdb' ? failure(500, 'disk is read-only') : ok({ ok: true })),
+        Promise.resolve(type === 'imdb' ? failure(409, 'disk is read-only') : ok({ ok: true })),
       )
       mocks.fetchFn.mockResolvedValue(failure(404, 'not on TMDB'))
       await button(wrapper, 'Refetch').trigger('click')
@@ -734,6 +746,72 @@ describe('ImageListView', () => {
       expect(purge).toContain('nothing changed: disk is read-only')
       expect(fetch).toContain('tmdb/movie-2')
       expect(fetch).toContain('Purged, but the new poster could not be fetched: not on TMDB')
+    })
+
+    it.each([
+      ['no answer', () => Promise.reject(new TypeError('Failed to fetch')), 'Failed to fetch'],
+      ['a proxy timeout', () => Promise.resolve(failure(504, 'timed out')), 'timed out'],
+    ])('does not claim to know the result of a purge with %s', async (_, purge, reason) => {
+      const { mocks, wrapper } = await mountSelected(['Select movie-2'])
+      mocks.deleteFn.mockImplementation(purge)
+      await button(wrapper, 'Refetch').trigger('click')
+      await dialogButton(wrapper, 'Refetch').trigger('click')
+      await flushPromises()
+      const text = wrapper.get('[data-testid="bulk-failures"]').text()
+      expect(text).toContain(`Not known whether it was purged, and no new poster was fetched: ${reason}`)
+      expect(text).not.toContain('nothing changed')
+      expect(mocks.fetchFn).not.toHaveBeenCalled()
+    })
+
+    it('retries failed titles, even those gone from the list, and keeps only what is not done selected', async () => {
+      const { mocks, wrapper } = await mountSelected(['Select all on this page'], [...three, 'tvdb/3@i.zm'])
+      mocks.fetchFn.mockImplementation((type: string) =>
+        Promise.resolve(type === 'tmdb' ? failure(500, 'busy') : { ok: true }),
+      )
+      const selected = () => wrapper.getComponent({ name: 'ImageTable' }).props('selectedKeys')
+      await button(wrapper, 'Refetch').trigger('click')
+      await dialogButton(wrapper, 'Refetch').trigger('click')
+      // The failed title is purged; the others are there again.
+      await flushPromises()
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Refetched 2 of 3.')
+      expect([...selected()]).toEqual(['tmdb/movie-2@i.zm'])
+
+      mocks.listFn.mockResolvedValue(ok(list(['imdb/tt1@i.zm', 'tvdb/3@i.zm'], 119)))
+      mocks.deleteFn.mockClear()
+      await dialogButton(wrapper, 'Retry 1 failed').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Refetched 2 of 3.')
+      expect(wrapper.find('[data-testid="bulk-bar"]').exists()).toBe(false)
+
+      mocks.fetchFn.mockResolvedValue({ ok: true })
+      await dialogButton(wrapper, 'Retry 1 failed').trigger('click')
+      await flushPromises()
+      expect(mocks.deleteFn.mock.calls).toEqual([
+        ['tmdb', 'movie-2', 'title'],
+        ['tmdb', 'movie-2', 'title'],
+      ])
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="list-message"]').text()).toBe('Refetched 3 titles.')
+    })
+
+    it('warns before leaving only while it runs, and keeps the rest selected when stopped', async () => {
+      const keys = [1, 2, 3, 4, 5].map((n) => `imdb/tt${n}@i.zm`)
+      const { mocks, wrapper } = await mountSelected(['Select all on this page'], keys)
+      const leavingIsFine = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      const purges: (() => void)[] = []
+      mocks.deleteFn.mockImplementation(() => new Promise((resolve) => purges.push(() => resolve(ok({})))))
+      await button(wrapper, 'Refetch').trigger('click')
+      expect(leavingIsFine()).toBe(true)
+      await dialogButton(wrapper, 'Refetch').trigger('click')
+      expect(leavingIsFine()).toBe(false)
+
+      await dialogButton(wrapper, 'Stop').trigger('click')
+      purges.forEach((finish) => finish())
+      await flushPromises()
+      expect(leavingIsFine()).toBe(true)
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Refetched 3 of 5. 2 not started and left as they were.')
+      expect(dialogButton(wrapper, 'Retry')).toBeUndefined()
+      expect([...wrapper.getComponent({ name: 'ImageTable' }).props('selectedKeys')]).toEqual(keys.slice(3))
     })
 
     it('leaves titles alone that the server could not fetch again', async () => {

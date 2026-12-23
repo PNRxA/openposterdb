@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { Trash2, Loader2 } from 'lucide-vue-next'
 import { adminApi } from '@/lib/api'
-import { readError } from '@/components/images/operations'
+import { clearProblem, problemOf } from '@/components/images/operations'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -25,17 +25,17 @@ async function confirmClear() {
   try {
     const res = await adminApi.purgeAll()
     if (!res.ok) {
-      error.value = await readError(res)
+      error.value = clearProblem(await problemOf(res))
       return
     }
     const body = await res.json()
     const message = body.external_cache_only
       ? 'Cache metadata cleared. Images are served from an external CDN and could not be purged from here.'
-      : `Cache cleared — removed ${body.meta_deleted} cached image${body.meta_deleted === 1 ? '' : 's'}.`
+      : `Cache cleared — removed ${body.meta_deleted.toLocaleString()} cached image${body.meta_deleted === 1 ? '' : 's'}.`
     open.value = false
     emit('cleared', message)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Clear failed'
+    error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })
   } finally {
     loading.value = false
   }

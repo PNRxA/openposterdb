@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { ImageKind } from '@/lib/cacheKey'
@@ -12,13 +12,17 @@ import { useReturnFocus } from './useReturnFocus'
 
 /** Purges each selected title, then renders it once with the global defaults. */
 const props = defineProps<{ kind: ImageKind; rows: ImageRow[]; deleteFn: DeleteFn; fetchFn: FetchFn }>()
-const emit = defineEmits<{ refetched: [message: string] }>()
+const emit = defineEmits<{
+  refetched: [message: string]
+  /** Ended with these titles still to do. */
+  incomplete: [titles: Title[]]
+}>()
 const open = defineModel<boolean>('open', { required: true })
 const returnFocus = useReturnFocus(open)
 
 const invalidate = useInvalidateImages()
 const job = useBulkRun()
-const { phase, total, finished, failures, stopping, notStarted } = job
+const { phase, total, finished, stopping } = job
 
 const idOf = (title: Title) => `${title.idType}/${title.titleId}`
 const titles = computed(() => titlesOf(props.rows))
@@ -26,29 +30,49 @@ const eligible = computed(() => titles.value.filter((title) => canRefetch(props.
 const skipped = computed(() => titles.value.filter((title) => !canRefetch(props.kind, title)))
 const titleCount = (n: number) => (n === 1 ? '1 title' : `${n} titles`)
 
+/** Title ID to what went wrong, or null once done. Kept over retries. */
+const results = shallowRef(new Map<string, string | null>())
+const unfinished = computed(() => eligible.value.filter((title) => results.value.get(idOf(title)) !== null))
+const failed = computed(() => unfinished.value.filter((title) => results.value.has(idOf(title))))
+const failures = computed(() => failed.value.map((title) => ({ id: idOf(title), message: results.value.get(idOf(title))! })))
+const notStarted = computed(() => unfinished.value.length - failed.value.length)
+
 watch(open, (isOpen) => {
-  if (isOpen) job.reset()
+  if (!isOpen) return
+  job.reset()
+  results.value = new Map()
 })
 function onOpenChange(value: boolean) {
   if (phase.value !== 'running') open.value = value
 }
 
-async function confirm() {
-  await job.run(eligible.value, async (title) => {
-    const result = await refetchTitle(props.deleteFn, props.fetchFn, title)
-    if (result.status === 'done') return null
-    return {
-      id: idOf(title),
-      message:
-        result.status === 'purge-failed'
-          ? `Could not be purged, so nothing changed: ${result.error}`
-          : `Purged, but the new ${props.kind} could not be fetched: ${result.error}`,
-    }
+async function refetch(title: Title): Promise<string | null> {
+  const result = await refetchTitle(props.deleteFn, props.fetchFn, title)
+  switch (result.status) {
+    case 'done':
+      return null
+    case 'purge-failed':
+      return `Could not be purged, so nothing changed: ${result.error}`
+    case 'purge-unknown':
+      return `Not known whether it was purged, and no new ${props.kind} was fetched: ${result.error}`
+    case 'fetch-failed':
+      return `Purged, but the new ${props.kind} could not be fetched: ${result.error}`
+  }
+}
+
+async function run(targets: Title[]) {
+  await job.run(targets, async (title) => {
+    const result = await refetch(title)
+    results.value = new Map(results.value).set(idOf(title), result)
+    return null
   })
   invalidate(props.kind)
-  if (failures.value.length || notStarted.value) return
+  if (unfinished.value.length) {
+    emit('incomplete', unfinished.value)
+    return
+  }
   open.value = false
-  emit('refetched', `Refetched ${total.value === 1 ? idOf(eligible.value[0]!) : titleCount(total.value)}.`)
+  emit('refetched', `Refetched ${eligible.value.length === 1 ? idOf(eligible.value[0]!) : titleCount(eligible.value.length)}.`)
 }
 </script>
 
@@ -58,7 +82,7 @@ async function confirm() {
       <DialogHeader>
         <DialogTitle>Refetch {{ titleCount(titles.length) }}</DialogTitle>
         <DialogDescription v-if="phase === 'finished'" role="status">
-          Refetched {{ finished - failures.length }} of {{ total }}.<template v-if="notStarted"> {{ notStarted }} not started and left as they were.</template>
+          Refetched {{ eligible.length - unfinished.length }} of {{ eligible.length }}.{{ notStarted ? ` ${notStarted} not started and left as ${notStarted === 1 ? 'it was' : 'they were'}.` : '' }}
         </DialogDescription>
         <DialogDescription v-else-if="eligible.length">
           This removes <strong>every</strong> cached {{ kind }} of
@@ -84,12 +108,15 @@ async function confirm() {
       <div class="flex flex-wrap justify-end gap-2">
         <template v-if="phase === 'idle'">
           <Button variant="outline" @click="open = false">{{ eligible.length ? 'Cancel' : 'Close' }}</Button>
-          <Button v-if="eligible.length" @click="confirm">Refetch {{ titleCount(eligible.length) }}</Button>
+          <Button v-if="eligible.length" @click="run(eligible)">Refetch {{ titleCount(eligible.length) }}</Button>
         </template>
         <Button v-else-if="phase === 'running'" variant="outline" :disabled="stopping" @click="job.stop">
           {{ stopping ? 'Stopping' : 'Stop' }}
         </Button>
-        <Button v-else @click="open = false">Close</Button>
+        <template v-else>
+          <Button v-if="failed.length" variant="outline" @click="run(failed)">Retry {{ failed.length }} failed</Button>
+          <Button @click="open = false">Close</Button>
+        </template>
       </div>
     </DialogContent>
   </Dialog>

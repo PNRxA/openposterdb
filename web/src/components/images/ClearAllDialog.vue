@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { ImageKind } from '@/lib/cacheKey'
 import { countOf, KINDS, useInvalidateImages } from './kinds'
-import { readError } from './operations'
+import { clearProblem, problemOf } from './operations'
 import { useReturnFocus } from './useReturnFocus'
 
 const props = defineProps<{
@@ -33,7 +33,7 @@ async function confirm() {
   try {
     const res = await props.clearAllFn()
     if (!res.ok) {
-      error.value = await readError(res)
+      error.value = clearProblem(await problemOf(res))
       return
     }
     const body = await res.json().catch(() => ({}))
@@ -42,7 +42,7 @@ async function confirm() {
     emit('cleared', `Cleared ${n.toLocaleString()} cached ${n === 1 ? props.kind : KINDS[props.kind].plural}.`)
     invalidate(props.kind)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Clear failed'
+    error.value = clearProblem({ error: e instanceof Error ? e.message : 'Clear failed', unknown: true })
   } finally {
     loading.value = false
   }

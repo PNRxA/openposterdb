@@ -6,6 +6,8 @@ export interface BulkFailure {
   message: string
 }
 
+const warnBeforeLeaving = (event: Event) => event.preventDefault()
+
 /** State of one bulk job: progress, stopping, and what went wrong per item. */
 export function useBulkRun() {
   const phase = ref<'idle' | 'running' | 'finished'>('idle')
@@ -28,6 +30,8 @@ export function useBulkRun() {
     reset()
     phase.value = 'running'
     total.value = items.length
+    // Closing or reloading the page would end the job halfway.
+    window.addEventListener('beforeunload', warnBeforeLeaving)
     await runPool(
       items,
       BULK_CONCURRENCY,
@@ -38,6 +42,7 @@ export function useBulkRun() {
       },
       () => stopping.value,
     )
+    window.removeEventListener('beforeunload', warnBeforeLeaving)
     phase.value = 'finished'
   }
 

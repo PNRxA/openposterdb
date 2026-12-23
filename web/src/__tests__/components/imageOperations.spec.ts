@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { canRefetch, readError, runPool } from '@/components/images/operations'
+import { canRefetch, clearProblem, readError, runPool } from '@/components/images/operations'
 
 describe('canRefetch', () => {
   it.each([
@@ -29,6 +29,15 @@ describe('readError', () => {
     ['the status for an empty body', '', 'Error 502'],
   ])('gives %s', async (_, body, expected) => {
     expect(await readError(new Response(body, { status: 502 }))).toBe(expected)
+  })
+})
+
+describe('clearProblem', () => {
+  it('says that the clear may go on only when that can be', () => {
+    expect(clearProblem({ error: 'Unauthorized', unknown: false })).toBe('Unauthorized')
+    expect(clearProblem({ error: 'Error 504', unknown: true })).toBe(
+      'Error 504. The server may still be clearing. Refresh later to see what is left.',
+    )
   })
 })
 

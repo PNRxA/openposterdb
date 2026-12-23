@@ -26,8 +26,8 @@ import ListSkeleton from '@/components/images/ListSkeleton.vue'
 import PreviewDialog, { type PreviewTarget } from '@/components/images/PreviewDialog.vue'
 import PurgeDialog from '@/components/images/PurgeDialog.vue'
 import RefetchDialog from '@/components/images/RefetchDialog.vue'
-import { countOf, KINDS, kindTotal, listKey } from '@/components/images/kinds'
-import type { DeleteFn, FetchFn } from '@/components/images/operations'
+import { KINDS, kindTotal, listKey } from '@/components/images/kinds'
+import type { DeleteFn, FetchFn, Title } from '@/components/images/operations'
 import { toRow, type ImageRow } from '@/components/images/rows'
 import { PAGE_SIZE, useImageListState } from '@/components/images/useImageListState'
 import { useMenuAction } from '@/components/images/useMenuAction'
@@ -95,10 +95,10 @@ const cachedTotal = computed(() =>
 const range = computed(() => {
   if (!data.value) return ''
   const first = (data.value.page - 1) * PAGE_SIZE + 1
-  return `${first.toLocaleString()} to ${(first + rows.value.length - 1).toLocaleString()} of ${countOf(data.value.total, props.kind)}`
+  return `${first.toLocaleString()} to ${(first + rows.value.length - 1).toLocaleString()} of ${data.value.total.toLocaleString()}`
 })
 
-const { keys, selected, allState, clear, toggle, toggleAll } = useSelection(rows, () => JSON.stringify(params.value))
+const { keys, selected, allState, clear, toggle, toggleAll, retain } = useSelection(rows, () => JSON.stringify(params.value))
 
 /** Outcome of the last purge, refetch or clear. Survives a change of page: these can cause one. */
 const message = ref('')
@@ -147,6 +147,10 @@ function onBulkDone(text: string) {
 function onRefetched(text: string) {
   if (refetchingSelection.value) onBulkDone(text)
   else message.value = text
+}
+function onRefetchIncomplete(titles: Title[]) {
+  if (!refetchingSelection.value) return
+  retain((row) => titles.some((title) => title.idType === row.idType && title.titleId === row.titleId))
 }
 function onCleared(text: string) {
   message.value = text
@@ -273,8 +277,11 @@ function openClearAll() {
       class="bleed-x page-x sticky bottom-0 mt-auto flex h-16 shrink-0 items-center gap-2.5 bg-background text-sm text-muted-foreground tabular-nums max-md:border-t"
       :class="{ 'max-md:hidden': selected.length }"
     >
-      <p class="mr-auto min-w-0 truncate" aria-live="polite">{{ range }}</p>
-      <span class="whitespace-nowrap">Page {{ state.page }} of {{ totalPages }}</span>
+      <!-- Phones: on two lines and without the noun, so that millions fit. -->
+      <div class="flex min-w-0 flex-1 md:items-center md:justify-between md:gap-2.5 max-md:flex-col">
+        <p class="truncate" aria-live="polite">{{ range }}<span class="max-md:hidden">{{ ` ${data?.total === 1 ? kind : info.plural}` }}</span></p>
+        <span class="whitespace-nowrap">Page {{ state.page.toLocaleString() }} of {{ totalPages.toLocaleString() }}</span>
+      </div>
       <Button
         variant="outline"
         size="icon-sm"
@@ -316,6 +323,7 @@ function openClearAll() {
       :delete-fn="deleteFn"
       :fetch-fn="fetchFn"
       @refetched="onRefetched"
+      @incomplete="onRefetchIncomplete"
     />
   </div>
 </template>
