@@ -183,6 +183,14 @@ describe('ImageListView', () => {
 
     const refreshButton = wrapper.findAll('button').find((b) => b.text().includes('Refresh'))
     expect(refreshButton).toBeDefined()
+
+    // The counts in the sidebar are shared and cached; Refresh renews them too.
+    mocks.listFn.mockClear()
+    mockGetStats.mockClear()
+    await refreshButton!.trigger('click')
+    await flushPromises()
+    expect(mocks.listFn).toHaveBeenCalledTimes(1)
+    expect(mockGetStats).toHaveBeenCalledTimes(1)
   })
 
   it('has a fetch button', async () => {
@@ -431,7 +439,7 @@ describe('ImageListView', () => {
       mountView(mocks, 'poster', router)
       await flushPromises()
 
-      // Posters have no small size, and 8 days isn't a choice.
+      // Posters have no small size, 8 days isn't a choice, and release dates can't be sorted by.
       expect(mocks.listFn).toHaveBeenCalledTimes(1)
       expect(mocks.listFn).toHaveBeenCalledWith({
         page: 2,
@@ -440,7 +448,7 @@ describe('ImageListView', () => {
         id_type: 'imdb',
         size: undefined,
         updated_within: undefined,
-        sort: 'release_date',
+        sort: 'updated',
         order: 'asc',
       })
     })
@@ -550,12 +558,12 @@ describe('ImageListView', () => {
       await flushPromises()
       expect(wrapper.get('th[aria-sort]').attributes('aria-sort')).toBe('descending')
 
-      await button(wrapper, 'Release date').trigger('click')
+      await button(wrapper, 'Created').trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.query).toEqual({ sort: 'release_date' })
-      await button(wrapper, 'Release date').trigger('click')
+      expect(router.currentRoute.value.query).toEqual({ sort: 'created' })
+      await button(wrapper, 'Created').trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.query).toEqual({ sort: 'release_date', order: 'asc' })
+      expect(router.currentRoute.value.query).toEqual({ sort: 'created', order: 'asc' })
     })
 
     it('switches to a grid for any kind', async () => {

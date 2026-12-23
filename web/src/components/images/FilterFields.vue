@@ -34,8 +34,6 @@ const SORT_OPTIONS = [
   { value: 'updated:asc', label: 'First updated' },
   { value: 'created:desc', label: 'Last created' },
   { value: 'created:asc', label: 'First created' },
-  { value: 'release_date:desc', label: 'Latest release' },
-  { value: 'release_date:asc', label: 'Earliest release' },
 ]
 
 const fields = computed(() => [

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ChevronLeft, ChevronRight, Download, EllipsisVertical, RefreshCw, Trash2 } from 'lucide-vue-next'
 import type { ImageListFn, ImageListParams, ImageListResponse } from '@/lib/api'
 import type { ImageKind } from '@/lib/cacheKey'
-import { useAdminStats } from '@/lib/useAdminStats'
+import { ADMIN_STATS_KEY, useAdminStats } from '@/lib/useAdminStats'
 import PageHeader from '@/components/PageHeader.vue'
 import RefreshButton from '@/components/RefreshButton.vue'
 import { Button } from '@/components/ui/button'
@@ -83,6 +83,11 @@ function resetFilters() {
 }
 
 const { data: stats } = useAdminStats()
+const queryClient = useQueryClient()
+function refresh() {
+  void refetch()
+  void queryClient.invalidateQueries({ queryKey: ADMIN_STATS_KEY })
+}
 /** Everything cached of this kind, regardless of filters. */
 const cachedTotal = computed(() =>
   isFiltered.value || isPlaceholderData.value || !data.value ? kindTotal(stats.value, props.kind) : data.value.total,
@@ -166,7 +171,7 @@ function openClearAll() {
           Clear {{ info.plural }}
         </Button>
         <div class="contents max-md:hidden">
-          <RefreshButton :fetching="isFetching" @refresh="refetch()" />
+          <RefreshButton :fetching="isFetching" @refresh="refresh" />
         </div>
         <Button :aria-label="`Fetch ${kind}`" @click="fetchOpen = true">
           <Download />
@@ -179,7 +184,7 @@ function openClearAll() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent @close-auto-focus="onClosed">
-            <DropdownMenuItem :disabled="isFetching" @select="refetch()"><RefreshCw />Refresh</DropdownMenuItem>
+            <DropdownMenuItem :disabled="isFetching" @select="refresh"><RefreshCw />Refresh</DropdownMenuItem>
             <DropdownMenuItem variant="destructive" @select="choose(openClearAll)"><Trash2 />Clear {{ info.plural }}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

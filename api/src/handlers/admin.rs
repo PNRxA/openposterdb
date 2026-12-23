@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use axum::extract::{Path, Query, State};
 use axum::http::header;
@@ -699,7 +700,8 @@ pub struct PurgeQuery {
 }
 
 /// Purge every cached variant of one logical title for a single image kind,
-/// across all cache layers: on-disk rendered files, SQLite metadata
+/// across all cache layers: on-disk rendered files (those without a metadata row
+/// follow in the background, see [`cache::TitleSweeps`]), SQLite metadata
 /// (`image_meta` + the shared `available_ratings` index), and the in-memory
 /// moka caches (`image_mem_cache` by prefix, plus the exact-keyed `id_cache`
 /// and `available_ratings_cache`).
@@ -715,17 +717,26 @@ async fn purge_title(
 
     let id_key = format!("{id_type}/{id_value}");
 
+    let purged_at = SystemTime::now();
+    let rows = db::title_cache_keys(&state.db, id_type, id_value).await?;
+
     // 1. On-disk rendered variants. Skipped under EXTERNAL_CACHE_ONLY (no files
     //    exist on disk — images are served from a CDN we can't purge from here).
-    let files_deleted = if state.config.external_cache_only {
-        0
-    } else {
-        cache::purge_title_files(&state.config.cache_dir, image_type, id_type, id_value).await?
-    };
+    //    The rows name the files, except for the few that never got a row; finding
+    //    those takes a read of the whole directory, so it is left to a sweep.
+    //    Keys of the title's other kinds name no file in this kind's directory.
+    let mut files_deleted = 0;
+    if !state.config.external_cache_only {
+        for cache_value in rows.iter().filter_map(|(key, _)| key.split_once('/')).map(|(_, value)| value) {
+            files_deleted += cache::purge_variant_file(&state.config.cache_dir, image_type, id_type, cache_value).await?;
+        }
+        sweep_leftover_files(state, image_type, parsed_id_type, id_value, purged_at);
+    }
 
     // 2. SQLite: this kind's rendered-variant rows, plus the title's shared
     //    available-ratings index row so the next request re-resolves sources.
-    let meta_deleted = db::delete_image_meta_for_title(&state.db, image_type, id_type, id_value).await?;
+    let own_keys = rows.into_iter().filter(|(_, kind)| kind == image_type.db_value()).map(|(key, _)| key).collect();
+    let meta_deleted = db::delete_image_meta_keys(&state.db, own_keys).await?;
     let ratings_deleted = db::delete_available_ratings(&state.db, &id_key).await?;
 
     // 3. In-memory caches keyed by the full cache_key. Evict every variant via a
@@ -768,6 +779,27 @@ async fn purge_title(
         meta_deleted,
         ratings_deleted,
     }))
+}
+
+/// Have the files of a purged title that have no `image_meta` row removed in the
+/// background.
+fn sweep_leftover_files(
+    state: &AppState,
+    image_type: cache::ImageType,
+    id_type: IdType,
+    id_value: &str,
+    purged_at: SystemTime,
+) {
+    if !state.title_sweeps.add(image_type, id_type, id_value, purged_at) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        state
+            .title_sweeps
+            .run(&state.config.cache_dir, image_type, id_type, &state.image_mem_cache)
+            .await;
+    });
 }
 
 /// Purge a single rendered variant — one exact cache key (one row in the admin

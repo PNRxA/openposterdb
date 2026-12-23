@@ -2045,16 +2045,17 @@ pub struct ImageMetaCounts {
     pub episodes: u64,
 }
 
-/// Count `image_meta` rows per kind in a single pass over the table.
+/// Count `image_meta` rows per kind in a single pass over an index.
 pub async fn count_image_meta_by_kind(db: &impl ConnectionTrait) -> Result<ImageMetaCounts, AppError> {
     use crate::cache::ImageType;
     use crate::entity::image_meta;
-    use sea_orm::{ColumnTrait, QuerySelect};
+    use sea_orm::QuerySelect;
 
     let rows: Vec<(String, i64)> = image_meta::Entity::find()
         .select_only()
         .column(image_meta::Column::ImageType)
-        .column_as(image_meta::Column::CacheKey.count(), "row_count")
+        // Not COUNT(cache_key), which reads every row of the table for the key.
+        .expr_as(sea_orm::sea_query::Expr::cust("COUNT(*)"), "row_count")
         .group_by(image_meta::Column::ImageType)
         .into_tuple()
         .all(db)
@@ -2079,7 +2080,6 @@ pub enum ImageMetaSort {
     #[default]
     Created,
     Updated,
-    ReleaseDate,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -2111,6 +2111,9 @@ pub struct ImageMetaFilter {
 const TITLE_ID_SQL: &str = "substr(cache_key, instr(cache_key, '/') + 1, \
      instr(replace(substr(cache_key, instr(cache_key, '/') + 1), '_', '@') || '@', '@') - 1)";
 
+/// Up to this many matches, reading and sorting them all costs next to nothing.
+const FEW_MATCHES: u64 = 10_000;
+
 /// List one page of a kind's `image_meta` rows, plus the total number of rows
 /// matching `filter` across all pages.
 pub async fn list_image_meta_by_kind(
@@ -2121,17 +2124,20 @@ pub async fn list_image_meta_by_kind(
     page_size: u64,
 ) -> Result<(Vec<crate::entity::image_meta::Model>, u64), AppError> {
     use crate::entity::image_meta;
-    use sea_orm::sea_query::{Expr, NullOrdering, SimpleExpr};
-    use sea_orm::{ColumnTrait, IntoSimpleExpr, Order, PaginatorTrait, QueryFilter, QueryOrder};
+    use sea_orm::sea_query::Expr;
+    use sea_orm::{ColumnTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect};
 
     let mut query = image_meta::Entity::find()
         .filter(image_meta::Column::ImageType.eq(image_type.db_value()));
 
     if let Some(q) = &filter.id_contains {
-        // `instr` rather than `LIKE`, so `%` and `_` are ordinary characters.
+        // The `LIKE` only saves time: extracting the title id is the slow part, and
+        // a key without `q` anywhere can't have it in the title id. It may let too
+        // much through (`_` matches any character, and stands in for a costly `%`);
+        // `instr` then decides, with every character of `q` taken literally.
         query = query.filter(Expr::cust_with_values(
-            format!("instr(lower({TITLE_ID_SQL}), ?) > 0"),
-            [q.to_ascii_lowercase()],
+            format!("cache_key LIKE ? AND instr(lower({TITLE_ID_SQL}), ?) > 0"),
+            [format!("%{}%", q.replace('%', "_")), q.to_ascii_lowercase()],
         ));
     }
     if let Some(id_type) = filter.id_type {
@@ -2144,69 +2150,94 @@ pub async fn list_image_meta_by_kind(
         // sizes existed have no such segment, so they match no size.
         query = query.filter(image_meta::Column::CacheKey.like(format!("%@%{}", size.cache_suffix())));
     }
-    if let Some(since) = filter.updated_since {
-        query = query.filter(image_meta::Column::UpdatedAt.gte(since));
+
+    let since = filter.updated_since.unwrap_or(0);
+    let recent = query.clone().filter(image_meta::Column::UpdatedAt.gte(since));
+    // Without a date to look for, leave the choice open: the other index is smaller.
+    let counted = if filter.updated_since.is_some() { recent.clone() } else { query.clone() };
+    let total = counted.count(db).await.map_err(|e| AppError::DbError(e.to_string()))?;
+    let offset = page.saturating_sub(1).saturating_mul(page_size);
+    if offset >= total {
+        return Ok((Vec::new(), total));
     }
 
-    let sort: SimpleExpr = match filter.sort {
-        ImageMetaSort::Created => image_meta::Column::CreatedAt.into_simple_expr(),
-        ImageMetaSort::Updated => image_meta::Column::UpdatedAt.into_simple_expr(),
-        // TMDB reports an unknown date as "", which sorts with the nulls.
-        ImageMetaSort::ReleaseDate => Expr::cust("nullif(release_date, '')"),
+    // `updated_at` leads SQLite to `idx_image_meta_type_updated`, whose entries hold
+    // everything the filters look at. That is right for `sort=updated`, and for few
+    // matches in any order. Many matches in order of creation are found sooner by
+    // walking `idx_image_meta_type_created`; the `+` keeps the other index out.
+    let (sort, query) = match filter.sort {
+        ImageMetaSort::Updated => (image_meta::Column::UpdatedAt, recent),
+        ImageMetaSort::Created if total <= FEW_MATCHES => (image_meta::Column::CreatedAt, recent),
+        ImageMetaSort::Created => {
+            (image_meta::Column::CreatedAt, query.filter(Expr::cust_with_values("+updated_at >= ?", [since])))
+        }
     };
-    let order = match filter.order {
-        SortOrder::Asc => Order::Asc,
-        SortOrder::Desc => Order::Desc,
+    // Rows written together share a timestamp; break ties by key so pages stay
+    // stable. `idx_image_meta_type_updated` holds (updated_at DESC, cache_key), so
+    // the two directions must be opposite for it to supply the order either way
+    // round instead of a sort of every row.
+    let (order, tie_break) = match filter.order {
+        SortOrder::Asc => (Order::Asc, Order::Desc),
+        SortOrder::Desc => (Order::Desc, Order::Asc),
     };
-    let paginator = query
-        .order_by_with_nulls(sort, order, NullOrdering::Last)
-        // Rows written together share a timestamp; break ties so pages stay stable.
-        .order_by_asc(image_meta::Column::CacheKey)
-        .paginate(db, page_size);
-    let total = paginator.num_items().await.map_err(|e| AppError::DbError(e.to_string()))?;
-    let items = paginator
-        .fetch_page(page.saturating_sub(1))
+    let items = query
+        .order_by(sort, order)
+        .order_by(image_meta::Column::CacheKey, tie_break)
+        .offset(offset)
+        .limit(page_size)
+        .all(db)
         .await
         .map_err(|e| AppError::DbError(e.to_string()))?;
     Ok((items, total))
 }
 
-/// Delete every `image_meta` row for one logical title of a given kind.
+/// Every cache key of one logical title, of any image kind, with its `image_type`.
 ///
-/// `cache_key` is `{id_type}/{id_value}{variant}{suffix}`, so we coarse-filter
-/// with a `LIKE '{id_type}/{id_value}%'` prefilter (which may over-match because
-/// SQLite `LIKE` is case-insensitive and treats `_`/`%` as wildcards) and then
-/// narrow precisely in Rust with [`crate::cache::title_file_match`] before
-/// deleting the exact keys. Returns the number of rows removed.
-pub async fn delete_image_meta_for_title(
+/// Reads only the title's own stretch of the primary key: the bare id, and the
+/// ids followed by `@` or `_` (see [`crate::cache::title_file_match`]). `A` and
+/// `` ` `` are the characters right after those two, and keys compare bytewise,
+/// so siblings such as `tt1234567` for `tt123` are never touched.
+///
+/// Not filtered by `image_type` because rows from before that column existed
+/// carry a value matching no kind, yet describe real files.
+pub async fn title_cache_keys(
     db: &impl ConnectionTrait,
-    image_type: crate::cache::ImageType,
     id_type: &str,
     id_value: &str,
+) -> Result<Vec<(String, String)>, AppError> {
+    use crate::entity::image_meta;
+    use sea_orm::{ColumnTrait, Condition, QueryFilter, QuerySelect};
+
+    let key = image_meta::Column::CacheKey;
+    let title = format!("{id_type}/{id_value}");
+    let range = |from: char, to: char| {
+        Condition::all().add(key.gte(format!("{title}{from}"))).add(key.lt(format!("{title}{to}")))
+    };
+    image_meta::Entity::find()
+        .select_only()
+        .column(key)
+        .column(image_meta::Column::ImageType)
+        .filter(Condition::any().add(key.eq(title.as_str())).add(range('@', 'A')).add(range('_', '`')))
+        .into_tuple()
+        .all(db)
+        .await
+        .map_err(|e| AppError::DbError(e.to_string()))
+}
+
+/// Delete the `image_meta` rows with these exact cache keys. Returns the number
+/// of rows removed.
+pub async fn delete_image_meta_keys(
+    db: &impl ConnectionTrait,
+    cache_keys: Vec<String>,
 ) -> Result<u64, AppError> {
     use crate::entity::image_meta;
     use sea_orm::{ColumnTrait, QueryFilter};
 
-    let prefix = format!("{id_type}/{id_value}");
-    let candidates = image_meta::Entity::find()
-        .filter(image_meta::Column::ImageType.eq(image_type.db_value()))
-        .filter(image_meta::Column::CacheKey.starts_with(prefix.as_str()))
-        .all(db)
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))?;
-
-    let keys: Vec<String> = candidates
-        .into_iter()
-        .map(|m| m.cache_key)
-        .filter(|k| crate::cache::title_file_match(k, &prefix))
-        .collect();
-
-    if keys.is_empty() {
+    if cache_keys.is_empty() {
         return Ok(0);
     }
-
     let result = image_meta::Entity::delete_many()
-        .filter(image_meta::Column::CacheKey.is_in(keys))
+        .filter(image_meta::Column::CacheKey.is_in(cache_keys))
         .exec(db)
         .await
         .map_err(|e| AppError::DbError(e.to_string()))?;

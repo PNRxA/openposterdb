@@ -10,7 +10,7 @@ export const MAX_QUERY_LENGTH = 64
 
 export const ID_TYPES = ['imdb', 'tmdb', 'tvdb'] as const
 export const UPDATED_WITHIN = [1, 7, 30, 90] as const
-export const SORTS = ['updated', 'created', 'release_date'] as const
+export const SORTS = ['updated', 'created'] as const
 
 export type IdType = (typeof ID_TYPES)[number]
 export type UpdatedWithin = (typeof UPDATED_WITHIN)[number]

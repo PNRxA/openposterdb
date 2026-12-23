@@ -149,7 +149,7 @@ Returns `{ items, total, page, page_size }`. Each item has `cache_key`, `release
 - `?id_type={imdb|tmdb|tvdb}`
 - `?size={small|medium|large|very-large}`: rendered image size. Images cached by versions that predate image sizes have no recorded size and match none of these
 - `?updated_within={1|7|30|90}`: updated in the last given number of days
-- `?sort={created|updated|release_date}`: default `created`. Images without a release date always come last
+- `?sort={created|updated}`: default `created`
 - `?order={asc|desc}`: default `desc`
 
 An unsupported value returns `400 Bad Request`.

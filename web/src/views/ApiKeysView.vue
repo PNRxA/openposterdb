@@ -80,7 +80,7 @@ const columns = 'lg:grid lg:grid-cols-[1.3fr_1fr_1fr_1fr_1.2fr_14.5rem] lg:gap-x
 <template>
   <PageHeader title="API keys" :detail="count">
     <template #actions>
-      <RefreshButton :fetching="isFetching" @refresh="refetch()" />
+      <RefreshButton :fetching="isFetching" @refresh="onKeysChanged" />
     </template>
   </PageHeader>
 

@@ -40,7 +40,6 @@ const col = {
 const sizeCol = computed(() => (wide.value ? 'max-xl:hidden' : 'max-md:hidden'))
 
 const sortable = [
-  { field: 'release_date', label: 'Release date', class: col.release },
   { field: 'created', label: 'Created', class: col.created },
   { field: 'updated', label: 'Updated', class: 'max-md:hidden' },
 ] as const
@@ -71,6 +70,7 @@ function sortBy(field: SortField) {
           <TableHead :class="col.type">Type</TableHead>
           <TableHead class="w-full">Badges</TableHead>
           <TableHead :class="sizeCol">Size</TableHead>
+          <TableHead :class="col.release">Release date</TableHead>
           <TableHead v-for="c in sortable" :key="c.field" :class="c.class" :aria-sort="ariaSort(c.field)">
             <button
               type="button"

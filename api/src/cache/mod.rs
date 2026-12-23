@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use sea_orm::*;
 use tokio::fs;
 
 use crate::entity::{available_ratings, image_meta};
 use crate::error::AppError;
+use crate::id::IdType;
 
 pub struct CacheEntry {
     pub bytes: Vec<u8>,
@@ -32,7 +35,7 @@ pub fn validate_id_value(id_value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageType {
     Poster,
     Logo,
@@ -198,50 +201,119 @@ pub fn title_file_match(cache_value: &str, id_value: &str) -> bool {
     }
 }
 
-/// Delete every rendered file for one logical title under
-/// `{cache_dir}/{subdir}/{id_type}/`. Returns the number of files removed; a
-/// missing directory (e.g. nothing cached yet, or `EXTERNAL_CACHE_ONLY`) yields 0.
+/// How far a file's modification time may lag behind the clock: some milliseconds
+/// on Linux, up to two seconds on filesystems that store it coarsely.
+const MTIME_SLACK: Duration = Duration::from_secs(2);
+
+/// Delete the rendered files of the given logical titles under
+/// `{cache_dir}/{subdir}/{id_type}/`, except those written since the title was
+/// purged (or just before, see [`MTIME_SLACK`]). Returns the `cache_value`s of the files removed; a missing directory
+/// yields none.
 ///
-/// All titles of an `id_type` share one directory, so this scans the whole
-/// directory (O(files in it), streamed one entry at a time) to find the title's
-/// matches — acceptable for a rare admin action. The far larger clear-all path
-/// avoids any scan via rename-aside (see [`stage_cache_for_clear`]).
-pub async fn purge_title_files(
+/// `titles` maps each bare id to the time of its purge. All titles of an
+/// `id_type` share one directory, so this reads the whole of it: about half a
+/// second per million files when the OS has it cached, far longer from a slow
+/// disk. Hence [`TitleSweeps`], which keeps it off the request path and does many
+/// titles in one pass.
+pub async fn sweep_title_files(
     cache_dir: &str,
     image_type: ImageType,
-    id_type: &str,
-    id_value: &str,
-) -> Result<u64, AppError> {
-    // `id_type` is part of the directory path, so it must be a safe component.
-    // `id_value` is only ever string-matched against filenames (never joined into
-    // a path), and every removal targets a trusted `DirEntry::path()` within this
-    // directory, so the canonicalize-and-verify guard used for reads is unneeded here.
-    if !is_safe_path_component(id_type) {
-        return Err(AppError::BadRequest("invalid id type".into()));
-    }
-    let dir = Path::new(cache_dir).join(image_type.subdir()).join(id_type);
-    let mut read_dir = match fs::read_dir(&dir).await {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(AppError::Io(e)),
-    };
-
-    let ext_suffix = format!(".{}", image_type.ext());
-    let mut removed = 0u64;
-    while let Some(entry) = read_dir.next_entry().await? {
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else { continue };
-        // Only consider this kind's image files; skips subdirectories/stray files.
-        let Some(base) = name.strip_suffix(&ext_suffix) else { continue };
-        if title_file_match(base, id_value) {
-            match fs::remove_file(entry.path()).await {
-                Ok(()) => removed += 1,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    id_type: IdType,
+    titles: HashMap<String, SystemTime>,
+) -> Result<Vec<String>, AppError> {
+    let dir = Path::new(cache_dir).join(image_type.subdir()).join(id_type.as_str());
+    // One blocking task, since `tokio::fs` changes threads every few entries.
+    tokio::task::spawn_blocking(move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(AppError::Io(e)),
+        };
+        let ext_suffix = format!(".{}", image_type.ext());
+        let mut removed = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else { continue };
+            // Only consider this kind's image files; skips subdirectories/stray files.
+            let Some(base) = name.strip_suffix(&ext_suffix) else { continue };
+            let Some((_, purged_at)) = titles.iter().find(|(id, _)| title_file_match(base, id)) else { continue };
+            let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+            match entry.metadata().and_then(|m| m.modified()) {
+                Ok(modified) if modified + MTIME_SLACK >= *purged_at => continue,
+                Err(e) if gone(&e) => continue,
+                _ => {}
+            }
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed.push(base.to_string()),
+                Err(e) if gone(&e) => {}
                 Err(e) => return Err(AppError::Io(e)),
             }
         }
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("title sweep panicked: {e}")))?
+}
+
+/// How long a sweep waits for more titles, so that purging many in a row takes a
+/// few directory reads instead of one each.
+const SWEEP_DELAY: Duration = Duration::from_secs(2);
+
+type SweepDir = (ImageType, IdType);
+
+/// Purged titles whose files without an `image_meta` row are still to be
+/// removed. A purge deletes the files its rows name at once; a file can lack a row
+/// when the database was busy or replaced, and only reading the directory finds it.
+#[derive(Default)]
+pub struct TitleSweeps {
+    /// An entry exists while a sweep of that directory is scheduled or running.
+    pending: Mutex<HashMap<SweepDir, HashMap<String, SystemTime>>>,
+}
+
+impl TitleSweeps {
+    /// Queue a title purged at `purged_at`. Returns true when nothing is sweeping
+    /// that directory yet, in which case the caller must start [`Self::run`].
+    #[must_use]
+    pub fn add(&self, image_type: ImageType, id_type: IdType, id_value: &str, purged_at: SystemTime) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = !pending.contains_key(&(image_type, id_type));
+        pending.entry((image_type, id_type)).or_default().insert(id_value.to_string(), purged_at);
+        start
     }
-    Ok(removed)
+
+    /// Titles queued since the last call, or `None` (ending the sweep) if there are none.
+    fn take(&self, dir: SweepDir) -> Option<HashMap<String, SystemTime>> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let titles = pending.get_mut(&dir).map(std::mem::take).filter(|titles| !titles.is_empty());
+        if titles.is_none() {
+            pending.remove(&dir);
+        }
+        titles
+    }
+
+    /// Sweep one directory until no titles are queued for it. A file read back
+    /// into `mem_cache` before it was removed is dropped from there too.
+    pub async fn run(
+        &self,
+        cache_dir: &str,
+        image_type: ImageType,
+        id_type: IdType,
+        mem_cache: &moka::future::Cache<String, MemCacheEntry>,
+    ) {
+        loop {
+            tokio::time::sleep(SWEEP_DELAY).await;
+            let Some(titles) = self.take((image_type, id_type)) else { return };
+            match sweep_title_files(cache_dir, image_type, id_type, titles).await {
+                Ok(removed) => {
+                    for cache_value in removed {
+                        mem_cache.invalidate(&format!("{}/{cache_value}", id_type.as_str())).await;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, kind = image_type.label(), "failed to sweep files of purged titles"),
+            }
+        }
+    }
 }
 
 /// Delete a single rendered-variant file:

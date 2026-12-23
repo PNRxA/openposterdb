@@ -154,7 +154,7 @@ export interface ImageListParams {
   /** Days. */
   updated_within?: 1 | 7 | 30 | 90
   /** Default `created`. */
-  sort?: 'created' | 'updated' | 'release_date'
+  sort?: 'created' | 'updated'
   /** Default `desc`. */
   order?: 'asc' | 'desc'
 }

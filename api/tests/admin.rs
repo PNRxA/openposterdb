@@ -812,6 +812,85 @@ async fn purge_poster_clears_all_layers_and_spares_siblings() {
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 
+/// Files are found through their rows; one without a row goes in the background sweep.
+#[tokio::test]
+async fn purge_title_removes_files_without_a_row_in_the_background() {
+    use openposterdb_api::cache::{self, ImageType, MemCacheEntry};
+    use openposterdb_api::entity::image_meta;
+    use sea_orm::{EntityTrait, Set};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_string_lossy().to_string();
+    let (app, state) = common::setup_test_app_with_options(common::TestAppOptions {
+        cache_dir_override: Some(cache_dir.clone()),
+        ..Default::default()
+    })
+    .await;
+    let token = common::setup_admin(&app).await;
+
+    let path = |value: &str| cache::typed_cache_path(&cache_dir, ImageType::Poster, "imdb", value).unwrap();
+    for value in ["tt1@i.zm", "tt1@legacy", "tt1_t_de@orphan", "tt2@orphan", "tt12@orphan", "tt3@orphan"] {
+        cache::write(&path(value), b"old").await.unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(path(value)).unwrap().set_modified(hour_ago).unwrap();
+    }
+    cache::upsert_meta_db(&state.db, "imdb/tt1@i.zm", None, ImageType::Poster).await.unwrap();
+    // From before the `image_type` column, whose default matches no kind.
+    image_meta::Entity::insert(image_meta::ActiveModel {
+        cache_key: Set("imdb/tt1@legacy".into()),
+        release_date: Set(None),
+        image_type: Set("poster".into()),
+        created_at: Set(1),
+        updated_at: Set(1),
+    })
+    .exec(&state.db)
+    .await
+    .unwrap();
+
+    let purge = async |title: &str| {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/admin/posters/imdb/{title}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+    let json = purge("tt1").await;
+    assert_eq!(json["files_deleted"], 2);
+    assert_eq!(json["meta_deleted"], 1);
+    assert!(!path("tt1@i.zm").exists());
+    assert!(!path("tt1@legacy").exists());
+    purge("tt2").await; // joins the sweep already scheduled
+
+    // Before the sweep, a leftover is read back into memory and the purged one rendered again.
+    let orphan_key = "imdb/tt1_t_de@orphan";
+    let entry = MemCacheEntry { bytes: vec![0u8; 4].into(), last_checked: Instant::now() };
+    state.image_mem_cache.insert(orphan_key.into(), entry).await;
+    cache::write(&path("tt1@i.zm"), b"new").await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path("tt1_t_de@orphan").exists() || path("tt2@orphan").exists() || state.image_mem_cache.contains_key(orphan_key) {
+        assert!(Instant::now() < deadline, "leftover files were not swept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(path("tt1@i.zm").exists(), "rendered after the purge");
+    assert!(path("tt12@orphan").exists(), "another title");
+    assert!(path("tt3@orphan").exists(), "not purged");
+
+    // A purge after the sweep has ended starts a new one.
+    purge("tt3").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path("tt3@orphan").exists() {
+        assert!(Instant::now() < deadline, "leftover file was not swept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn purge_all_clears_disk_db_and_memory() {
     use openposterdb_api::cache::{self, ImageType, MemCacheEntry};
@@ -1333,7 +1412,7 @@ async fn list_total_counts_filtered_set_across_pages() {
 }
 
 #[tokio::test]
-async fn list_sorts_with_missing_release_dates_last() {
+async fn list_sorts_both_ways() {
     let (app, state) = common::setup_test_app().await;
     let token = common::setup_admin(&app).await;
     seed_posters(&state).await;
@@ -1342,9 +1421,9 @@ async fn list_sorts_with_missing_release_dates_last() {
         ("sort=created&order=asc", &[LEGACY, MOVIE, MOVIE_LARGE, SERIES, TVDB]),
         ("sort=updated", &[MOVIE, SERIES, TVDB, MOVIE_LARGE, LEGACY]),
         ("sort=updated&order=asc", &[LEGACY, MOVIE_LARGE, TVDB, SERIES, MOVIE]),
-        // A null date (MOVIE_LARGE) and an empty one (TVDB) are both "missing".
-        ("sort=release_date", &[SERIES, MOVIE, LEGACY, MOVIE_LARGE, TVDB]),
-        ("sort=release_date&order=asc", &[LEGACY, MOVIE, SERIES, MOVIE_LARGE, TVDB]),
+        ("sort=created&q=1&updated_within=30", &[TVDB, SERIES, MOVIE]),
+        ("sort=updated&page_size=2&page=3", &[LEGACY]),
+        ("sort=updated&page_size=2&page=4", &[]),
     ];
     for (query, expected) in cases {
         let (keys, _) = list_keys(&app, &token, &format!("/api/admin/posters?{query}")).await;
@@ -1406,6 +1485,7 @@ async fn list_rejects_bad_filter_values() {
         "updated_within=week",
         "sort=name",
         "sort=created_at",
+        "sort=release_date",
         "order=up",
         &format!("q={long}"),
     ] {
