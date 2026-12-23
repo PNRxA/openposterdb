@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { reactive } from 'vue'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import SettingsView from '@/views/SettingsView.vue'
 import { shadcnStubs } from '@/__tests__/stubs'
+
+enableAutoUnmount(afterEach)
 
 const { Select, SelectTrigger, SelectValue, SelectItem } = shadcnStubs
 const SelectContent = { ...shadcnStubs.SelectContent, inheritAttrs: false }
@@ -72,6 +74,9 @@ const defaultSettings = {
 const response = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) })
 const stats = { total_images: 4812, total_api_keys: 4, total_posters: 2904, total_logos: 641, total_backdrops: 986, total_episodes: 281 }
 
+/** What the made-up server has. */
+let stored: Record<string, unknown>
+
 /** Opens on `tab`, as a link with ?tab= would. */
 function mountView(tab?: string) {
   route.query = tab ? { tab } : {}
@@ -97,9 +102,11 @@ describe('SettingsView', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     mockAdminApi.getStats.mockResolvedValue(response(stats))
-    mockAdminApi.getSettings.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve(defaultSettings),
+    stored = { ...defaultSettings }
+    mockAdminApi.getSettings.mockImplementation(async () => response({ ...stored }))
+    mockAdminApi.updateSettings.mockImplementation(async (changes: object) => {
+      stored = { ...stored, ...changes }
+      return response({ ...stored })
     })
   })
 
@@ -156,7 +163,6 @@ describe('SettingsView', () => {
 
   it('auto-saves when the Fanart.tv switch is toggled', async () => {
     vi.useFakeTimers()
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
 
     const wrapper = mountView()
     await flushPromises()
@@ -166,19 +172,12 @@ describe('SettingsView', () => {
     vi.advanceTimersByTime(700)
     await flushPromises()
 
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        image_source: 'f',
-        lang: 'en',
-        textless: false,
-      }),
-    )
+    expect(mockAdminApi.updateSettings).toHaveBeenCalledExactlyOnceWith({ image_source: 'f' })
     vi.useRealTimers()
   })
 
   it('shows saved indicator after auto-save', async () => {
     vi.useFakeTimers()
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
 
     const wrapper = mountView()
     await flushPromises()
@@ -206,36 +205,6 @@ describe('SettingsView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Invalid language')
-    vi.useRealTimers()
-  })
-
-  it('includes ratings fields in auto-save payload', async () => {
-    vi.useFakeTimers()
-    mockAdminApi.getSettings.mockResolvedValue({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          ...defaultSettings,
-          ratings_limit: 3,
-          ratings_order: 'mal,imdb,trakt,rt,rta,mc,tmdb,lb',
-        }),
-    })
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
-
-    const wrapper = mountView()
-    await flushPromises()
-
-    // Toggle fanart to trigger auto-save
-    await wrapper.find('[data-testid="fanart"]').trigger('click')
-    vi.advanceTimersByTime(700)
-    await flushPromises()
-
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ratings_limit: 3,
-        ratings_order: expect.stringContaining('mal'),
-      }),
-    )
     vi.useRealTimers()
   })
 
@@ -293,7 +262,6 @@ describe('SettingsView', () => {
   })
 
   it('toggles free API key and calls updateSettings', async () => {
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
 
     const wrapper = mountView('server')
     await flushPromises()
@@ -302,137 +270,8 @@ describe('SettingsView', () => {
     await toggle.trigger('click')
     await flushPromises()
 
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        free_api_key_enabled: true,
-      }),
-    )
-  })
-
-  it('auto-save does not include free_api_key_enabled', async () => {
-    vi.useFakeTimers()
-    mockAdminApi.getSettings.mockResolvedValue({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          ...defaultSettings,
-          free_api_key_enabled: true,
-        }),
-    })
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
-
-    const wrapper = mountView()
-    await flushPromises()
-
-    // Toggle fanart to trigger auto-save
-    await wrapper.find('[data-testid="fanart"]').trigger('click')
-    vi.advanceTimersByTime(700)
-    await flushPromises()
-
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.not.objectContaining({
-        free_api_key_enabled: expect.anything(),
-      }),
-    )
-    vi.useRealTimers()
-  })
-
-  it('auto-save payload includes episode settings', async () => {
-    vi.useFakeTimers()
-    mockAdminApi.getSettings.mockResolvedValue({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          ...defaultSettings,
-          episode_ratings_limit: 2,
-          episode_badge_style: 'h',
-          episode_label_style: 'i',
-          episode_badge_size: 's',
-          episode_position: 'tl',
-          episode_badge_direction: 'h',
-          episode_blur: true,
-        }),
-    })
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
-
-    const wrapper = mountView()
-    await flushPromises()
-
-    // Toggle fanart to trigger auto-save
-    await wrapper.find('[data-testid="fanart"]').trigger('click')
-    vi.advanceTimersByTime(700)
-    await flushPromises()
-
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        episode_ratings_limit: 2,
-        episode_badge_style: 'h',
-        episode_label_style: 'i',
-        episode_badge_size: 's',
-        episode_position: 'tl',
-        episode_badge_direction: 'h',
-        episode_blur: true,
-      }),
-    )
-    vi.useRealTimers()
-  })
-
-  it('toggleFreeApiKey payload includes episode fields', async () => {
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
-
-    const wrapper = mountView('server')
-    await flushPromises()
-
-    const toggle = wrapper.find('[data-testid="free-api-key"]')
-    await toggle.trigger('click')
-    await flushPromises()
-
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        episode_ratings_limit: 1,
-        episode_badge_style: 'v',
-        episode_label_style: 'o',
-        episode_badge_size: 'l',
-        episode_position: 'tr',
-        episode_badge_direction: 'v',
-        episode_blur: false,
-      }),
-    )
-  })
-
-  it('toggleFreeApiKey payload preserves backdrop position, direction, and edge insets', async () => {
-    // Regression guard: the toggle must forward the full settings, not a curated
-    // subset. A previous payload omitted these backdrop fields, so flipping the
-    // free-key switch silently reset them to their serde defaults on the server.
-    mockAdminApi.getSettings.mockResolvedValue({
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          ...defaultSettings,
-          backdrop_position: 'bl',
-          backdrop_badge_direction: 'h',
-          backdrop_edge_inset_x: 12,
-          backdrop_edge_inset_y: 7,
-        }),
-    })
-    mockAdminApi.updateSettings.mockResolvedValue({ ok: true })
-
-    const wrapper = mountView('server')
-    await flushPromises()
-
-    const toggle = wrapper.find('[data-testid="free-api-key"]')
-    await toggle.trigger('click')
-    await flushPromises()
-
-    expect(mockAdminApi.updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        free_api_key_enabled: true,
-        backdrop_position: 'bl',
-        backdrop_badge_direction: 'h',
-        backdrop_edge_inset_x: 12,
-        backdrop_edge_inset_y: 7,
-      }),
-    )
+    expect(mockAdminApi.updateSettings).toHaveBeenCalledExactlyOnceWith({ free_api_key_enabled: true })
+    expect(toggle.attributes('aria-checked')).toBe('true')
   })
 
   it('has a Cache section that shows a message after clearing', async () => {
@@ -475,12 +314,6 @@ describe('SettingsView', () => {
   })
 
   it('switching the free key after an edit does not bring the old settings back', async () => {
-    let stored: Record<string, unknown> = { ...defaultSettings }
-    mockAdminApi.getSettings.mockImplementation(() => Promise.resolve(response({ ...stored })))
-    mockAdminApi.updateSettings.mockImplementation((s: object) => {
-      stored = { ...stored, ...s }
-      return Promise.resolve({ ok: true })
-    })
     const wrapper = mountView()
     await flushPromises()
     await wrapper.find('[data-testid="fanart"]').trigger('click')
@@ -494,15 +327,13 @@ describe('SettingsView', () => {
   })
 
   it('keeps a form edit made while the free key is being saved', async () => {
-    let stored: Record<string, unknown> = { ...defaultSettings }
-    mockAdminApi.getSettings.mockImplementation(() => Promise.resolve(response({ ...stored })))
     const finish: (() => void)[] = []
     mockAdminApi.updateSettings.mockImplementation(
       (s: object) =>
         new Promise((resolve) =>
           finish.push(() => {
             stored = { ...stored, ...s }
-            resolve({ ok: true })
+            resolve(response({ ...stored }))
           }),
         ),
     )
@@ -526,6 +357,48 @@ describe('SettingsView', () => {
     expect(wrapper.find('[data-testid="fanart"]').attributes('aria-checked')).toBe('true')
   })
 
+  it('shows changes made elsewhere on coming back, without a sign of loading', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    mockAdminApi.previewPoster.mockClear()
+    const refresh = wrapper.findAll('button').find((b) => b.text() === 'Refresh')!
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    await flushPromises()
+    expect(mockAdminApi.getSettings).toHaveBeenCalledTimes(2)
+
+    stored = { ...stored, image_source: 'f', free_api_key_enabled: true }
+    window.dispatchEvent(new Event('focus'))
+    await wrapper.vm.$nextTick()
+    expect(refresh.attributes('disabled')).toBeUndefined()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="fanart"]').attributes('aria-checked')).toBe('true')
+    expect(mockAdminApi.previewPoster).not.toHaveBeenCalled()
+    expect(mockAdminApi.updateSettings).not.toHaveBeenCalled()
+
+    route.query = { tab: 'server' }
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="free-api-key"]').attributes('aria-checked')).toBe('true'),
+    )
+  })
+
+  it.each(['focus', 'refresh'])('keeps an edit when older settings, read on %s, arrive after its save', async (how) => {
+    const wrapper = mountView()
+    await flushPromises()
+    const old = response({ ...stored })
+    let arrive!: () => void
+    mockAdminApi.getSettings.mockImplementationOnce(() => new Promise((resolve) => (arrive = () => resolve(old))))
+    if (how === 'focus') window.dispatchEvent(new Event('focus'))
+    else await wrapper.findAll('button').find((b) => b.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="fanart"]').trigger('click')
+    await flushPromises()
+    arrive()
+    await flushPromises()
+    expect(stored.image_source).toBe('f')
+    expect(wrapper.find('[data-testid="fanart"]').attributes('aria-checked')).toBe('true')
+  })
+
   it('clears one type after asking, and refreshes the counts', async () => {
     mockAdminApi.clearLogos.mockResolvedValue(response({ meta_deleted: 641 }))
     const wrapper = mountView('server')
@@ -545,7 +418,6 @@ describe('SettingsView', () => {
     expect(mockAdminApi.clearPosters).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Cleared 641 cached logos.')
     expect(mockAdminApi.getStats).toHaveBeenCalled()
-    wrapper.unmount()
   })
 
   // --- Page ---

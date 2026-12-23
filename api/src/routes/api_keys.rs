@@ -15,6 +15,7 @@ pub fn api_key_routes() -> Router<Arc<AppState>> {
             "/api/keys/{id}/settings",
             get(handlers::api_keys::get_settings)
                 .put(handlers::api_keys::update_settings)
+                .patch(handlers::api_keys::patch_settings)
                 .delete(handlers::api_keys::delete_settings),
         )
 }
@@ -30,6 +31,7 @@ pub fn api_key_self_routes() -> Router<Arc<AppState>> {
             "/api/key/me/settings",
             get(handlers::api_keys::get_own_settings)
                 .put(handlers::api_keys::update_own_settings)
+                .patch(handlers::api_keys::patch_own_settings)
                 .delete(handlers::api_keys::reset_own_settings),
         )
 }

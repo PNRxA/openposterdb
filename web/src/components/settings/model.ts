@@ -84,6 +84,13 @@ export function toEditable(s: Partial<RenderSettings>): SaveSettingsPayload {
   return edit
 }
 
+/** The answer to a save: all settings as they are now, or an error message. */
+export async function savedSettings<T extends RenderSettings>(res: Response): Promise<T | string> {
+  if (res.ok) return res.json()
+  const data = await res.json().catch(() => null)
+  return data?.error || 'Failed to save'
+}
+
 export function ratingsLimit(kind: ImageKind, s: SaveSettingsPayload): number {
   return kind === 'poster' ? s.ratings_limit : s[`${kind}_ratings_limit`]
 }

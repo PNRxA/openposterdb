@@ -11,7 +11,7 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => mockAuthStore,
 }))
 
-import { get, post, put, del, setOnAuthFailure, adminApi } from '@/lib/api'
+import { get, post, patch, del, setOnAuthFailure, adminApi } from '@/lib/api'
 
 const mockOnAuthFailure = vi.fn()
 setOnAuthFailure(mockOnAuthFailure)
@@ -148,14 +148,14 @@ describe('api', () => {
     expect(mockAuthStore.refresh).not.toHaveBeenCalled()
   })
 
-  it('put sends JSON body with PUT method', async () => {
+  it('patch sends JSON body with PATCH method', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await put('/api/settings', { image_source: 'f' })
+    await patch('/api/settings', { image_source: 'f' })
 
     const [, options] = fetchMock.mock.calls[0]!
-    expect(options.method).toBe('PUT')
+    expect(options.method).toBe('PATCH')
     expect(options.headers.get('Content-Type')).toBe('application/json')
     expect(options.body).toBe(JSON.stringify({ image_source: 'f' }))
   })
