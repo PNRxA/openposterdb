@@ -106,9 +106,34 @@ Requires either `podman` or `docker`.
 
 ---
 
+## Releasing
+
+1. Raise the version in `api/Cargo.toml`, `api/Cargo.lock`, `web/package.json` and `web/package-lock.json`, and get that onto `main`:
+
+   ```bash
+   # after editing `version` in api/Cargo.toml
+   (cd api && cargo update --workspace)
+   (cd web && npm version 1.0.0 --no-git-tag-version)
+   ```
+
+2. On GitHub, open *Actions*, *Release*, *Run workflow*, and tick *publish*. Or run `gh workflow run release.yml -f publish=true`.
+
+The [workflow](../.github/workflows/release.yml) tests and builds that version, then makes the tag and the release, like `v1.0.0`, with the archives for x86_64 and arm64 and their `SHA256SUMS`, and pushes the Docker images. The image tags `latest` and `v1` only move if no newer version has them. Without *publish* it is a trial: the archives stay with the run, and nothing is released or pushed.
+
+Publishing a release on GitHub by hand, with the version as its tag, works too, and so does `release.sh`: the workflow then attaches the archives to it and pushes the images. Prereleases can only be made that way.
+
+If something fails on the way, choose *Re-run failed jobs*. If `main` got a change to a workflow file in the meantime, GitHub may refuse to make the release; then start the workflow anew.
+
+The workflow uses two scripts:
+
+- `package.sh` packs a built server and web UI into `dist/openposterdb-<version>-linux-<arch>.tar.gz`.
+- `attach.sh` adds archives to a release that is already published, and to its `SHA256SUMS`.
+
+---
+
 ## release.sh
 
-Creates a new tagged release and pushes it to GitHub.
+Does it all from your machine: raises the version, pushes it, and publishes the release on GitHub, which starts the release workflow.
 
 ```bash
 ./scripts/release.sh <VERSION>

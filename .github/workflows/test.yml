@@ -1,7 +1,8 @@
 name: Tests
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Called by the release workflow, `github.workflow` is that one's name: each run has a group of its own then.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
@@ -17,6 +18,7 @@ on:
       - ".github/workflows/test.yml"
       - "api/**"
       - "web/**"
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -127,3 +129,4 @@ jobs:
           name: playwright-report
           path: web/playwright-report/
           retention-days: 7
+          overwrite: true

@@ -1,24 +1,105 @@
+# Two ways to release the version in api/Cargo.toml:
+# - "Run workflow" with "publish": tests and builds, then makes the tag and the release vX.Y.Z with the archives, and
+#   the images. All in this run, as GitHub starts no workflows for a release that a workflow made.
+# - Publishing a release on GitHub, with that tag, like scripts/release.sh does: tests and builds, then attaches the
+#   archives to that release and pushes the images.
+# If something fails on the way, "Re-run failed jobs". "Re-run all jobs" would refuse a tag that is there by then.
+#
+# "Run workflow" without "publish" is a trial: it tests and builds the same, leaves the archives with the run, and
+# pushes nothing.
 name: Release
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this version as a release, if everything succeeds
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: See what to publish, and whether that is possible
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          version=$(cargo metadata --manifest-path api/Cargo.toml --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          export TAG="v$version"
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            [[ "$RELEASE_TAG" == "$TAG" ]] || fail "The release needs the tag $TAG, as api/Cargo.toml has version $version."
+            publish=true
+          elif [[ "$INPUT_PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || fail "Releases are made from $DEFAULT_BRANCH, not from $GITHUB_REF."
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Only versions like 1.2.3 can be released this way, not '$version'. Publish a prerelease on GitHub by hand."
+            # Lists, because they are empty if there is nothing: any error is a real one.
+            # GitHub leaves drafts out for a token that cannot write. The publish job looks again and sees them.
+            found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .id') ||
+              fail "Could not look up the releases."
+            [[ -z "$found" ]] || fail "There is a release $TAG already. Raise the version in api/Cargo.toml."
+            found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref') ||
+              fail "Could not look up the tags."
+            [[ -z "$found" ]] || fail "There is a tag $TAG already. Raise the version in api/Cargo.toml."
+            publish=true
+          fi
+          printf '%s\n' "tag=$TAG" "version=$version" "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: version
+    uses: ./.github/workflows/test.yml
+    secrets: inherit
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: version
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
-      packages: write
+      packages: write # to push the image, which a trial does not do
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: linux/amd64
+            pair: linux-amd64
+            arch: x86_64
             runner: ubuntu-latest
           - platform: linux/arm64
+            pair: linux-arm64
+            arch: arm64
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@v3
 
@@ -29,20 +110,82 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Extract metadata
+        id: meta
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          load: true
+          tags: openposterdb:release
+          cache-from: type=registry,ref=${{ steps.meta.outputs.image }}-buildcache:${{ matrix.pair }}
+
+      # From the image, so that the archive holds the same files.
+      - name: Pack the archive
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          container=$(docker create openposterdb:release)
+          docker cp "$container:/usr/local/bin/openposterdb" "$RUNNER_TEMP/image/openposterdb"
+          docker cp "$container:/app/dist" "$RUNNER_TEMP/image/web"
+          docker rm "$container"
+          scripts/package.sh "$VERSION" "$ARCH" "$RUNNER_TEMP/image/openposterdb" "$RUNNER_TEMP/image/web"
+
+      - name: Start what is in the archive
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TMDB_API_KEY: test
+          MDBLIST_API_KEY: test
+          JWT_SECRET: abababababababababababababababababababababababababababababababab
+          LISTEN_ADDR: 127.0.0.1:3333
+          STATIC_DIR: ./web
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP"/try/*/
+          log="$RUNNER_TEMP/server.log"
+          ./openposterdb > "$log" 2>&1 &
+          server=$!
+          trap 'status=$?; kill "$server" 2> /dev/null || true; [[ $status == 0 ]] || cat "$log"' EXIT
+          url=http://127.0.0.1:3333
+          for _ in {1..30}; do
+            if curl -sf "$url/api/auth/status" > /dev/null; then break; fi
+            kill -0 "$server" || { echo "::error::The server did not start."; exit 1; }
+            sleep 1
+          done
+          curl -sSf "$url/api/auth/status"
+          curl -sSf "$url/" | cmp - web/index.html
+          curl -sSf "$url/api/openapi.json" | jq -e '.info.version == env.VERSION'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.pair }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      # The rest is not for a trial.
       - name: Log in to Docker Hub
+        if: needs.version.outputs.publish == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract metadata
-        id: meta
-        run: |
-          echo "image_name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-          echo "platform_pair=$(echo '${{ matrix.platform }}' | tr '/' '-')" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/build-push-action@v6
-        id: build
+      # Nothing is compiled again: the builder still has it all from the first build.
+      - name: Push the image
+        id: push
+        if: needs.version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: Containerfile
@@ -52,34 +195,63 @@ jobs:
           # surface as bogus `unknown/unknown` architectures.
           provenance: false
           sbom: false
-          outputs: type=image,"name=ghcr.io/${{ steps.meta.outputs.image_name }},${{ secrets.DOCKERHUB_USERNAME }}/openposterdb",push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=registry,ref=ghcr.io/${{ steps.meta.outputs.image_name }}-buildcache:${{ steps.meta.outputs.platform_pair }}
-          cache-to: type=registry,ref=ghcr.io/${{ steps.meta.outputs.image_name }}-buildcache:${{ steps.meta.outputs.platform_pair }},compression=zstd,mode=max
+          outputs: type=image,"name=${{ steps.meta.outputs.image }},${{ secrets.DOCKERHUB_USERNAME }}/openposterdb",push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ steps.meta.outputs.image }}-buildcache:${{ matrix.pair }}
+          cache-to: type=registry,ref=${{ steps.meta.outputs.image }}-buildcache:${{ matrix.pair }},compression=zstd,mode=max
 
       - name: Export digest
+        if: needs.version.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          PAIR: ${{ matrix.pair }}
         run: |
-          mkdir -p ${{ runner.temp }}/digests
-          echo "${{ steps.build.outputs.digest }}" > "${{ runner.temp }}/digests/${{ steps.meta.outputs.platform_pair }}"
+          mkdir "$RUNNER_TEMP/digests"
+          echo "$DIGEST" > "$RUNNER_TEMP/digests/$PAIR"
 
       - uses: actions/upload-artifact@v4
+        if: needs.version.outputs.publish == 'true'
         with:
-          name: digest-${{ steps.meta.outputs.platform_pair }}
+          name: digest-${{ matrix.pair }}
           path: ${{ runner.temp }}/digests/*
-          retention-days: 1
+          if-no-files-found: error
+          # As long as the archives, for "Re-run failed jobs".
+          retention-days: 7
+          overwrite: true
 
-  merge:
-    name: Create multi-arch manifests
+  publish:
+    # Everything or nothing.
+    name: Publish
+    needs: [version, test, build]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    needs: build
+    timeout-minutes: 15
     permissions:
-      contents: read
-      packages: write
+      contents: write # to make the release and attach the archives
+      packages: write # to tag the images
+    concurrency:
+      # Only this short job takes turns, not whole runs.
+      group: release-publish
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+
       - uses: actions/download-artifact@v4
         with:
           pattern: digest-*
-          merge-multiple: true
           path: ${{ runner.temp }}/digests
+          merge-multiple: true
 
       - uses: docker/setup-buildx-action@v3
 
@@ -96,35 +268,67 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract metadata
-        id: meta
+      - name: See whether this is the newest version
+        id: newest
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          VERSION="${TAG#v}"
-          MAJOR="v${VERSION%%.*}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "major=$MAJOR" >> "$GITHUB_OUTPUT"
-          echo "image_name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          # An older version may get here after a newer one. A prerelease is not in the list, so it is never the newest.
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[]
+            | select((.draft or .prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name') ||
+            { echo "::error::Could not look up the releases."; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then tags+=$'\n'"$TAG"; fi
+          newest() { awk -v prefix="$1" 'index($0, prefix) == 1' <<< "$tags" | sort -V | tail -1; }
+          major="${TAG%%.*}"
+          latest=false
+          if [[ "$(newest v)" == "$TAG" ]]; then latest=true; fi
+          newest_major=false
+          if [[ "$(newest "$major.")" == "$TAG" ]]; then newest_major=true; fi
+          printf '%s\n' "latest=$latest" "major=$newest_major" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Create and push GHCR manifest
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          GHCR_IMAGE="ghcr.io/${{ steps.meta.outputs.image_name }}"
-          docker buildx imagetools create \
-            -t "$GHCR_IMAGE:${{ steps.meta.outputs.tag }}" \
-            -t "$GHCR_IMAGE:${{ steps.meta.outputs.version }}" \
-            -t "$GHCR_IMAGE:${{ steps.meta.outputs.major }}" \
-            -t "$GHCR_IMAGE:latest" \
-            $(for f in *; do echo "$GHCR_IMAGE@$(cat "$f")"; done)
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        run: scripts/attach.sh dist/*
 
-      - name: Create and push Docker Hub manifest
-        working-directory: ${{ runner.temp }}/digests
+      - name: Draft the release
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          DH_IMAGE="${{ secrets.DOCKERHUB_USERNAME }}/openposterdb"
-          docker buildx imagetools create \
-            -t "$DH_IMAGE:${{ steps.meta.outputs.tag }}" \
-            -t "$DH_IMAGE:${{ steps.meta.outputs.version }}" \
-            -t "$DH_IMAGE:${{ steps.meta.outputs.major }}" \
-            -t "$DH_IMAGE:latest" \
-            $(for f in *; do echo "$DH_IMAGE@$(cat "$f")"; done)
+          # Again, now that drafts can be seen. A draft that an earlier attempt of this run left behind goes away.
+          fail() { echo "::error::$1"; exit 1; }
+          found=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG)
+            | "\(.id) \(.draft and .target_commitish == env.GITHUB_SHA and .author.login == "github-actions[bot]")"') ||
+            fail "Could not look up the releases."
+          while read -r id ours; do
+            [[ -n "$id" ]] || continue
+            [[ "$ours" == true ]] || fail "There is a release or draft $TAG already. Delete the draft, or raise the version in api/Cargo.toml."
+            gh api --method DELETE "repos/$GH_REPO/releases/$id"
+          done <<< "$found"
+          found=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[]
+            | select(.ref == "refs/tags/" + env.TAG and .object.sha != env.GITHUB_SHA) | .ref') ||
+            fail "Could not look up the tags."
+          [[ -z "$found" ]] || fail "There is a tag $TAG already, at another commit. Raise the version in api/Cargo.toml."
+          (cd dist && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
+          # A draft until the images are there too, so nobody sees a release without them.
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
+            "$RUNNER_TEMP/SHA256SUMS" dist/*
+
+      - name: Create and push the multi-arch manifests
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          LATEST: ${{ steps.newest.outputs.latest }}
+          NEWEST_MAJOR: ${{ steps.newest.outputs.major }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          names=("$TAG" "$VERSION")
+          if [[ "$NEWEST_MAJOR" == true ]]; then names+=("${TAG%%.*}"); fi
+          if [[ "$LATEST" == true ]]; then names+=(latest); fi
+          for image in "ghcr.io/${GITHUB_REPOSITORY,,}" "$DOCKERHUB_USERNAME/openposterdb"; do
+            args=()
+            for name in "${names[@]}"; do args+=(-t "$image:$name"); done
+            for file in "$RUNNER_TEMP"/digests/*; do args+=("$image@$(< "$file")"); done
+            docker buildx imagetools create "${args[@]}"
+          done
+
+      - name: Publish the release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          LATEST: ${{ steps.newest.outputs.latest }}
+        run: gh release edit "$TAG" --draft=false --latest="$LATEST"
