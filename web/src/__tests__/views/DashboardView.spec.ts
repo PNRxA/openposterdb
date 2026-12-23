@@ -220,6 +220,20 @@ describe('DashboardView', () => {
     }
   })
 
+  it('tries failed thumbnails again on Refresh', async () => {
+    mockAdminApi.getStats.mockResolvedValue({ ok: true, json: () => Promise.resolve(sampleStats) })
+    mockAdminApi.getPosters.mockResolvedValue(list(['imdb/tt1@i.zm']))
+    mockAdminApi.getLogos.mockResolvedValue(list(['imdb/tt1@i.zm']))
+    const wrapper = mountView()
+    await flushPromises()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000)
+    await wrapper.findAll('button').find((b) => b.text().includes('Refresh'))!.trigger('click')
+    await flushPromises()
+    now.mockRestore()
+    expect(mockAdminApi.getPosterThumb).toHaveBeenCalledTimes(2)
+    expect(mockAdminApi.getLogoThumb).toHaveBeenCalledTimes(2)
+  })
+
   it('refreshes the lists along with the figures', async () => {
     mockAdminApi.getStats.mockResolvedValue({ ok: true, json: () => Promise.resolve(sampleStats) })
     const wrapper = mountView()

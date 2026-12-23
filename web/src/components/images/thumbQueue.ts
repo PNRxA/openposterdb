@@ -25,13 +25,15 @@ function createQueue(limit: number) {
     }
   }
 
-  /** Queue a load. The returned function drops it again if it hasn't started. */
-  return (task: Task): (() => void) => {
+  /** Queue a load. The returned function drops it again and tells whether it could: not once it has started. */
+  return (task: Task): (() => boolean) => {
     waiting.push(task)
     pump()
     return () => {
       const index = waiting.indexOf(task)
-      if (index !== -1) waiting.splice(index, 1)
+      if (index === -1) return false
+      waiting.splice(index, 1)
+      return true
     }
   }
 }

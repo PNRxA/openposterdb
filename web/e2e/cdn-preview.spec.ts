@@ -124,9 +124,9 @@ test.describe('images that only the CDN has', () => {
     await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('This image can not be made again.')
   })
 
-  test('makes the images of a long list as they scroll into view, a few at a time', async ({ page }) => {
-    const ROWS = 50
-    await page.route('**/api/admin/posters?*', (route) =>
+  const ROWS = 50
+  const mockLongList = (page: Page) =>
+    page.route('**/api/admin/posters?*', (route) =>
       route.fulfill({
         json: {
           items: Array.from({ length: ROWS }, (_, i) => ({
@@ -142,6 +142,10 @@ test.describe('images that only the CDN has', () => {
         },
       }),
     )
+  const row = (page: Page, id: string) => page.getByRole('row').filter({ hasText: id })
+
+  test('makes the images of a long list as they scroll into view, a few at a time', async ({ page }) => {
+    await mockLongList(page)
     await mockImage(page, null)
     let running = 0
     let most = 0
@@ -155,12 +159,57 @@ test.describe('images that only the CDN has', () => {
     })
     await page.goto('/admin/posters')
     await expect(thumb(page).first()).toBeVisible()
-    const last = page.getByRole('row').filter({ hasText: 'tt0000050' })
+    const last = row(page, 'tt0000050')
     await expect(last.locator('img')).toHaveCount(0)
 
     await last.scrollIntoViewIfNeeded()
     await expect(last.locator('img')).toBeVisible()
     expect(most).toBeLessThanOrEqual(3)
     expect(renders).toBeLessThan(ROWS)
+  })
+
+  test('does not hold up the rows in view for those that were scrolled past', async ({ page }) => {
+    await mockLongList(page)
+    await mockImage(page, null)
+    let finish = () => {}
+    const finished = new Promise<void>((resolve) => (finish = resolve))
+    const rendered: string[] = []
+    await page.route('**/api/admin/posters/imdb/*/render', async (route) => {
+      rendered.push(route.request().url().match(/tt\d+/)![0])
+      await finished
+      await route.fulfill({ contentType: 'image/png', headers: { 'X-Image-Match': 'exact' }, body: PIXEL })
+    })
+    await page.goto('/admin/posters')
+    await expect.poll(() => rendered.length).toBe(3)
+    // The browser reports the rows in view in any order, so take one that is still waiting.
+    const waiting = ['tt0000001', 'tt0000002', 'tt0000003', 'tt0000004'].find((id) => !rendered.includes(id))!
+    const passed = row(page, waiting)
+    await expect(passed.getByTestId('thumb-loading')).toBeVisible()
+
+    const last = row(page, 'tt0000050')
+    await last.scrollIntoViewIfNeeded()
+    await expect(last.getByTestId('thumb-loading')).toBeVisible()
+    await expect(passed.getByTestId('thumb-loading')).toHaveCount(0)
+    finish()
+    await expect(last.locator('img')).toBeVisible()
+    expect(rendered).not.toContain(waiting)
+
+    await passed.scrollIntoViewIfNeeded()
+    await expect(passed.locator('img')).toBeVisible()
+  })
+
+  test('tries failed thumbnails again on Refresh', async ({ page }) => {
+    await mockImage(page, null)
+    let works = false
+    await page.route('**/api/admin/posters/imdb/*/render', (route) =>
+      works
+        ? route.fulfill({ contentType: 'image/png', headers: { 'X-Image-Match': 'exact' }, body: PIXEL })
+        : route.fulfill({ status: 502, json: { error: 'TMDB is down' } }),
+    )
+    await page.goto('/admin/posters')
+    await expect(page.getByTestId('thumb-missing')).toBeVisible()
+    works = true
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(thumb(page)).toBeVisible()
   })
 })

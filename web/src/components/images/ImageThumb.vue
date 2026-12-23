@@ -21,53 +21,69 @@ const props = withDefaults(defineProps<{
   alt?: string
   /** False: there is no small rendition to ask for. Undefined: the server has files. */
   inMemory?: boolean
+  /** When the list was fetched. A failed image is tried again after each fetch. */
+  listedAt?: number
   // Without a default Vue makes an absent boolean false.
 }>(), { inMemory: undefined })
 
 const root = ref<HTMLElement>()
-const visible = ref(false)
-const url = shallowRef<string | null>(null)
-const failed = ref(false)
-
-const { stop } = useIntersectionObserver(
+const visible = ref(!('IntersectionObserver' in globalThis))
+useIntersectionObserver(
   root,
   (entries) => {
-    if (entries.some((entry) => entry.isIntersecting)) show()
+    visible.value = entries[entries.length - 1]!.isIntersecting
   },
   { rootMargin: '300px 0px' },
 )
-function show() {
-  visible.value = true
-  stop()
-}
-if (!('IntersectionObserver' in globalThis)) show()
 
-let request = 0
-let loading = false
+const url = shallowRef<string | null>(null)
+/** `waiting` for the thumbnail to be in view; `loading` includes the time in the queue. */
+const state = ref<'waiting' | 'loading' | 'loaded' | 'failed'>('waiting')
+/** What to do next, now or when the thumbnail is in view. */
+let step = loadFirst
 let from: PreviewStep = 'server'
-let dequeue = () => {}
+let request = 0
+let dequeue = () => false
 let controller = new AbortController()
 
-function release() {
+function proceed(next: () => void) {
+  step = next
+  state.value = 'waiting'
+  resume()
+}
+
+function resume() {
+  if (!visible.value || state.value !== 'waiting') return
+  state.value = 'loading'
+  step()
+}
+
+function cancel() {
   request++
-  loading = false
   dequeue()
   controller.abort()
-  if (url.value) URL.revokeObjectURL(url.value)
-  url.value = null
 }
 
-function finish(blob: Blob | null, step: PreviewStep = 'server') {
-  loading = false
-  from = step
-  if (blob) url.value = URL.createObjectURL(blob)
-  else failed.value = true
+function restart() {
+  cancel()
+  proceed(loadFirst)
 }
 
-function start() {
-  release()
-  failed.value = false
-  loading = true
+function show(blob: Blob | null) {
+  const previous = url.value
+  url.value = blob && URL.createObjectURL(blob)
+  if (previous) URL.revokeObjectURL(previous)
+}
+
+/** When a newer image can't be loaded, the one that is shown stays: it is most likely the same. */
+function finish(blob: Blob | null, source: PreviewStep = 'server') {
+  state.value = blob ? 'loaded' : 'failed'
+  if (!blob) return
+  from = source
+  show(blob)
+}
+
+function loadFirst() {
   if (props.inMemory === false) loadFullImage(loadPreview)
   else loadThumb()
 }
@@ -81,7 +97,7 @@ function loadThumb() {
       const blob = res.ok ? await res.blob() : null
       if (current !== request) return
       // Was in memory when the list was made, but not any more.
-      if (res.status === 404 && props.inMemory !== undefined) loadFullImage(loadPreview)
+      if (res.status === 404 && props.inMemory !== undefined) proceed(() => loadFullImage(loadPreview))
       else finish(blob)
     } catch {
       if (current === request) finish(null)
@@ -105,29 +121,42 @@ function loadFullImage(loadFrom: (source: PreviewSource) => Promise<PreviewResul
 
 /** An empty or damaged image is as good as none. */
 function onUndecodable() {
-  release()
-  if (from === 'cdn') {
-    loading = true
-    loadFullImage(renderPreview)
-  } else {
-    failed.value = true
-  }
+  show(null)
+  // Otherwise it was an older image, and a newer one is already on its way or has failed.
+  if (state.value !== 'loaded') return
+  if (from === 'cdn') proceed(() => loadFullImage(renderPreview))
+  else state.value = 'failed'
 }
 
+watch(visible, () => {
+  if (visible.value) resume()
+  // Rows that were scrolled past must not hold up those in view.
+  else if (state.value === 'loading' && dequeue()) state.value = 'waiting'
+})
+
 watch(
-  [visible, () => props.cacheKey, () => props.version, () => props.inMemory],
-  ([, cacheKey, version, inMemory], [, previousKey, previousVersion]) => {
-    if (cacheKey === previousKey && version === previousVersion) {
-      // An image that is shown stays when only the server's own copy comes or goes.
-      if (url.value) return
-      // One that is on its way only starts over if the server now has it at hand.
-      if (loading && !inMemory) return
+  [() => props.cacheKey, () => props.version, () => props.inMemory, () => props.listedAt],
+  ([cacheKey, version, inMemory, listedAt], [previousKey, previousVersion, previousInMemory, previousListedAt]) => {
+    if (cacheKey !== previousKey) {
+      show(null)
+      restart()
+    } else if (version !== previousVersion) {
+      restart()
+    } else if (state.value === 'failed') {
+      // 0: another list is on its way.
+      if (inMemory !== previousInMemory || (listedAt && listedAt !== previousListedAt)) restart()
+    } else if (state.value !== 'loaded' && inMemory && !previousInMemory) {
+      // The server has it at hand now, which is quicker than what is under way.
+      restart()
     }
-    if (visible.value) start()
   },
-  { immediate: true },
 )
-onScopeDispose(release)
+
+resume()
+onScopeDispose(() => {
+  cancel()
+  show(null)
+})
 </script>
 
 <template>
@@ -147,7 +176,7 @@ onScopeDispose(release)
       @error="onUndecodable"
     >
     <span
-      v-else-if="failed"
+      v-else-if="state === 'failed'"
       :role="alt ? 'img' : undefined"
       :aria-label="alt ? `${alt}: not available` : undefined"
       :aria-hidden="!alt || undefined"
@@ -155,5 +184,12 @@ onScopeDispose(release)
       data-testid="thumb-missing"
       :class="kind === 'logo' ? 'text-white' : 'text-muted-foreground'"
     ><ImageOff class="size-5" aria-hidden="true" /></span>
+    <span
+      v-else-if="state === 'loading'"
+      aria-hidden="true"
+      data-testid="thumb-loading"
+      class="size-full animate-pulse"
+      :class="kind === 'logo' ? 'bg-white/20' : 'bg-foreground/8'"
+    />
   </span>
 </template>

@@ -48,7 +48,7 @@ const props = defineProps<{
 const info = KINDS[props.kind]
 const { state, params, update, setSearch, clearFilters, filterCount, isFiltered } = useImageListState(props.kind)
 
-const { data, isPending, isFetching, isError, isPlaceholderData, refetch } = useQuery<ImageListResponse>({
+const { data, dataUpdatedAt, isPending, isFetching, isError, isPlaceholderData, refetch } = useQuery<ImageListResponse>({
   queryKey: computed(() => [...listKey(props.kind), params.value]),
   queryFn: async ({ queryKey }) => {
     const res = await props.listFn(queryKey[2] as ImageListParams)
@@ -251,6 +251,7 @@ function openClearAll() {
         :thumb-fn="thumbFn"
         :image-fn="imageFn"
         :render-fn="renderFn"
+        :listed-at="dataUpdatedAt"
         @toggle="toggle"
         @view="openPreview"
         @refetch="(row) => openRefetch([row])"
@@ -267,6 +268,7 @@ function openClearAll() {
         :thumb-fn="thumbFn"
         :image-fn="imageFn"
         :render-fn="renderFn"
+        :listed-at="dataUpdatedAt"
         @toggle="toggle"
         @toggle-all="toggleAll"
         @sort="(sort, order) => update({ sort, order })"

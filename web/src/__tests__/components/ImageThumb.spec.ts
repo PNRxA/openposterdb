@@ -19,6 +19,27 @@ describe('ImageThumb', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  /** Returns a function that reports whether thumbnails came into view or left, all entries at once. */
+  function stubObserver() {
+    const callbacks = new Map<Element, (entries: { isIntersecting: boolean }[]) => void>()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(element: Element) {
+          callbacks.set(element, this.callback)
+        }
+        disconnect() {}
+      },
+    )
+    return async (wrapper: { element: Element }, ...inView: boolean[]) => {
+      // It is observed a tick after it was mounted.
+      await flushPromises()
+      callbacks.get(wrapper.element)!(inView.map((isIntersecting) => ({ isIntersecting })))
+      await flushPromises()
+    }
+  }
+
   it('shows the image and revokes its URL when removed', async () => {
     const load = vi.fn().mockResolvedValue(image())
     const wrapper = mount(ImageThumb, { props: { ...props, load } })
@@ -53,23 +74,15 @@ describe('ImageThumb', () => {
   })
 
   it('waits until it is near the viewport', async () => {
-    let notify!: (entries: { isIntersecting: boolean }[]) => void
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(callback: typeof notify) {
-          notify = callback
-        }
-        observe() {}
-        disconnect() {}
-      },
-    )
+    const scroll = stubObserver()
     const load = vi.fn().mockResolvedValue(image())
-    mount(ImageThumb, { props: { ...props, load } })
+    const wrapper = mount(ImageThumb, { props: { ...props, load } })
     await flushPromises()
     expect(load).not.toHaveBeenCalled()
-    notify([{ isIntersecting: true }])
-    await flushPromises()
+    // Only the latest entry counts.
+    await scroll(wrapper, true, false)
+    expect(load).not.toHaveBeenCalled()
+    await scroll(wrapper, false, true)
     expect(load).toHaveBeenCalledTimes(1)
   })
 
@@ -85,6 +98,97 @@ describe('ImageThumb', () => {
     expect(load).toHaveBeenCalledTimes(THUMB_CONCURRENCY + 1)
     finish.forEach((done) => done())
     await flushPromises()
+  })
+
+  it('shows that it is loading, until it has the image or none', async () => {
+    const LOADING = '[data-testid="thumb-loading"]'
+    let answer!: (res: Response) => void
+    const load = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+    const wrapper = mount(ImageThumb, { props: { ...props, kind: 'logo', load } })
+    expect(wrapper.get(LOADING).element.tagName).toBe('SPAN')
+    expect(wrapper.get(LOADING).attributes('aria-hidden')).toBe('true')
+    answer(image())
+    await flushPromises()
+    expect(wrapper.find(LOADING).exists()).toBe(false)
+
+    await wrapper.setProps({ cacheKey: 'imdb/tt2@i' })
+    expect(wrapper.find(LOADING).exists()).toBe(true)
+    answer({ ok: false, status: 500 } as Response)
+    await flushPromises()
+    expect(wrapper.find(LOADING).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="thumb-missing"]').exists()).toBe(true)
+  })
+
+  it('keeps the old image while a newer one loads, but not that of another key', async () => {
+    let answer!: (res: Response) => void
+    const load = vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+    const wrapper = mount(ImageThumb, { props: { ...props, load } })
+    answer(image())
+    await flushPromises()
+    await wrapper.setProps({ version: 2 })
+    expect(wrapper.get('img').attributes('src')).toBe('blob:1')
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+    answer(image())
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe('blob:2')
+    expect(vi.mocked(URL.revokeObjectURL).mock.calls).toEqual([['blob:1']])
+
+    await wrapper.setProps({ cacheKey: 'imdb/tt2@i' })
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(URL.revokeObjectURL).toHaveBeenLastCalledWith('blob:2')
+  })
+
+  it('keeps the old image when a newer one fails, and tries again after the next fetch of the list', async () => {
+    const load = vi.fn().mockResolvedValueOnce(image()).mockResolvedValueOnce({ ok: false, status: 500 }).mockResolvedValue(image())
+    const wrapper = mount(ImageThumb, { props: { ...props, load, listedAt: 1 } })
+    await flushPromises()
+    await wrapper.setProps({ version: 2 })
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe('blob:1')
+    await wrapper.setProps({ listedAt: 2 })
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe('blob:2')
+  })
+
+  it('tries a failed image again once per fetch of the list, and only that', async () => {
+    const load = vi.fn().mockResolvedValue({ ok: false, status: 500 })
+    const wrapper = mount(ImageThumb, { props: { ...props, load, listedAt: 1 } })
+    await flushPromises()
+    // Another list is on its way.
+    await wrapper.setProps({ listedAt: 0 })
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ listedAt: 2 })
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(2)
+
+    let answer!: (res: Response) => void
+    load.mockReturnValue(new Promise<Response>((resolve) => (answer = resolve)))
+    await wrapper.setProps({ listedAt: 3 })
+    await wrapper.setProps({ listedAt: 4 })
+    expect(load).toHaveBeenCalledTimes(3)
+    answer(image())
+    await flushPromises()
+    await wrapper.setProps({ listedAt: 5 })
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('img').exists()).toBe(true)
+  })
+
+  it('tries a failed image that is out of view again when it is back', async () => {
+    const scroll = stubObserver()
+    const load = vi.fn().mockResolvedValueOnce({ ok: false, status: 500 }).mockResolvedValue(image())
+    const wrapper = mount(ImageThumb, { props: { ...props, load, listedAt: 1 } })
+    await scroll(wrapper, true)
+    await scroll(wrapper, false)
+    await scroll(wrapper, true)
+    await scroll(wrapper, false)
+    await wrapper.setProps({ listedAt: 2 })
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(1)
+    await scroll(wrapper, true)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('img').exists()).toBe(true)
   })
 
   describe('without image files on the server', () => {
@@ -289,6 +393,88 @@ describe('ImageThumb', () => {
       await flushPromises()
       expect(imageFn).toHaveBeenCalledTimes(FULL_IMAGE_CONCURRENCY + 1)
       expect(wrappers[FULL_IMAGE_CONCURRENCY + 1]!.find('img').exists()).toBe(true)
+    })
+
+    /** Takes all places in the queue. The returned function ends that. */
+    async function fillQueue() {
+      const renders = Array.from({ length: FULL_IMAGE_CONCURRENCY }, pending)
+      renders.forEach(({ promise }) => renderFn.mockReturnValueOnce(promise))
+      const wrappers = renders.map((_, i) => mountThumb({ cacheKey: `imdb/busy${i}@i` }))
+      await flushPromises()
+      const free = async () => {
+        renders.forEach(({ answer }) => answer(picture()))
+        await flushPromises()
+      }
+      return { wrappers, free }
+    }
+    const rendered = () => renderFn.mock.calls.map(([key]) => key as string).filter((key) => !key.includes('busy'))
+
+    it('leaves out images that were scrolled past, until they are in view again', async () => {
+      const { free } = await fillQueue()
+      const scroll = stubObserver()
+      const passed = mountThumb({ cacheKey: 'imdb/passed@i' })
+      const seen = mountThumb({ cacheKey: 'imdb/seen@i' })
+      await scroll(passed, true)
+      await scroll(seen, true)
+      await scroll(passed, false)
+      await free()
+      expect(rendered()).toEqual(['imdb/seen%40i'])
+
+      await scroll(passed, true)
+      expect(rendered()).toEqual(['imdb/seen%40i', 'imdb/passed%40i'])
+      expect(passed.find('img').exists()).toBe(true)
+    })
+
+    it('finishes a load that has begun when it is scrolled past', async () => {
+      const scroll = stubObserver()
+      const render = pending()
+      renderFn.mockReturnValue(render.promise)
+      const wrapper = mountThumb()
+      await scroll(wrapper, true)
+      await scroll(wrapper, false)
+      render.answer(picture())
+      await flushPromises()
+      expect(wrapper.find('img').exists()).toBe(true)
+      await scroll(wrapper, true)
+      expect(renderFn).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not go on to the full image while it is out of view', async () => {
+      const scroll = stubObserver()
+      const small = pending()
+      load.mockReturnValue(small.promise)
+      const wrapper = mountThumb({ inMemory: true })
+      await scroll(wrapper, true)
+      await scroll(wrapper, false)
+      small.answer(new Response(null, { status: 404 }))
+      await flushPromises()
+      expect(imageFn).not.toHaveBeenCalled()
+      await scroll(wrapper, true)
+      expect(wrapper.find('img').exists()).toBe(true)
+      expect(load).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the old image until the newer one is there, also when scrolled past meanwhile', async () => {
+      const scroll = stubObserver()
+      const wrapper = mountThumb()
+      await scroll(wrapper, true)
+      const { wrappers, free } = await fillQueue()
+      for (const busy of wrappers) await scroll(busy, true)
+
+      await wrapper.setProps({ version: 2 })
+      await scroll(wrapper, false)
+      // It is shown, but an older one: the flag alone must not end the wait.
+      await wrapper.setProps({ inMemory: true })
+      await wrapper.setProps({ inMemory: false })
+      await free()
+      expect(wrapper.get('img').attributes('src')).toBe('blob:1')
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+      expect(rendered()).toHaveLength(1)
+
+      await scroll(wrapper, true)
+      expect(rendered()).toHaveLength(2)
+      expect(wrapper.get('img').attributes('src')).not.toBe('blob:1')
+      expect(vi.mocked(URL.revokeObjectURL).mock.calls).toEqual([['blob:1']])
     })
   })
 })
