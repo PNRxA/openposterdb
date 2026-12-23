@@ -6,7 +6,7 @@ use sha2::{Sha256, Digest};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::cache::{self, MemCacheEntry};
+use crate::cache::{self, AvailableRatingsEntry, MemCacheEntry, PersistedRatings};
 use crate::error::AppError;
 use crate::id::{self, IdType, MediaType, ResolvePreference, format_tmdb_id_value};
 use crate::image::generate;
@@ -411,28 +411,61 @@ async fn read_available_ratings_cached(state: &AppState, id_key: &str) -> Option
     state
         .available_ratings_cache
         .try_get_with(id_key.to_string(), async move {
-            Ok::<_, std::convert::Infallible>(
-                cache::read_available_ratings(&db, &id_key_owned, min_stale, max_age).await,
-            )
+            Ok::<_, std::convert::Infallible>(AvailableRatingsEntry {
+                sources: cache::read_available_ratings(&db, &id_key_owned, min_stale, max_age).await,
+                persisted: None,
+            })
         })
         .await
-        .unwrap_or(None)
+        .ok()
+        .and_then(|entry| entry.sources)
 }
 
+/// Upper bound on how long an unchanged `available_ratings` row goes without
+/// being written again.
+const AVAILABLE_RATINGS_REWRITE_SECS: u64 = 600;
+
 /// Persist available sources to SQLite and update the in-memory cache.
+///
+/// Fanart-preferred posters reach this on every request, cached or not, so
+/// nothing is written when this process stored the very same values moments ago.
+/// The row's `updated_at` can then lag by up to the skip window. That is
+/// harmless: it is only used to decide when the row is too old to trust, so the
+/// row merely expires that much early and its sources are looked up again. The
+/// window never exceeds the shortest staleness interval, and a purge drops the
+/// in-memory entry, so the next request writes the row back.
 async fn upsert_available_ratings_cached(
     state: &AppState,
     id_key: &str,
     sources: &str,
     release_date: Option<&str>,
 ) {
-    if let Err(e) = cache::upsert_available_ratings(&state.db, id_key, sources, release_date).await {
-        tracing::warn!(error = %e, key = %id_key, "available_ratings upsert failed");
+    let skip_window = std::time::Duration::from_secs(
+        AVAILABLE_RATINGS_REWRITE_SECS.min(state.config.ratings_min_stale_secs),
+    );
+    if let Some(entry) = state.available_ratings_cache.get(id_key).await
+        && entry.persisted_within(sources, release_date, skip_window)
+    {
+        return;
     }
+
+    let persisted = match cache::upsert_available_ratings(&state.db, id_key, sources, release_date).await {
+        Ok(()) => Some(PersistedRatings {
+            release_date: release_date.map(str::to_string),
+            at: Instant::now(),
+        }),
+        Err(e) => {
+            tracing::warn!(error = %e, key = %id_key, "available_ratings upsert failed");
+            None
+        }
+    };
     // Update the in-memory cache so subsequent requests don't hit SQLite
     state
         .available_ratings_cache
-        .insert(id_key.to_string(), Some(sources.to_string()))
+        .insert(
+            id_key.to_string(),
+            AvailableRatingsEntry { sources: Some(sources.to_string()), persisted },
+        )
         .await;
 }
 
@@ -630,8 +663,9 @@ async fn post_render_cache(
 }
 
 /// Check in-memory and filesystem caches for a cached image, triggering a
-/// background refresh when the entry is stale.  Returns `Ok(Some(bytes))` on
-/// cache hit, `Ok(None)` on miss.
+/// background refresh when the entry is stale.  Returns the bytes and the stored
+/// release date on a cache hit, `Ok(None)` on miss. The date is kept with the
+/// in-memory entry, so a memory hit normally needs no database read.
 ///
 /// `on_stale` is called when a stale entry is found — it should spawn a
 /// background refresh task.
@@ -640,35 +674,29 @@ async fn check_caches(
     cache_key: &str,
     cache_path: &std::path::Path,
     on_stale: impl Fn(&AppState, &str, &std::path::Path),
-) -> Result<Option<Bytes>, AppError> {
+) -> Result<Option<(Bytes, Option<Arc<str>>)>, AppError> {
     // Check in-memory cache
-    if let Some(entry) = state.image_mem_cache.get(cache_key).await {
+    if let Some(mut entry) = state.image_mem_cache.get(cache_key).await {
         if !state.config.external_cache_only
             && entry.last_checked.elapsed() >= std::time::Duration::from_secs(60)
         {
-            let release_date = cache::read_meta_db(&state.db, cache_key).await;
+            // Keep the known date if the read fails: a busy database must not make
+            // an old, settled title look like one with no release date.
+            if let Ok(release_date) = cache::try_read_meta_db(&state.db, cache_key).await {
+                entry.release_date = release_date.map(Into::into);
+            }
             let stale_secs = cache::compute_stale_secs(
-                release_date.as_deref(),
+                entry.release_date.as_deref(),
                 state.config.ratings_min_stale_secs,
                 state.config.ratings_max_age_secs,
             );
-            if let Some(fs_entry) = cache::read(cache_path, stale_secs).await
-                && fs_entry.is_stale
-            {
+            if cache::is_stale(cache_path, stale_secs).await {
                 on_stale(state, cache_key, cache_path);
             }
-            state
-                .image_mem_cache
-                .insert(
-                    cache_key.to_string(),
-                    MemCacheEntry {
-                        bytes: entry.bytes.clone(),
-                        last_checked: Instant::now(),
-                    },
-                )
-                .await;
+            entry.last_checked = Instant::now();
+            state.image_mem_cache.insert(cache_key.to_string(), entry.clone()).await;
         }
-        return Ok(Some(entry.bytes.clone()));
+        return Ok(Some((entry.bytes, entry.release_date)));
     }
 
     // No filesystem cache when external_cache_only — no files or metadata on disk
@@ -688,17 +716,19 @@ async fn check_caches(
             on_stale(state, cache_key, cache_path);
         }
         let bytes: Bytes = entry.bytes.into();
+        let release_date: Option<Arc<str>> = release_date.map(Into::into);
         state
             .image_mem_cache
             .insert(
                 cache_key.to_string(),
                 MemCacheEntry {
                     bytes: bytes.clone(),
+                    release_date: release_date.clone(),
                     last_checked: Instant::now(),
                 },
             )
             .await;
-        return Ok(Some(bytes));
+        return Ok(Some((bytes, release_date)));
     }
 
     Ok(None)
@@ -753,13 +783,10 @@ pub async fn handle_inner(
                 let cache_suffix = cache_suffix.clone();
                 let settings = settings.clone();
                 let cache_check_start = Instant::now();
-                if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+                if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
                     trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
                 }).await? {
                     let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
-                    let meta_start = Instant::now();
-                    let release_date = cache::read_meta_db(&state.db, &cache_key).await;
-                    let meta_ms = meta_start.elapsed().as_millis() as u64;
                     let total_ms = request_start.elapsed().as_millis() as u64;
                     if total_ms > SLOW_REQUEST_MS {
                         tracing::warn!(
@@ -767,11 +794,10 @@ pub async fn handle_inner(
                             total_ms,
                             available_ratings_ms,
                             cache_check_ms,
-                            meta_db_ms = meta_ms,
                             "slow poster request (fast path hit)"
                         );
                     }
-                    return Ok((bytes, release_date));
+                    return Ok((bytes, release_date.map(|d| d.to_string())));
                 }
             }
             let total_fast_path_ms = fast_path_start.elapsed().as_millis() as u64;
@@ -855,7 +881,7 @@ pub async fn handle_inner(
         let cache_suffix = cache_suffix.clone();
         let settings = settings.clone();
         let slow_cache_check_start = Instant::now();
-        if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_background_refresh(s, k, p, id_type, &id_value, &cache_suffix, &settings, image_size);
         }).await? {
             let total_ms = request_start.elapsed().as_millis() as u64;
@@ -912,6 +938,7 @@ pub async fn handle_inner(
             cache_key,
             MemCacheEntry {
                 bytes: bytes.clone(),
+                release_date: release_date.as_deref().map(Into::into),
                 last_checked: Instant::now(),
             },
         )
@@ -1057,7 +1084,7 @@ async fn render_fanart_poster(
     let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
     state
         .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), last_checked: Instant::now() })
+        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: rd.as_deref().map(Into::into), last_checked: Instant::now() })
         .await;
     Ok(bytes)
 }
@@ -1212,7 +1239,7 @@ async fn try_fanart_path(
     }
     for variant in &variants_to_check {
         let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, variant)?;
-        if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, _p| {
+        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, _p| {
             spawn_fanart_variant_refresh(s, ctx.clone(), k.to_string());
         })
         .await?
@@ -1228,7 +1255,7 @@ async fn try_fanart_path(
         spawn_fanart_poster_regen(s, ctx.clone(), !fanart_blocked);
     })
     .await?;
-    if let Some(bytes) = fb_hit {
+    if let Some((bytes, _)) = fb_hit {
         if !fanart_blocked {
             spawn_fanart_poster_regen(state, ctx, true);
         }
@@ -1306,6 +1333,7 @@ where
                         cache_key.clone(),
                         MemCacheEntry {
                             bytes,
+                            release_date: rd.map(Into::into),
                             last_checked: Instant::now(),
                         },
                     )
@@ -2232,11 +2260,10 @@ pub async fn handle_episode_inner(
         let cache_key = format!("{id_type_str}/{cache_value}");
 
         let cache_suffix: Arc<str> = suffix.into();
-        if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
         }).await? {
-            let release_date = cache::read_meta_db(&state.db, &cache_key).await;
-            return Ok((bytes, release_date));
+            return Ok((bytes, release_date.map(|d| d.to_string())));
         }
     }
 
@@ -2279,7 +2306,7 @@ pub async fn handle_episode_inner(
     // differed from actual badges (e.g. a rating source appeared/disappeared).
     let cache_suffix: Arc<str> = suffix.into();
     let release_date = cross_ids.release_date.clone();
-    if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+    if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
         trigger_episode_refresh(s, k, p, id_type, id_value, &cache_suffix, &settings, image_size);
     }).await? {
         return Ok((bytes, release_date));
@@ -2302,7 +2329,7 @@ pub async fn handle_episode_inner(
         .map_err(AppError::from_cached)?;
     state
         .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), last_checked: Instant::now() })
+        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: release_date.as_deref().map(Into::into), last_checked: Instant::now() })
         .await;
     Ok((bytes, release_date))
 }
@@ -2391,11 +2418,10 @@ pub async fn handle_logo_backdrop_inner(
             let id_value = id_value.to_string();
             let lb_cache_suffix = lb_cache_suffix.clone();
             let settings = settings.clone();
-            if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+            if let Some((bytes, release_date)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
                 trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
             }).await? {
-                let release_date = cache::read_meta_db(&state.db, &cache_key).await;
-                return Ok((bytes, release_date));
+                return Ok((bytes, release_date.map(|d| d.to_string())));
             }
         }
     }
@@ -2432,7 +2458,7 @@ pub async fn handle_logo_backdrop_inner(
         let id_value = id_value.to_string();
         let lb_cache_suffix = lb_cache_suffix.clone();
         let settings = settings.clone();
-        if let Some(bytes) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
+        if let Some((bytes, _)) = check_caches(state, &cache_key, &cache_path, |s, k, p| {
             trigger_logo_backdrop_refresh(s, k, p, id_type, &id_value, &lb_cache_suffix, &settings, lb_kind, image_size);
         }).await? {
             return Ok((bytes, cross_ids.release_date));
@@ -2590,7 +2616,7 @@ pub async fn handle_logo_backdrop_inner(
 
     state
         .image_mem_cache
-        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), last_checked: Instant::now() })
+        .insert(cache_key, MemCacheEntry { bytes: bytes.clone(), release_date: cross_ids.release_date.as_deref().map(Into::into), last_checked: Instant::now() })
         .await;
     Ok((bytes, cross_ids.release_date))
 }

@@ -561,3 +561,39 @@ async fn font_size_columns_backfill_existing_rows_with_default() {
         assert_eq!(v, "m", "{col} should default to 'm'");
     }
 }
+
+/// A database created when `idx_available_ratings_updated_at` still existed
+/// loses it, and running the migrations again (every startup) is a no-op.
+#[tokio::test]
+async fn unused_available_ratings_index_is_dropped() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+    for sql in openposterdb_api::SCHEMA_SQL {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    db.execute_unprepared("CREATE INDEX idx_available_ratings_updated_at ON available_ratings(updated_at)").await.unwrap();
+    db.execute_unprepared("INSERT INTO available_ratings (id_key, sources, updated_at) VALUES ('imdb/tt1', 'i', 1)").await.unwrap();
+
+    for _ in 0..2 {
+        for (sql, expected_err) in openposterdb_api::MIGRATIONS {
+            match db.execute_unprepared(sql).await {
+                Ok(_) => {}
+                Err(e) if e.to_string().to_lowercase().contains(expected_err) => {}
+                Err(e) => panic!("migration failed: {e}\n  SQL: {sql}"),
+            }
+        }
+        let count = |sql: &'static str| {
+            let db = db.clone();
+            async move {
+                let row = db.query_one(sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Sqlite, sql)).await;
+                row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
+            }
+        };
+        assert_eq!(count("SELECT count(*) AS n FROM sqlite_master WHERE name = 'idx_available_ratings_updated_at'").await, 0);
+        assert_eq!(count("SELECT count(*) AS n FROM available_ratings").await, 1);
+    }
+}
