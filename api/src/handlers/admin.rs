@@ -689,8 +689,8 @@ async fn thumbnail(
 }
 
 /// An image under `EXTERNAL_CACHE_ONLY`: from memory, or else a 404 that says where
-/// the CDN has it. For a thumbnail that is a plain 404, as a list would only load
-/// many images from the CDN.
+/// the CDN has it. For a thumbnail that is a plain 404: the admin pages then ask for
+/// the full image, as there is no small one to be had from the CDN.
 async fn image_without_files(
     state: &AppState,
     id_type: &str,
@@ -738,8 +738,8 @@ async fn image_without_files(
 /// (`exact`) or not (`changed`, see [`serve::Rendered::cache_value`]).
 pub const IMAGE_MATCH_HEADER: &str = "x-image-match";
 
-/// Make an image again from its cache key, for the preview when neither the server
-/// nor the CDN has it any more. Nothing is stored in the database.
+/// Make an image again from its cache key, for the admin pages when neither the
+/// server nor the CDN has it any more. Nothing is stored in the database.
 async fn render_image(
     state: &AppState,
     id_type: &str,

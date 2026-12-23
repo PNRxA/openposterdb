@@ -20,12 +20,14 @@ const props = defineProps<{
   strip?: boolean
   listFn: ImageListFn
   thumbFn: (key: string) => Promise<Response>
+  imageFn: (key: string) => Promise<Response>
+  renderFn: (key: string) => Promise<Response>
 }>()
 
 const info = KINDS[props.kind]
 const params = { page: 1, page_size: props.limit, sort: 'updated', order: 'desc' } as const
 
-const { data, isPending, isFetching, refetch } = useQuery<ImageListResponse>({
+const { data, dataUpdatedAt, isPending, isFetching, refetch } = useQuery<ImageListResponse>({
   queryKey: [...listKey(props.kind), 'recent', params],
   queryFn: async () => {
     const res = await props.listFn(params)
@@ -69,7 +71,7 @@ const linkTo = (row: ImageRow) => ({ path: info.path, query: { q: row.titleId } 
       </template>
       <li v-for="row in rows" :key="row.key" class="max-md:w-33 max-md:shrink-0 md:max-xl:nth-[n+5]:hidden">
         <router-link :to="linkTo(row)" class="group block rounded-sm max-md:focus-visible:-outline-offset-2">
-          <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :in-memory="row.inMemory" :load="thumbFn" class="w-full" />
+          <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :in-memory="row.inMemory" :load="thumbFn" :image-fn="imageFn" :render-fn="renderFn" :listed-at="dataUpdatedAt" class="w-full" />
           <span class="mt-1.75 block font-mono text-sm font-[550] wrap-break-word group-hover:text-primary" :title="row.key">{{ shortId(row) }}</span>
           <span class="block text-xs text-muted-foreground" :title="fullTime(row.updatedAt)">{{ relativeTime(row.updatedAt) }}</span>
         </router-link>
@@ -85,7 +87,7 @@ const linkTo = (row: ImageRow) => ({ path: info.path, query: { q: row.titleId } 
       </template>
       <li v-for="row in rows" :key="row.key" class="border-t xl:max-wide:nth-[n+5]:hidden">
         <router-link :to="linkTo(row)" class="group flex h-18 items-center gap-3.5 rounded-sm md:h-21 md:gap-2.5 xl:h-18 xl:gap-3.5 wide:h-20">
-          <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :in-memory="row.inMemory" :load="thumbFn" class="w-23 xl:w-24 wide:w-28.5" />
+          <ImageThumb :kind="kind" :cache-key="row.key" :version="row.updatedAt" :in-memory="row.inMemory" :load="thumbFn" :image-fn="imageFn" :render-fn="renderFn" :listed-at="dataUpdatedAt" class="w-23 xl:w-24 wide:w-28.5" />
           <span class="min-w-0">
             <span class="block font-mono text-sm font-[550] wrap-break-word group-hover:text-primary" :title="row.key">{{ shortId(row) }}</span>
             <span class="block text-xs text-muted-foreground" :title="fullTime(row.updatedAt)">{{ relativeTime(row.updatedAt) }}</span>

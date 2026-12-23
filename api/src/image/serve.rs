@@ -2168,7 +2168,7 @@ pub struct Rendered {
     pub fanart_failed: bool,
 }
 
-/// Render an image again from what its cache key says, for an admin preview.
+/// Render an image again from what its cache key says, for the admin pages.
 ///
 /// Nothing is written to the database: looking at an image must not make it seem
 /// newly requested.
