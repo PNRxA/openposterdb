@@ -2806,6 +2806,19 @@ mod tests {
     }
 
     #[test]
+    fn compute_cdn_max_age_recent_film() {
+        // A CDN copy can't be refreshed early, so it must expire well before the
+        // film is twice as old.
+        for days in [30, 200, 360] {
+            let date = (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string();
+            let max_age = compute_cdn_max_age(Some(&date), 86400, 31_536_000);
+            // One day more, as the film's age includes the current time of day.
+            let limit = 86400 + (days as u64 + 1) * 86400 / 4;
+            assert!((86400..=limit).contains(&max_age), "{days} days: {max_age} > {limit}");
+        }
+    }
+
+    #[test]
     fn position_cache_suffix_all_positions() {
         assert_eq!(position_cache_suffix("bc"), ".pbc");
         assert_eq!(position_cache_suffix("tc"), ".ptc");

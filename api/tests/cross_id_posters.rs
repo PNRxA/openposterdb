@@ -11,6 +11,9 @@
 //! asked by IMDb ID. In production that comes with MDBList's ratings, whose
 //! client can't be pointed at a mock, so for IMDb requests the ratings cache is
 //! pre-filled with what MDBList would have added.
+//!
+//! The last tests use the same mock to check when a title's images are refreshed,
+//! which depends on its release date.
 
 mod common;
 
@@ -25,13 +28,15 @@ use axum::extract::{Path as UrlPath, Query};
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Json;
-use openposterdb_api::entity::image_meta;
+use openposterdb_api::cache::{self, MemCacheEntry};
+use openposterdb_api::entity::{available_ratings, image_meta};
 use openposterdb_api::services::db;
 use openposterdb_api::services::fanart::FanartClient;
 use openposterdb_api::services::ratings::{RatingBadge, RatingSource, RatingsResult};
 use openposterdb_api::services::tmdb::TmdbClient;
 use openposterdb_api::AppState;
-use sea_orm::EntityTrait;
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -44,7 +49,10 @@ const EPISODE: [&str; 3] = ["imdb/tt0959621", "tmdb/episode-1396-S1E1", "tvdb/34
 const POSTER_SUFFIX: &str = "@t.pbc.sh.lo.dh.bm.shr.bgd.zm";
 
 /// Never released, so a cached image goes stale after a day.
-const RELEASE_DATE: &str = "2099-01-01";
+const UNRELEASED: &str = "2099-01-01";
+
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
 
 struct Variant {
     query: &'static str,
@@ -97,19 +105,21 @@ fn colour(bytes: &[u8]) -> String {
         .map_or_else(|| format!("{px:?}"), |c| c.0.to_string())
 }
 
-/// TMDB and fanart.tv. Returns the base URL and the number of image downloads.
-async fn mock_upstream() -> (String, Arc<AtomicUsize>) {
+/// TMDB and fanart.tv, with everything released on `release_date`. Returns the
+/// base URL and the number of image downloads.
+async fn mock_upstream(release_date: &str) -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let downloads = Arc::new(AtomicUsize::new(0));
     let counter = downloads.clone();
     let assets = format!("{base}/t/p/fanart");
+    let [find_date, series_date, episode_date] = [(); 3].map(|()| release_date.to_string());
     let app = axum::Router::new()
         .route(
             "/find/{id}",
-            get(|UrlPath(id): UrlPath<String>| async move {
+            get(move |UrlPath(id): UrlPath<String>| async move {
                 Json(match id.as_str() {
-                    "tt0903747" | "81189" => json!({"tv_results": [{"id": 1396, "poster_path": "/default.jpg", "first_air_date": RELEASE_DATE}]}),
+                    "tt0903747" | "81189" => json!({"tv_results": [{"id": 1396, "poster_path": "/default.jpg", "first_air_date": find_date}]}),
                     "tt0959621" | "349232" => json!({"tv_episode_results": [{"show_id": 1396, "season_number": 1, "episode_number": 1, "still_path": "/still.jpg"}]}),
                     _ => json!({}),
                 })
@@ -117,18 +127,18 @@ async fn mock_upstream() -> (String, Arc<AtomicUsize>) {
         )
         .route(
             "/tv/1396",
-            get(|| async {
+            get(move || async move {
                 Json(json!({
-                    "poster_path": "/default.jpg", "first_air_date": RELEASE_DATE, "vote_average": 8.4,
+                    "poster_path": "/default.jpg", "first_air_date": series_date, "vote_average": 8.4,
                     "external_ids": {"imdb_id": "tt0903747", "tvdb_id": 81189}
                 }))
             }),
         )
         .route(
             "/tv/1396/season/1/episode/1",
-            get(|| async {
+            get(move || async move {
                 Json(json!({
-                    "still_path": "/still.jpg", "air_date": RELEASE_DATE, "vote_average": 8.4,
+                    "still_path": "/still.jpg", "air_date": episode_date, "vote_average": 8.4,
                     "external_ids": {"imdb_id": "tt0959621", "tvdb_id": 349232}
                 }))
             }),
@@ -185,6 +195,10 @@ struct Server {
 impl Server {
     /// `first_id` is the ID the test requests first (see the note on MDBList).
     async fn start(first_id: &str, external_cache_only: bool) -> Self {
+        Self::start_released(UNRELEASED, first_id, external_cache_only).await
+    }
+
+    async fn start_released(release_date: &str, first_id: &str, external_cache_only: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (_app, state) = common::setup_test_app_with_options(common::TestAppOptions {
             cache_dir_override: Some(dir.path().to_string_lossy().into_owned()),
@@ -194,7 +208,7 @@ impl Server {
             ..Default::default()
         })
         .await;
-        let (base, downloads) = mock_upstream().await;
+        let (base, downloads) = mock_upstream(release_date).await;
         let proxy = reqwest::Proxy::custom(|url| (url.host_str() != Some("127.0.0.1")).then_some("http://127.0.0.1:9"));
         let http = reqwest::Client::builder().proxy(proxy).build().unwrap();
         let mut st = (*state).clone();
@@ -270,10 +284,15 @@ impl Server {
     /// Replace a cached file with a recognisable one from ten days ago, and
     /// forget what is held in memory.
     fn make_stale(&self, kind: &str, key: &str) {
+        self.make_old(kind, key, 10 * DAY);
+    }
+
+    /// Like [`Self::make_stale`], but `age` seconds old.
+    fn make_old(&self, kind: &str, key: &str, age: u64) {
         let path = self.path(kind, key);
         assert!(path.exists(), "{key} is not cached");
         std::fs::write(&path, jpeg("old")).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+        let old = SystemTime::now() - Duration::from_secs(age);
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         self.state.image_mem_cache.invalidate_all();
     }
@@ -493,6 +512,86 @@ async fn other_images_are_shared_under_the_same_key_with_the_id_swapped() {
             checks.eq(&format!("{case}: files after a refresh"), s.files(kind), expected.clone());
             checks.eq(&format!("{case}: rows after a refresh"), s.rows().await, expected);
         }
+    }
+    checks.finish();
+}
+
+// --- when images are refreshed ---
+
+/// The date `days` days ago.
+fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y-%m-%d").to_string()
+}
+
+/// Cache a poster, make it `age` seconds old and request it twice. The first
+/// request always gets the old file; whether it is refreshed depends on its age.
+async fn check_refresh(checks: &mut Checks, case: &str, release_date: &str, age: u64, refreshed: bool) {
+    let id = SERIES[0];
+    let key = key(id, &DEFAULT);
+    for in_memory in [false, true] {
+        let case = format!("{case}, {}", if in_memory { "in memory" } else { "on disk" });
+        let s = Server::start_released(release_date, id, false).await;
+        s.poster(id, &DEFAULT).await;
+        s.make_old("poster", &key, age);
+        if in_memory {
+            // Files behind a memory hit are only looked at once a minute.
+            let mut entry = MemCacheEntry::new(jpeg("old").into(), None);
+            entry.last_checked = Instant::now().checked_sub(Duration::from_secs(120)).unwrap();
+            s.state.image_mem_cache.insert(key.clone(), entry).await;
+        }
+
+        let want = if refreshed { "default" } else { "old" };
+        checks.eq(&format!("{case}: first response"), colour(&s.poster(id, &DEFAULT).await).as_str(), "old");
+        checks.eq(&format!("{case}: file"), colour(&std::fs::read(s.path("poster", &key)).unwrap()).as_str(), want);
+        checks.eq(&format!("{case}: next response"), colour(&s.poster(id, &DEFAULT).await).as_str(), want);
+    }
+}
+
+/// An image made after the release is always younger than the title, so the
+/// title's age alone must not be the limit.
+#[tokio::test]
+async fn image_made_after_release_is_refreshed() {
+    let mut checks = Checks::default();
+    check_refresh(&mut checks, "made 80 days after release", &days_ago(200), 120 * DAY, true).await;
+    checks.finish();
+}
+
+#[tokio::test]
+async fn new_images_and_images_of_old_titles_are_not_refreshed() {
+    let mut checks = Checks::default();
+    check_refresh(&mut checks, "recent title, new file", &days_ago(200), HOUR, false).await;
+    check_refresh(&mut checks, "old title, old file", &days_ago(400), 300 * DAY, false).await;
+    checks.finish();
+}
+
+#[tokio::test]
+async fn images_without_a_past_release_date_are_refreshed_after_a_day() {
+    let mut checks = Checks::default();
+    for (name, date) in [("unreleased", UNRELEASED), ("unknown date", "")] {
+        check_refresh(&mut checks, &format!("{name}, two days old"), date, 2 * DAY, true).await;
+        check_refresh(&mut checks, &format!("{name}, an hour old"), date, HOUR, false).await;
+    }
+    checks.finish();
+}
+
+/// The stored rating sources go out of date like the images do.
+#[tokio::test]
+async fn stored_ratings_expire_for_recent_titles_only() {
+    let mut checks = Checks::default();
+    let id = SERIES[0];
+    for (released, age, usable) in [(200, 120 * DAY, false), (200, HOUR, true), (400, 300 * DAY, true)] {
+        let s = Server::start_released(&days_ago(released), id, false).await;
+        s.poster(id, &DEFAULT).await;
+        let updated = available_ratings::Entity::update_many()
+            .col_expr(available_ratings::Column::UpdatedAt, Expr::value(chrono::Utc::now().timestamp() - age as i64))
+            .filter(available_ratings::Column::IdKey.eq(id))
+            .exec(&s.state.db)
+            .await
+            .unwrap();
+        assert_eq!(updated.rows_affected, 1);
+        let config = &s.state.config;
+        let row = cache::read_available_ratings(&s.state.db, id, config.ratings_min_stale_secs, config.ratings_max_age_secs).await;
+        checks.eq(&format!("released {released} days ago, row {} hours old: usable", age / HOUR), row.is_some(), usable);
     }
     checks.finish();
 }

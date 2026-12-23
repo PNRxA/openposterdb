@@ -733,6 +733,7 @@ fn is_leap(y: i64) -> bool {
 }
 
 /// Compute dynamic stale_secs based on release date.
+/// Released films get `min_stale` plus a quarter of their age.
 /// Returns 0 (never stale) for films older than `max_age`.
 pub fn compute_stale_secs(
     release_date_str: Option<&str>,
@@ -759,8 +760,9 @@ pub fn compute_stale_secs(
         return 0; // never stale
     }
 
-    // Linear interpolation: min_stale at age=0, approaches max_age at age=max_age
-    min_stale + film_age * (max_age - min_stale) / max_age
+    // Must grow clearly slower than the film's age. An image made after release is
+    // always younger than its film, so it would never reach an interval close to it.
+    min_stale + film_age / 4
 }
 
 #[cfg(test)]
@@ -792,6 +794,55 @@ mod tests {
         for date in ["2000-01-01", "1970-01-01", "1969-12-31", "1902-09-01"] {
             assert_eq!(compute_stale_secs(Some(date), 86400, 31_536_000), 0, "{date}");
         }
+    }
+
+    const DAY: u64 = 86400;
+    const YEAR: u64 = 365 * DAY;
+
+    /// Interval for a title released `days` days ago, under the default config.
+    fn stale_secs_released(days: u64) -> u64 {
+        compute_stale_secs(Some(&date_days_ago(days)), DAY, YEAR)
+    }
+
+    fn date_days_ago(days: u64) -> String {
+        (chrono::Utc::now() - chrono::Duration::days(days as i64)).format("%Y-%m-%d").to_string()
+    }
+
+    #[test]
+    fn image_made_after_release_goes_stale_before_the_title_is_old() {
+        // Stop short of max_age, from when on images are kept for good.
+        let intervals: Vec<u64> = (0..=360).map(stale_secs_released).collect();
+        let never_stale: Vec<u64> = (0..=200)
+            .filter(|&written| {
+                !(written..=360).any(|read| {
+                    let stale_secs = intervals[read as usize];
+                    stale_secs > 0 && (read - written) * DAY > stale_secs
+                })
+            })
+            .collect();
+        assert!(never_stale.is_empty(), "never stale when written this many days after release: {never_stale:?}");
+    }
+
+    #[test]
+    fn compute_stale_grows_with_film_age() {
+        let intervals: Vec<u64> = (0..=360).map(stale_secs_released).collect();
+        // Not below min_stale, so a new file is never stale.
+        assert!(intervals.iter().all(|&s| s >= DAY), "{intervals:?}");
+        assert!(intervals.is_sorted(), "{intervals:?}");
+        assert!(intervals[360] > intervals[0], "{intervals:?}");
+    }
+
+    #[test]
+    fn compute_stale_from_max_age_on() {
+        assert_eq!(stale_secs_released(365), 0);
+        assert_ne!(stale_secs_released(363), 0);
+    }
+
+    #[test]
+    fn compute_stale_max_age_below_min_stale() {
+        // A possible, if odd, configuration: it must not underflow.
+        let result = compute_stale_secs(Some(&date_days_ago(5)), 30 * DAY, 10 * DAY);
+        assert!(result >= 30 * DAY, "{result}");
     }
 
     #[test]
