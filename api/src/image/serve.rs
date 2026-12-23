@@ -2661,6 +2661,21 @@ mod tests {
     }
 
     #[test]
+    fn compute_cdn_max_age_old_film() {
+        for date in ["2000-01-01", "1970-01-01", "1969-12-31", "1902-09-01"] {
+            assert_eq!(compute_cdn_max_age(Some(date), 86400, 31_536_000), 365 * 24 * 3600, "{date}");
+        }
+    }
+
+    #[test]
+    fn compute_cdn_max_age_unknown_or_future_date() {
+        let invalid = ["not-a-date", "", "1969-02-30", "0000-00-00", "0001-01-01"].map(Some);
+        for date in invalid.into_iter().chain([None, Some("2099-01-01")]) {
+            assert_eq!(compute_cdn_max_age(date, 86400, 31_536_000), 86400, "{date:?}");
+        }
+    }
+
+    #[test]
     fn position_cache_suffix_all_positions() {
         assert_eq!(position_cache_suffix("bc"), ".pbc");
         assert_eq!(position_cache_suffix("tc"), ".ptc");
