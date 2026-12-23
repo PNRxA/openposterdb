@@ -94,10 +94,40 @@ export const useAuthStore = defineStore('auth', () => {
     sessionStorage.removeItem('apiKeyToken')
   }
 
-  async function refresh(): Promise<boolean> {
+  // Refresh tokens work once, so requests that need a new access token at the
+  // same time must share a single refresh.
+  let refreshing: Promise<boolean> | null = null
+
+  function refresh(): Promise<boolean> {
+    refreshing ??= refreshAcrossTabs()
+      .catch(() => false)
+      .finally(() => {
+        refreshing = null
+      })
+    return refreshing
+  }
+
+  /** Tabs share the refresh token too, so only one of them may spend it. */
+  async function refreshAcrossTabs(): Promise<boolean> {
+    // Missing on plain HTTP, where tabs then refresh independently.
+    if (!navigator.locks) return requestToken()
+    const before = localStorage.getItem('token')
+    return navigator.locks.request('openposterdb-refresh', async () => {
+      const latest = localStorage.getItem('token')
+      if (latest === before) return requestToken()
+      // Another tab refreshed, or signed out, while this one waited.
+      if (latest) token.value = latest
+      return !!latest
+    })
+  }
+
+  async function requestToken(): Promise<boolean> {
+    const before = token.value
     const res = await authApi.refresh()
     if (!res.ok) return false
     const data = await res.json()
+    // Signed out in the meantime: stay that way.
+    if (token.value !== before) return token.value !== null
     setToken(data.token)
     return true
   }

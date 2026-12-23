@@ -8,6 +8,7 @@ import ImageListView from '@/components/ImageListView.vue'
     kind="backdrop"
     :list-fn="adminApi.getBackdrops"
     :image-fn="adminApi.getBackdropImage"
+    :thumb-fn="adminApi.getBackdropThumb"
     :fetch-fn="adminApi.fetchBackdrop"
     :delete-fn="adminApi.purgeBackdrop"
     :clear-all-fn="adminApi.clearBackdrops"

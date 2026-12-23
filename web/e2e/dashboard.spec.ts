@@ -13,28 +13,45 @@ test.describe('dashboard', () => {
     await expect(page).toHaveURL(/\/admin/)
   })
 
-  test('shows stats cards', async ({ page }) => {
-    const cards = page.locator('[data-slot="card"]')
-    await expect(cards.filter({ hasText: 'Total Images' })).toBeVisible()
-    await expect(cards.filter({ hasText: 'API Keys' })).toBeVisible()
-    await expect(cards.filter({ hasText: 'Memory Cache Entries' })).toBeVisible()
-    await expect(cards.filter({ hasText: 'ID Cache Entries' })).toBeVisible()
-    await expect(cards.filter({ hasText: 'Ratings Cache Entries' })).toBeVisible()
-    await expect(cards.filter({ hasText: 'Image Cache (MB)' })).toBeVisible()
+  test('shows the figures', async ({ page }) => {
+    const figures = page.locator('dl > div')
+    await expect(figures).toHaveCount(6)
+    for (const label of [
+      'Total images',
+      'API keys',
+      'Memory cache entries',
+      'ID cache entries',
+      'Ratings cache entries',
+      'Image cache',
+    ]) {
+      const figure = figures.filter({ has: page.getByText(label, { exact: true }) })
+      await expect(figure).toBeVisible()
+      await expect(figure.locator('dd')).toHaveText(/^[\d,]+( MB)?$/)
+    }
+  })
+
+  test('shows a total and a link per image type', async ({ page }) => {
+    for (const kind of ['poster', 'logo', 'backdrop', 'episode']) {
+      await expect(page.getByTestId(`total-${kind}`)).toHaveText(/^[\d,]+$/)
+      await expect(page.getByRole('link', { name: `View all ${kind}s` })).toBeVisible()
+    }
+    await page.getByRole('link', { name: 'View all backdrops' }).click()
+    await expect(page).toHaveURL(/\/admin\/backdrops$/)
   })
 
   test('refresh button fetches new data', async ({ page }) => {
-    await expect(page.locator('text=Total Images')).toBeVisible()
+    await expect(page.getByText('Total images')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled()
 
-    await page.click('button:has-text("Refresh")')
-
-    // After refresh, the check icon should briefly appear
-    await expect(page.locator('text=Refresh')).toBeVisible()
+    const stats = page.waitForResponse('**/api/admin/stats')
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    expect((await stats).ok()).toBe(true)
+    await expect(page.getByRole('button', { name: 'Refresh' })).toBeVisible()
   })
 
   test('clicking OpenPosterDB title navigates to dashboard', async ({ page }) => {
     // Navigate away first
-    await page.click('text=Posters')
+    await page.getByRole('link', { name: /^Posters/ }).click()
     await expect(page).toHaveURL(/\/admin\/posters/)
 
     // Click the title
@@ -44,15 +61,15 @@ test.describe('dashboard', () => {
 
   test('sidebar navigation works', async ({ page }) => {
     // Navigate to Posters
-    await page.click('text=Posters')
+    await page.getByRole('link', { name: /^Posters/ }).click()
     await expect(page).toHaveURL(/\/admin\/posters/)
 
     // Navigate to API Keys
-    await page.click('text=API Keys')
+    await page.getByRole('link', { name: /^API keys/ }).click()
     await expect(page).toHaveURL(/\/admin\/keys/)
 
     // Navigate back to Dashboard
-    await page.click('text=Dashboard')
+    await page.getByRole('link', { name: /^Dashboard/ }).click()
     await expect(page).toHaveURL(/\/admin$/)
   })
 })

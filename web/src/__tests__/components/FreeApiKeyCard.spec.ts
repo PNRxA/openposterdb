@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import FreeApiKeyCard from '@/components/FreeApiKeyCard.vue'
-import RatingsOrderList from '@/components/RatingsOrderList.vue'
+import RatingSourceList from '@/components/settings/RatingSourceList.vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEFAULT_RATINGS_ORDER } from '@/lib/constants'
 import type { FreeKeyDefaults } from '@/lib/auth-api'
@@ -51,6 +51,14 @@ function makeDefaults(overrides: Partial<FreeKeyDefaults> = {}): FreeKeyDefaults
     logo_font_size: 'm',
     backdrop_font_size: 'm',
     episode_font_size: 'm',
+    poster_badge_shape: 'r',
+    logo_badge_shape: 'r',
+    backdrop_badge_shape: 'r',
+    episode_badge_shape: 'r',
+    poster_badge_background: 'd',
+    logo_badge_background: 'd',
+    backdrop_badge_background: 'd',
+    episode_badge_background: 'd',
     ...overrides,
   }
 }
@@ -88,7 +96,7 @@ function mountCard(freeApiKeyEnabled = true, defaults: FreeKeyDefaults | null = 
           // Mirror Vue's real v-model coercion: a `type="number"` input yields a
           // Number (the real shadcn Input wraps a native input, so the card's
           // refs receive numbers — string-only handling would break at runtime).
-          template: '<input :value="modelValue" :placeholder="placeholder" @input="onInput" />',
+          template: '<input :id="id" :value="modelValue" :placeholder="placeholder" @input="onInput" />',
           props: ['modelValue', 'type', 'placeholder', 'required', 'id'],
           emits: ['update:modelValue'],
           methods: {
@@ -139,7 +147,7 @@ async function setSelectById(wrapper: VueWrapper, triggerId: string, value: stri
 /** Get the curl example code element (the last code element). */
 function findCurlCode(wrapper: VueWrapper) {
   const codes = wrapper.findAll('code')
-  return codes[codes.length - 1]
+  return codes[codes.length - 1]!
 }
 
 describe('FreeApiKeyCard', () => {
@@ -160,7 +168,7 @@ describe('FreeApiKeyCard', () => {
   it('renders card with FREE_API_KEY code when enabled', () => {
     const wrapper = mountCard(true)
     expect(wrapper.text()).toContain('t0-free-rpdb')
-    expect(wrapper.text()).toContain('Free API Key Available')
+    expect(wrapper.text()).toContain('Free API key')
   })
 
   it('offers ratings-limit options up to 10 badges (one per rating source)', () => {
@@ -333,7 +341,7 @@ describe('FreeApiKeyCard', () => {
     expect(posterCurl).toContain('ratings_limit=7')
 
     // Switching type re-applies the new type's defaults: per-type overrides drop,
-    // the global lang persists.
+    // the global lang choice persists.
     await setSelectById(wrapper, 'free-image-type', 'backdrop')
     const backdropCurl = findCurlCode(wrapper).text()
     expect(backdropCurl).not.toContain('badge_style=')
@@ -341,7 +349,12 @@ describe('FreeApiKeyCard', () => {
     expect(backdropCurl).not.toContain('badge_size=')
     expect(backdropCurl).not.toContain('font_size=')
     expect(backdropCurl).not.toContain('ratings_limit=')
-    expect(backdropCurl).toContain('lang=en')
+    // Backdrops ignore the language, so it is neither offered nor sent...
+    expect(backdropCurl).not.toContain('lang=')
+    expect(wrapper.find('#free-lang').exists()).toBe(false)
+    // ...but the choice is still there for the next type that uses it.
+    await setSelectById(wrapper, 'free-image-type', 'logo')
+    expect(findCurlCode(wrapper).text()).toContain('lang=en')
   })
 
   // --- Episode support ---
@@ -363,13 +376,13 @@ describe('FreeApiKeyCard', () => {
 
   it('edge inset inputs appear only for backdrop image type', async () => {
     const wrapper = mountCard(true)
-    const insetX = () => wrapper.find('input[aria-label*="horizontal edge inset"]')
+    const insetX = () => wrapper.find('#free-edge-inset-x')
     // Default poster — no edge inset inputs
     expect(insetX().exists()).toBe(false)
 
     await setSelectById(wrapper, 'free-image-type', 'backdrop')
     expect(insetX().exists()).toBe(true)
-    expect(wrapper.find('input[aria-label*="vertical edge inset"]').exists()).toBe(true)
+    expect(wrapper.find('#free-edge-inset-y').exists()).toBe(true)
 
     // Switch to logo — inputs disappear
     await setSelectById(wrapper, 'free-image-type', 'logo')
@@ -379,8 +392,8 @@ describe('FreeApiKeyCard', () => {
   it('backdrop queryString includes edge_inset_x/y when set', async () => {
     const wrapper = mountCard(true)
     await setSelectById(wrapper, 'free-image-type', 'backdrop')
-    await wrapper.find('input[aria-label*="horizontal edge inset"]').setValue('12')
-    await wrapper.find('input[aria-label*="vertical edge inset"]').setValue('7')
+    await wrapper.find('#free-edge-inset-x').setValue('12')
+    await wrapper.find('#free-edge-inset-y').setValue('7')
 
     const curl = findCurlCode(wrapper).text()
     expect(curl).toContain('edge_inset_x=12')
@@ -390,14 +403,14 @@ describe('FreeApiKeyCard', () => {
   it('clamps backdrop edge inset to the accepted 0–50 range', async () => {
     const wrapper = mountCard(true)
     await setSelectById(wrapper, 'free-image-type', 'backdrop')
-    await wrapper.find('input[aria-label*="horizontal edge inset"]').setValue('999')
+    await wrapper.find('#free-edge-inset-x').setValue('999')
     expect(findCurlCode(wrapper).text()).toContain('edge_inset_x=50')
   })
 
   it('resets backdrop edge insets when switching image type', async () => {
     const wrapper = mountCard(true)
     await setSelectById(wrapper, 'free-image-type', 'backdrop')
-    await wrapper.find('input[aria-label*="horizontal edge inset"]').setValue('20')
+    await wrapper.find('#free-edge-inset-x').setValue('20')
     expect(findCurlCode(wrapper).text()).toContain('edge_inset_x=20')
 
     // Switch away and back — the override should have been cleared.
@@ -515,14 +528,14 @@ describe('FreeApiKeyCard', () => {
 
   /** Rating-priority row labels, in display order. */
   function orderLabels(wrapper: VueWrapper) {
-    return wrapper.findComponent(RatingsOrderList).findAll('span.flex-1')
+    return wrapper.findComponent(RatingSourceList).findAll('[data-source-label]')
   }
 
   it('seeds the rating priority list from the server order', () => {
     const wrapper = mountCard(true, makeDefaults({ ratings_order: 'tmdb,imdb,rt' }))
     const labels = orderLabels(wrapper)
-    expect(labels[0].text()).toBe('TMDB')
-    expect(labels[1].text()).toBe('IMDb')
+    expect(labels[0]!.text()).toBe('TMDB')
+    expect(labels[1]!.text()).toBe('IMDb')
   })
 
   it('annotates dropdown defaults with the server values', () => {
@@ -535,12 +548,12 @@ describe('FreeApiKeyCard', () => {
       lang: 'de',
     }))
     const text = wrapper.text()
-    expect(text).toContain('Badge style: default (Vertical)')
-    expect(text).toContain('Label style: default (Text)')
-    expect(text).toContain('Badge size: default (Large)')
-    expect(text).toContain('Max badges: default (5)')
-    expect(text).toContain('Source: default (Fanart.tv)')
-    expect(text).toContain('Language: any (de)')
+    expect(text).toContain('Badge styleDefault (Vertical)')
+    expect(text).toContain('Label styleDefault (Text)')
+    expect(text).toContain('Badge sizeDefault (Large)')
+    expect(text).toContain('Max badgesDefault (5)')
+    expect(text).toContain('Image sourceDefault (Fanart.tv)')
+    expect(text).toContain('LanguageDefault (de)')
   })
 
   it('does not send font_size until one is chosen, then sends it for any image type', async () => {
@@ -555,26 +568,25 @@ describe('FreeApiKeyCard', () => {
 
   it('annotates the font size default per image type', async () => {
     const wrapper = mountCard(true, makeDefaults({ poster_font_size: 'xl', logo_font_size: 's' }))
-    expect(wrapper.text()).toContain('Font size: default (Extra Large)')
+    expect(wrapper.text()).toContain('Font sizeDefault (Extra Large)')
     await setSelectById(wrapper, 'free-image-type', 'logo')
-    expect(wrapper.text()).toContain('Font size: default (Small)')
+    expect(wrapper.text()).toContain('Font sizeDefault (Small)')
   })
 
   it('reflects per-image-type defaults when switching image type', async () => {
     const wrapper = mountCard(true, makeDefaults({ poster_badge_style: 'v', logo_badge_style: 'h' }))
-    expect(wrapper.text()).toContain('Badge style: default (Vertical)')
+    expect(wrapper.text()).toContain('Badge styleDefault (Vertical)')
 
     await setSelectById(wrapper, 'free-image-type', 'logo')
-    expect(wrapper.text()).toContain('Badge style: default (Horizontal)')
+    expect(wrapper.text()).toContain('Badge styleDefault (Horizontal)')
   })
 
-  it('dims excluded sources in the priority list and pre-checks them', () => {
+  it('strikes through and switches off the sources the server excludes', () => {
     const wrapper = mountCard(true, makeDefaults({ ratings_exclude: 'rt' }))
     const rtLabel = orderLabels(wrapper).find(s => s.text() === 'Rotten Tomatoes (Critics)')
     expect(rtLabel?.classes()).toContain('line-through')
-    // The exclude checkbox for rt is pre-checked from the server baseline.
-    expect(wrapper.find('#free-exclude-rt').attributes('aria-checked')).toBe('true')
-    expect(wrapper.find('#free-exclude-imdb').attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-testid="source-rt"]').attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-testid="source-imdb"]').attributes('aria-checked')).toBe('true')
   })
 
   it('does not send ratings_exclude when the selection matches the server baseline', () => {
@@ -582,9 +594,9 @@ describe('FreeApiKeyCard', () => {
     expect(findCurlCode(wrapper).text()).not.toContain('ratings_exclude=')
   })
 
-  it('excluding a source adds it to the curl and dims it in the list', async () => {
+  it('excluding a source adds it to the curl and strikes it through', async () => {
     const wrapper = mountCard(true, makeDefaults({ ratings_exclude: '' }))
-    await wrapper.find('#free-exclude-rt').trigger('click')
+    await wrapper.find('[data-testid="source-rt"]').trigger('click')
     await flushPromises()
 
     expect(findCurlCode(wrapper).text()).toContain('ratings_exclude=rt')
@@ -592,14 +604,23 @@ describe('FreeApiKeyCard', () => {
     expect(rtLabel?.classes()).toContain('line-through')
   })
 
-  it('unchecking a server exclusion emits an empty ratings_exclude override', async () => {
+  it('switching a server exclusion back on emits an empty ratings_exclude override', async () => {
     const wrapper = mountCard(true, makeDefaults({ ratings_exclude: 'rt' }))
-    await wrapper.find('#free-exclude-rt').trigger('click')
+    await wrapper.find('[data-testid="source-rt"]').trigger('click')
     await flushPromises()
 
     // Empty value (trailing `=`) is required to override the server's exclusion.
     expect(findCurlCode(wrapper).text()).toContain('ratings_exclude=')
     expect(findCurlCode(wrapper).text()).not.toContain('ratings_exclude=rt')
+  })
+
+  it('sends nothing once an exclusion is undone, whatever order the server lists them in', async () => {
+    const wrapper = mountCard(true, makeDefaults({ ratings_exclude: 'rt,imdb' }))
+    const rt = wrapper.find('[data-testid="source-rt"]')
+    await rt.trigger('click')
+    expect(findCurlCode(wrapper).text()).toContain('ratings_exclude=imdb')
+    await rt.trigger('click')
+    expect(findCurlCode(wrapper).text()).not.toContain('ratings_exclude=')
   })
 
   it('does not send ratings_order when the list matches the server order', () => {
@@ -610,8 +631,8 @@ describe('FreeApiKeyCard', () => {
   it('sends ratings_order once the user reorders away from the server order', async () => {
     const wrapper = mountCard(true, makeDefaults({ ratings_order: 'tmdb,imdb,rt' }))
     // Move the second item (imdb) above tmdb — diverges from the server baseline.
-    const upButtons = wrapper.findAll('button[title="Move up"]')
-    await upButtons[1].trigger('click')
+    const upButton = wrapper.find('[aria-label="Move IMDb up"]')
+    await upButton.trigger('click')
     await flushPromises()
     expect(findCurlCode(wrapper).text()).toContain('ratings_order=imdb%2Ctmdb')
   })
@@ -620,8 +641,8 @@ describe('FreeApiKeyCard', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
     const wrapper = mountCard(true, null)
     const text = wrapper.text()
-    expect(text).toContain('Badge style: default')
-    expect(text).not.toContain('Badge style: default (')
+    expect(text).toContain('Badge styleDefault')
+    expect(text).not.toContain('Badge styleDefault (')
     expect(findCurlCode(wrapper).text()).not.toContain('ratings_order=')
   })
 
@@ -637,7 +658,7 @@ describe('FreeApiKeyCard', () => {
     await flushPromises()
 
     const text = wrapper.text()
-    expect(text).toContain('Badge style: default (Horizontal)')
-    expect(text).toContain('Language: any (fr)')
+    expect(text).toContain('Badge styleDefault (Horizontal)')
+    expect(text).toContain('LanguageDefault (fr)')
   })
 })

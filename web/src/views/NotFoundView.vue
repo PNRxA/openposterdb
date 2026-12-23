@@ -1,67 +1,55 @@
 <script setup lang="ts">
-import NavButtons from "@/components/NavButtons.vue";
-import BlurImage from "@/components/BlurImage.vue";
+import BlurImage from '@/components/BlurImage.vue'
+import NavButtons from '@/components/NavButtons.vue'
+import PublicHeader from '@/components/PublicHeader.vue'
 
+// The gap is the missing page.
 const posters = [
-  { src: "/examples/nosferatu.webp", label: "Nosferatu (1922)", rotate: "-6deg", delay: "0s" },
-  { src: "/examples/metropolis.webp", label: "Metropolis (1927)", rotate: "4deg", delay: "0.1s" },
-  { src: "/examples/caligari.webp", label: "Dr. Caligari (1920)", rotate: "-3deg", delay: "0.2s" },
-  { src: "/examples/phantom.webp", label: "Phantom of the Opera (1925)", rotate: "5deg", delay: "0.3s" },
-  { src: "/examples/trip-to-moon.webp", label: "A Trip to the Moon (1902)", rotate: "-5deg", delay: "0.4s" },
-];
+  { slug: 'nosferatu', title: 'Nosferatu' },
+  { slug: 'metropolis', title: 'Metropolis' },
+  { slug: 'caligari', title: 'The Cabinet of Dr. Caligari' },
+  null,
+  { slug: 'phantom', title: 'The Phantom of the Opera' },
+  { slug: 'trip-to-moon', title: 'A Trip to the Moon' },
+]
 </script>
 
 <template>
-  <main class="min-h-screen flex flex-col items-center justify-center px-4 py-16">
-    <div class="max-w-2xl w-full text-center space-y-8">
-      <!-- Scattered posters -->
-      <div class="flex justify-center items-end gap-3 sm:gap-4">
-        <div
-          v-for="(p, i) in posters"
-          :key="p.src"
-          class="poster-card"
-          :class="{ 'hidden sm:block': i === 0 || i === posters.length - 1 }"
-          :style="{ '--rotate': p.rotate, '--delay': p.delay }"
-        >
+  <div class="gutters-public flex min-h-svh flex-col">
+    <PublicHeader />
+    <main class="page-x flex flex-1 flex-col justify-center gap-7 py-6 md:gap-9 md:py-7 lg:gap-11 lg:py-10">
+      <div class="row grid w-full grid-cols-3 gap-2 md:gap-4 lg:grid-cols-6 lg:gap-5">
+        <template v-for="p in posters" :key="p?.slug">
           <BlurImage
-            :src="p.src"
-            :alt="p.label"
-            :width="96"
-            :height="144"
-            class="rounded-lg shadow-xl opacity-40"
+            v-if="p"
+            :src="`/examples/${p.slug}.webp`"
+            :alt="`${p.title} poster with rating badges`"
+            :width="580"
+            :height="870"
+            class="rounded-sm"
           />
-        </div>
+          <div
+            v-else
+            aria-hidden="true"
+            class="grid aspect-[2/3] place-items-center rounded-sm border-[1.5px] border-dashed border-control bg-muted text-[2.5rem] font-bold tracking-[-0.04em] md:text-7xl lg:text-[clamp(2.75rem,4.6vw,5.25rem)]"
+          >
+            404
+          </div>
+        </template>
       </div>
-
-      <!-- Message -->
-      <div class="space-y-2">
-        <h1 class="text-7xl sm:text-8xl font-bold tracking-tight">404</h1>
-        <p class="text-lg text-muted-foreground">
-          This scene didn't make the final cut.
-        </p>
+      <div class="flex flex-col gap-x-10 gap-y-5 md:items-start lg:flex-row lg:items-center lg:justify-between lg:gap-y-7">
+        <h1 class="text-[1.625rem] leading-tight font-bold tracking-[-0.025em] text-balance md:text-[2rem]">
+          <span class="sr-only">404. </span>This scene didn't make the final cut.
+        </h1>
+        <NavButtons primary-label="Go home" primary-to="/" class="max-md:*:flex-auto max-md:*:first:basis-full" />
       </div>
-
-      <!-- Actions -->
-      <NavButtons primary-label="Go home" primary-to="/" />
-    </div>
-  </main>
+    </main>
+  </div>
 </template>
 
 <style scoped>
-.poster-card {
-  transform: rotate(var(--rotate));
-  animation: fade-up 0.5s ease-out both;
-  animation-delay: var(--delay);
-}
-
-@keyframes fade-up {
-  from {
-    opacity: 0;
-    transform: rotate(var(--rotate)) translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: rotate(var(--rotate)) translateY(0);
-  }
+/* Two rows of posters have to leave room for the message below them. */
+@media (48rem <= width < 64rem) {
+  .row { max-width: calc(100svh - 20.5rem); margin-inline: auto; }
 }
 </style>

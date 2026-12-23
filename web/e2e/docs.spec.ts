@@ -9,12 +9,12 @@ test.describe('docs page', () => {
 
   test('loads docs page', async ({ page }) => {
     await page.goto('/docs')
-    await expect(page.locator('text=API Reference')).toBeVisible()
+    await expect(page.getByRole('banner').getByText('API reference')).toBeVisible()
   })
 
   test('back link navigates home', async ({ page }) => {
     await page.goto('/docs')
-    const backLink = page.locator('a:has-text("OpenPosterDB")')
+    const backLink = page.getByRole('banner').getByRole('link', { name: 'OpenPosterDB' })
     await expect(backLink).toBeVisible()
     await backLink.click()
     await expect(page).toHaveURL('/')

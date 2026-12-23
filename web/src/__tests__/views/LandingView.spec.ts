@@ -2,24 +2,14 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import LandingView from '@/views/LandingView.vue'
+import { DEFAULT_RATINGS_ORDER } from '@/lib/constants'
 
 function mountView() {
   return mount(LandingView, {
     global: {
-      plugins: [createPinia()],
       stubs: {
-        Button: { template: '<button><slot /></button>', props: ['variant', 'size', 'asChild'] },
-        Card: { template: '<div><slot /></div>' },
-        CardHeader: { template: '<div><slot /></div>' },
-        CardTitle: { template: '<div><slot /></div>' },
-        CardContent: { template: '<div><slot /></div>' },
-        Image: { template: '<span />' },
-        KeyRound: { template: '<span />' },
-        Zap: { template: '<span />' },
-        Shield: { template: '<span />' },
-        Github: { template: '<span />' },
-        FreeApiKeyCard: { template: '<div data-testid="free-api-key-card" />' },
-        'router-link': { template: '<a><slot /></a>', props: ['to'] },
+        UrlBuilder: { template: '<div data-testid="url-builder" />' },
+        'router-link': { template: '<a :href="to"><slot /></a>', props: ['to'] },
       },
     },
   })
@@ -32,30 +22,49 @@ describe('LandingView', () => {
 
   it('renders the title and description', () => {
     const wrapper = mountView()
-    expect(wrapper.text()).toContain('OpenPosterDB')
-    expect(wrapper.text()).toContain('Self-hosted poster, logo, and backdrop serving')
+    expect(wrapper.find('h1').text()).toContain('OpenPosterDB')
+    expect(wrapper.text()).toContain('Self-hosted posters, logos and backdrops')
   })
 
-  it('renders feature cards', () => {
-    const wrapper = mountView()
-    expect(wrapper.text()).toContain('Posters & Backdrops')
-    expect(wrapper.text()).toContain('API Key Management')
-    expect(wrapper.text()).toContain('Fast & Cached')
-    expect(wrapper.text()).toContain('RPDB Compatible')
+  it('starts with the URL builder', () => {
+    expect(mountView().find('main > :first-child').attributes('data-testid')).toBe('url-builder')
   })
 
-  it('has a sign in link', () => {
-    const wrapper = mountView()
-    expect(wrapper.text()).toContain('Sign in')
+  it('shows examples of the four image types', () => {
+    const sources = mountView().findAll('img').map((i) => i.attributes('src'))
+    for (const name of ['nosferatu', 'backdrop-metropolis', 'logo-the-general', 'episode-bonanza', 'episode-bonanza-blur']) {
+      expect(sources).toContain(`/examples/${name}.webp`)
+    }
   })
 
-  it('has a GitHub link', () => {
-    const wrapper = mountView()
-    expect(wrapper.text()).toContain('GitHub')
+  it("lists the rating sources in the server's default order", () => {
+    const codes = mountView().findAll('ol[aria-label="Supported rating sources"] code').map((c) => c.text())
+    expect(codes.join(',')).toBe(DEFAULT_RATINGS_ORDER)
   })
 
-  it('includes FreeApiKeyCard component', () => {
+  it('names the features', () => {
+    const text = mountView().text()
+    expect(text).toContain('Create and manage API keys')
+    expect(text).toContain('in memory and on disk')
+    expect(text).toContain('Drop-in replacement for RPDB')
+  })
+
+  it('shows media server and self-hosting instructions', () => {
     const wrapper = mountView()
-    expect(wrapper.find('[data-testid="free-api-key-card"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('https://plex.openposterdb.com/{api_key}/movie')
+    expect(wrapper.text()).toContain('jellyfin-plugin-openposterdb/main/manifest.json')
+    expect(wrapper.text()).toContain('-p 3000:3000')
+    expect(wrapper.text()).toContain('reverse_proxy openposterdb:3000')
+    // Nothing free to use here, so the templates ask for a key.
+    expect(wrapper.text()).toContain('/{api_key}/imdb/poster-default/{imdb_id}.jpg')
+  })
+
+  it('links to sign in, docs, terms, GitHub and the services used', () => {
+    const wrapper = mountView()
+    const hrefs = wrapper.findAll('a').map((a) => a.attributes('href'))
+    for (const href of ['/login', '/docs', '/legal', '#host', 'https://github.com/PNRxA/openposterdb', 'https://www.omdbapi.com/apikey.aspx', 'https://fanart.tv/get-an-api-key/']) {
+      expect(hrefs).toContain(href)
+    }
+    expect(wrapper.text()).toContain('not endorsed or certified by TMDB')
   })
 })

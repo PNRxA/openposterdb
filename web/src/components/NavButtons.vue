@@ -9,14 +9,14 @@ withDefaults(defineProps<{ primaryLabel?: string; primaryTo?: string }>(), {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-center gap-3">
+  <div class="flex flex-wrap items-center justify-center gap-2.5">
     <Button as-child size="lg">
       <router-link :to="primaryTo">{{ primaryLabel }}</router-link>
     </Button>
     <Button as-child variant="outline" size="lg">
       <router-link to="/docs">
-        <BookOpen class="h-5 w-5" />
-        API Docs
+        <BookOpen />
+        API docs
       </router-link>
     </Button>
     <Button as-child variant="outline" size="lg">
@@ -25,7 +25,7 @@ withDefaults(defineProps<{ primaryLabel?: string; primaryTo?: string }>(), {
         target="_blank"
         rel="noopener noreferrer"
       >
-        <Github class="h-5 w-5" />
+        <Github />
         GitHub
       </a>
     </Button>

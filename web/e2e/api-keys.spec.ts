@@ -1,4 +1,7 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+
+const row = (page: Page, name: string) =>
+  page.getByTestId('api-key').filter({ has: page.getByText(name, { exact: true }) })
 
 test.describe('api keys', () => {
   test.beforeEach(async ({ page, request }) => {
@@ -25,7 +28,7 @@ test.describe('api keys', () => {
     await expect(page).toHaveURL(/\/admin/)
 
     // Navigate to API Keys page
-    await page.click('text=API Keys')
+    await page.getByRole('link', { name: 'API keys' }).click()
     await expect(page).toHaveURL(/\/admin\/keys/)
   })
 
@@ -34,17 +37,17 @@ test.describe('api keys', () => {
     await page.click('button:has-text("Create")')
 
     // Key value banner should appear
-    await expect(page.locator('text=Copy your API key now')).toBeVisible()
-    await expect(page.locator('code')).toBeVisible()
+    await expect(page.getByTestId('new-key')).toBeVisible()
+    await expect(page.getByTestId('new-key').locator('code')).toHaveText(/^[0-9a-f]{64}$/)
   })
 
   test('dismiss key banner', async ({ page }) => {
     await page.fill('input[placeholder*="Key name"]', 'dismiss-test')
     await page.click('button:has-text("Create")')
 
-    await expect(page.locator('text=Copy your API key now')).toBeVisible()
+    await expect(page.getByTestId('new-key')).toBeVisible()
     await page.click('button:has-text("Dismiss")')
-    await expect(page.locator('text=Copy your API key now')).not.toBeVisible()
+    await expect(page.getByTestId('new-key')).not.toBeVisible()
   })
 
   test('key appears in list with correct name', async ({ page }) => {
@@ -52,7 +55,7 @@ test.describe('api keys', () => {
     await page.click('button:has-text("Create")')
 
     // Key should appear in the list
-    await expect(page.locator('text=my-prod-key')).toBeVisible()
+    await expect(row(page, 'my-prod-key')).toBeVisible()
   })
 
   test('refresh button is visible and clickable', async ({ page }) => {
@@ -65,116 +68,111 @@ test.describe('api keys', () => {
     await expect(refreshButton).toBeVisible()
   })
 
-  /** Helper: create a key with a unique name and expand its settings panel. */
+  async function openSettings(page: Page, keyName: string) {
+    await page.getByRole('button', { name: `Settings for ${keyName}` }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('tab', { name: 'Poster' })).toBeVisible()
+    return dialog
+  }
+
+  async function closeDialog(page: Page) {
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
+  }
+
+  /** Helper: create a key with a unique name and open its settings. */
   let settingsKeyCounter = 0
-  async function createKeyAndOpenSettings(page: any) {
+  async function createKeyAndOpenSettings(page: Page) {
     const keyName = `settings-key-${++settingsKeyCounter}-${Date.now()}`
     await page.fill('input[placeholder*="Key name"]', keyName)
     await page.click('button:has-text("Create")')
-    await expect(page.getByText(keyName)).toBeVisible()
+    await expect(row(page, keyName)).toBeVisible()
+    await page.click('button:has-text("Dismiss")')
 
-    // Dismiss the key banner if present
-    const dismissBtn = page.locator('button:has-text("Dismiss")')
-    if (await dismissBtn.isVisible()) await dismissBtn.click()
-
-    // Click the settings gear button (the outline button with no text, next to Delete)
-    const keyRow = page.getByText(keyName).locator('..').locator('..')
-    await keyRow.locator('button:not(:has-text("Delete"))').first().click()
-
-    // Wait for settings form to load
-    await expect(page.locator('text=Rating Display')).toBeVisible()
-
-    return keyName
+    const dialog = await openSettings(page, keyName)
+    return { keyName, dialog }
   }
 
-  test('per-key settings panel shows rating display section', async ({ page }) => {
-    await createKeyAndOpenSettings(page)
+  test('per-key settings show the rating order and limit', async ({ page }) => {
+    const { dialog } = await createKeyAndOpenSettings(page)
 
-    await expect(page.locator('text=Max ratings').first()).toBeVisible()
-    await expect(page.locator('text=Rating order')).toBeVisible()
+    await expect(dialog.locator('text=Rating order')).toBeVisible()
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await expect(dialog.locator('text=Max ratings')).toBeVisible()
   })
 
   test('per-key rating limit defaults to 3', async ({ page }) => {
-    await createKeyAndOpenSettings(page)
+    const { dialog } = await createKeyAndOpenSettings(page)
 
-    // Target the poster max ratings input (first number input in the settings panel)
-    const limitInput = page.locator('input[type="number"]').first()
-    await expect(limitInput).toBeVisible()
-    await expect(limitInput).toHaveValue('3')
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await expect(dialog.getByTestId('ratings-limit')).toHaveValue('3')
   })
 
   test('per-key rating settings persist after auto-save', async ({ page }) => {
-    const keyName = await createKeyAndOpenSettings(page)
+    const { keyName, dialog } = await createKeyAndOpenSettings(page)
 
-    // Change limit to a non-default value (first number input = poster max ratings)
-    const limitInput = page.locator('input[type="number"]').first()
-    await limitInput.fill('5')
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await dialog.getByTestId('ratings-limit').fill('5')
+    await expect(dialog.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
-    // Wait for auto-save confirmation
-    await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
-
-    // Collapse and re-expand settings to verify persistence
-    const keyRow = page.getByText(keyName).locator('..').locator('..')
-    await keyRow.locator('button:not(:has-text("Delete"))').first().click()
-    await expect(page.locator('text=Rating Display')).not.toBeVisible()
-
-    await keyRow.locator('button:not(:has-text("Delete"))').first().click()
-    await expect(page.locator('text=Rating Display')).toBeVisible()
-
-    await expect(page.locator('input[type="number"]').first()).toHaveValue('5')
+    // Close and reopen the settings to verify persistence
+    await closeDialog(page)
+    await expect(row(page, keyName)).toContainText('Own settings')
+    await openSettings(page, keyName)
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await expect(dialog.getByTestId('ratings-limit')).toHaveValue('5')
   })
 
-  test('per-key label style dropdowns are visible with default official', async ({ page }) => {
-    await createKeyAndOpenSettings(page)
+  test('per-key settings can be reset to the defaults', async ({ page }) => {
+    const { keyName, dialog } = await createKeyAndOpenSettings(page)
+    await expect(dialog.locator('text=Using defaults')).toBeVisible()
 
-    // Check poster, logo, and backdrop label style selects via data-testid
-    for (const testId of ['poster-label-style-select', 'logo-label-style-select', 'backdrop-label-style-select']) {
-      const select = page.getByTestId(testId)
-      await expect(select).toBeVisible()
-      await expect(select).toContainText('Official')
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await dialog.getByTestId('ratings-limit').fill('5')
+    await dialog.getByRole('button', { name: 'Reset to defaults' }).click()
+    await expect(dialog.locator('text=Using defaults')).toBeVisible()
+    await expect(dialog.getByTestId('ratings-limit')).toHaveValue('3')
+
+    await closeDialog(page)
+    await expect(row(page, keyName)).toContainText('Global defaults')
+  })
+
+  test('per-key label styles default to official', async ({ page }) => {
+    const { dialog } = await createKeyAndOpenSettings(page)
+
+    for (const kind of ['Poster', 'Logo', 'Backdrop']) {
+      await dialog.getByRole('tab', { name: kind }).click()
+      await expect(dialog.getByTestId(`${kind.toLowerCase()}-label-style-o`)).toBeChecked()
     }
   })
 
   test('per-key label style persists after auto-save', async ({ page }) => {
-    const keyName = await createKeyAndOpenSettings(page)
+    const { keyName, dialog } = await createKeyAndOpenSettings(page)
 
-    // Change poster label style to text (default is icon)
-    const labelSelect = page.getByTestId('poster-label-style-select')
-    await labelSelect.click()
-    await page.getByRole('option', { name: 'Text', exact: true }).click()
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await dialog.getByTestId('poster-label-style-t').click()
+    await expect(dialog.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
-    // Wait for auto-save confirmation
-    await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
-
-    // Collapse and re-expand settings to verify persistence
-    const keyRow = page.getByText(keyName).locator('..').locator('..')
-    await keyRow.locator('button:not(:has-text("Delete"))').first().click()
-    await expect(page.locator('text=Rating Display')).not.toBeVisible()
-
-    await keyRow.locator('button:not(:has-text("Delete"))').first().click()
-    await expect(page.locator('text=Rating Display')).toBeVisible()
-
-    await expect(page.getByTestId('poster-label-style-select')).toContainText('Text')
+    // Close and reopen the settings to verify persistence
+    await closeDialog(page)
+    await openSettings(page, keyName)
+    await dialog.getByRole('tab', { name: 'Poster' }).click()
+    await expect(dialog.getByTestId('poster-label-style-t')).toBeChecked()
   })
 
   test('delete a key removes it from list', async ({ page }) => {
-    // Create a key
-    await page.fill('input[placeholder*="Key name"]', 'to-delete')
+    const name = `to-delete-${Date.now()}`
+    await page.fill('input[placeholder*="Key name"]', name)
     await page.click('button:has-text("Create")')
-    await expect(page.getByText('to-delete', { exact: true })).toBeVisible()
+    await expect(row(page, name)).toBeVisible()
 
-    // Dismiss the key banner if present
-    const dismissBtn = page.locator('button:has-text("Dismiss")')
-    if (await dismissBtn.isVisible()) await dismissBtn.click()
+    await page.getByRole('button', { name: `Delete ${name}` }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(row(page, name)).toBeVisible()
 
-    // Accept the confirm dialog
-    page.on('dialog', (dialog) => dialog.accept())
-
-    // Click delete on the key's row
-    const keyRow = page.getByText('to-delete', { exact: true }).locator('xpath=ancestor::div[contains(@class,"rounded-md")]')
-    await keyRow.locator('button:has-text("Delete")').click()
-
-    // Key should be gone
-    await expect(page.getByText('to-delete', { exact: true })).not.toBeVisible()
+    await page.getByRole('button', { name: `Delete ${name}` }).click()
+    await dialog.getByRole('button', { name: 'Delete key' }).click()
+    await expect(row(page, name)).not.toBeVisible()
   })
 })

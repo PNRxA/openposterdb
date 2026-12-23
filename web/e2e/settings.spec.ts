@@ -1,5 +1,6 @@
-import { test, expect } from '@playwright/test'
-import { selectOption } from './helpers'
+import { test, expect, type Page } from '@playwright/test'
+
+const openTab = (page: Page, name: string) => page.getByRole('tab', { name }).click()
 
 test.describe('settings', () => {
   test.beforeEach(async ({ page, request }) => {
@@ -26,28 +27,29 @@ test.describe('settings', () => {
     await expect(page).toHaveURL(/\/admin/)
 
     // Navigate to Settings page
-    await page.click('text=Settings')
+    await page.getByRole('link', { name: 'Settings' }).click()
     await expect(page).toHaveURL(/\/admin\/settings/)
   })
 
   test('settings page loads with heading', async ({ page }) => {
     await expect(page.locator('h1')).toContainText('Settings')
-    await expect(page.locator('text=Global Image Settings')).toBeVisible()
+    await expect(page.locator('text=Used by every API key without its own settings')).toBeVisible()
   })
 
-  test('fanart checkbox is visible', async ({ page }) => {
-    await expect(page.getByTestId('fanart-checkbox')).toBeVisible()
+  test('fanart switch is visible', async ({ page }) => {
+    await expect(page.getByTestId('fanart')).toBeVisible()
   })
 
   test('language and textless options are always enabled', async ({ page }) => {
     await expect(page.getByTestId('lang-select')).toBeVisible()
     await expect(page.getByTestId('lang-select')).toBeEnabled()
-    await expect(page.getByTestId('textless-checkbox')).toBeVisible()
-    await expect(page.getByTestId('textless-checkbox')).toBeEnabled()
+    await openTab(page, 'Poster')
+    await expect(page.getByTestId('textless')).toBeVisible()
+    await expect(page.getByTestId('textless')).toBeEnabled()
   })
 
   test('enabling fanart auto-saves', async ({ page }) => {
-    await page.getByTestId('fanart-checkbox').check()
+    await page.getByTestId('fanart').click()
 
     // Wait for auto-save confirmation
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
@@ -55,8 +57,9 @@ test.describe('settings', () => {
 
   test('fanart options persist after auto-save and reload', async ({ page }) => {
     // Enable fanart and textless
-    await page.getByTestId('fanart-checkbox').check()
-    await page.getByTestId('textless-checkbox').check()
+    await page.getByTestId('fanart').click()
+    await openTab(page, 'Poster')
+    await page.getByTestId('textless').click()
 
     // Wait for auto-save confirmation
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
@@ -66,8 +69,9 @@ test.describe('settings', () => {
     await expect(page.locator('h1')).toContainText('Settings')
 
     // Fanart and textless should be checked
-    await expect(page.getByTestId('fanart-checkbox')).toBeChecked()
-    await expect(page.getByTestId('textless-checkbox')).toBeChecked()
+    await expect(page.getByTestId('textless')).toBeChecked()
+    await openTab(page, 'General')
+    await expect(page.getByTestId('fanart')).toBeChecked()
   })
 
   test('refresh button is visible and clickable', async ({ page }) => {
@@ -78,26 +82,27 @@ test.describe('settings', () => {
     await expect(refreshButton).toBeVisible()
   })
 
-  test('rating display section is visible', async ({ page }) => {
-    await expect(page.locator('text=Rating Display')).toBeVisible()
+  test('rating order section is visible', async ({ page }) => {
     await expect(page.locator('text=Rating order')).toBeVisible()
   })
 
   test('rating limit input defaults to 3', async ({ page }) => {
+    await openTab(page, 'Poster')
     const limitInput = page.locator('#ratings-limit-global')
     await expect(limitInput).toBeVisible()
     await expect(limitInput).toHaveValue('3')
   })
 
   test('all 10 rating sources are listed in order', async ({ page }) => {
-    const ratingSection = page.locator('text=Rating order').locator('..')
+    const ratingSection = page.getByTestId('rating-sources')
     for (const label of ['IMDb', 'TMDB', 'Rotten Tomatoes (Critics)', 'Rotten Tomatoes (Audience)', 'Metacritic', 'Trakt', 'Letterboxd', 'MyAnimeList', 'MDBList', 'Roger Ebert']) {
-      await expect(ratingSection.locator(`text=${label}`)).toBeVisible()
+      await expect(ratingSection.getByText(label, { exact: true })).toBeVisible()
     }
   })
 
   test('rating settings persist after auto-save and reload', async ({ page }) => {
     // Change limit to a non-default value
+    await openTab(page, 'Poster')
     const limitInput = page.locator('#ratings-limit-global')
     await limitInput.fill('5')
 
@@ -112,34 +117,34 @@ test.describe('settings', () => {
     await expect(page.locator('#ratings-limit-global')).toHaveValue('5')
   })
 
-  test('exclude ratings section is visible with a checkbox per source', async ({ page }) => {
-    await expect(page.locator('text=Exclude ratings')).toBeVisible()
-    await expect(page.getByTestId('exclude-rt-checkbox')).toBeVisible()
-    await expect(page.getByTestId('exclude-mal-checkbox')).toBeVisible()
+  test('every rating source has a switch to exclude it', async ({ page }) => {
+    await expect(page.getByTestId('rating-sources').getByRole('switch')).toHaveCount(10)
+    await expect(page.getByTestId('source-rt')).toBeVisible()
+    await expect(page.getByTestId('source-mal')).toBeVisible()
   })
 
   test('excluding a rating persists after auto-save and reload', async ({ page }) => {
-    const excludeRt = page.getByTestId('exclude-rt-checkbox')
-    await expect(excludeRt).not.toBeChecked()
+    const showRt = page.getByTestId('source-rt')
+    await expect(showRt).toBeChecked()
 
     // Exclude Rotten Tomatoes (Critics) — the scenario from issue #17
-    await excludeRt.check()
+    await showRt.click()
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
     await page.reload()
     await expect(page.locator('h1')).toContainText('Settings')
 
     // Exclusion should be preserved across reload
-    await expect(page.getByTestId('exclude-rt-checkbox')).toBeChecked()
+    await expect(page.getByTestId('source-rt')).not.toBeChecked()
   })
 
   test('sidebar navigation to settings works', async ({ page }) => {
     // Navigate away
-    await page.click('text=Dashboard')
+    await page.getByRole('link', { name: 'Dashboard' }).click()
     await expect(page).toHaveURL(/\/admin$/)
 
     // Navigate back via sidebar
-    await page.click('text=Settings')
+    await page.getByRole('link', { name: 'Settings' }).click()
     await expect(page).toHaveURL(/\/admin\/settings/)
   })
 
@@ -173,6 +178,7 @@ test.describe('settings', () => {
     const initialSrc = await previewImg.getAttribute('src')
 
     // Read the current limit and change to a different value
+    await openTab(page, 'Poster')
     const limitInput = page.locator('#ratings-limit-global')
     const currentValue = await limitInput.inputValue()
     const newValue = currentValue === '7' ? '2' : '7'
@@ -186,71 +192,71 @@ test.describe('settings', () => {
     expect(newSrc).not.toBe(initialSrc)
   })
 
-  test('poster position dropdown is visible with default', async ({ page }) => {
+  test('the open tab survives a reload', async ({ page }) => {
+    await openTab(page, 'Backdrop')
+    await expect(page).toHaveURL(/tab=backdrop/)
+    await page.reload()
+    await expect(page.getByRole('tab', { name: 'Backdrop' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('img[alt="Backdrop preview"]')).toBeVisible()
+  })
+
+  test('poster position picker shows the default', async ({ page }) => {
+    await openTab(page, 'Poster')
     await expect(page.locator('text=Badge position')).toBeVisible()
-    const posSelect = page.getByTestId('poster-position-select')
-    await expect(posSelect).toContainText('Bottom Center')
+    await expect(page.getByTestId('poster-position-bc')).toBeChecked()
   })
 
   test('poster position persists after change and reload', async ({ page }) => {
-    const posSelect = page.getByTestId('poster-position-select')
-    await selectOption(page, posSelect, 'Left')
+    await openTab(page, 'Poster')
+    await page.getByTestId('poster-position-l').click()
 
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
     await page.reload()
     await expect(page.locator('h1')).toContainText('Settings')
-    await expect(page.getByTestId('poster-position-select')).toContainText('Left')
+    await expect(page.getByTestId('poster-position-l')).toBeChecked()
   })
 
-  test('badge direction dropdown is visible with default', async ({ page }) => {
-    const dirSelect = page.getByTestId('poster-badge-direction-select')
-    await expect(dirSelect).toBeVisible()
-    await expect(dirSelect).toContainText('Default')
+  test('badge direction shows the default', async ({ page }) => {
+    await openTab(page, 'Poster')
+    await expect(page.getByTestId('poster-badge-direction')).toBeVisible()
+    await expect(page.getByTestId('poster-badge-direction-d')).toBeChecked()
   })
 
   test('badge direction persists after change and reload', async ({ page }) => {
-    const dirSelect = page.getByTestId('poster-badge-direction-select')
-    await selectOption(page, dirSelect, 'Vertical')
+    await openTab(page, 'Poster')
+    await page.getByTestId('poster-badge-direction-v').click()
 
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
     await page.reload()
     await expect(page.locator('h1')).toContainText('Settings')
-    await expect(page.getByTestId('poster-badge-direction-select')).toContainText('Vertical')
+    await expect(page.getByTestId('poster-badge-direction-v')).toBeChecked()
   })
 
-  test('new poster position options are available', async ({ page }) => {
-    const posSelect = page.getByTestId('poster-position-select')
-    await posSelect.click()
-
-    for (const label of ['Top Left', 'Top Right', 'Bottom Left', 'Bottom Right']) {
-      await expect(page.getByRole('option', { name: label })).toBeVisible()
+  test('corner poster positions are available', async ({ page }) => {
+    await openTab(page, 'Poster')
+    const picker = page.getByTestId('poster-position')
+    for (const name of ['Top left', 'Top right', 'Bottom left', 'Bottom right']) {
+      await expect(picker.getByRole('radio', { name, exact: true })).toBeVisible()
     }
-
-    // Close the dropdown by pressing Escape
-    await page.keyboard.press('Escape')
   })
 
-  test('label style dropdowns are visible with default official', async ({ page }) => {
-    // Check poster, logo, and backdrop label style selects
-    for (const testId of ['poster-label-style-select', 'logo-label-style-select', 'backdrop-label-style-select']) {
-      const select = page.getByTestId(testId)
-      await expect(select).toBeVisible()
-      await expect(select).toContainText('Official')
+  test('label styles default to official', async ({ page }) => {
+    for (const kind of ['Poster', 'Logo', 'Backdrop']) {
+      await openTab(page, kind)
+      await expect(page.getByTestId(`${kind.toLowerCase()}-label-style-o`)).toBeChecked()
     }
   })
 
   test('label style persists after change and reload', async ({ page }) => {
-    // Change poster label style to Text
-    const labelSelect = page.getByTestId('poster-label-style-select')
-    await selectOption(page, labelSelect, 'Text')
+    await openTab(page, 'Poster')
+    await page.getByTestId('poster-label-style-t').click()
 
     await expect(page.locator('text=Saved')).toBeVisible({ timeout: 5000 })
 
     await page.reload()
     await expect(page.locator('h1')).toContainText('Settings')
-
-    await expect(page.getByTestId('poster-label-style-select')).toContainText('Text')
+    await expect(page.getByTestId('poster-label-style-t')).toBeChecked()
   })
 })

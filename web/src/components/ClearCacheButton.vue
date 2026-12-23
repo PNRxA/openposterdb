@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-withDefaults(defineProps<{ size?: 'sm' | 'default' }>(), { size: 'sm' })
+withDefaults(defineProps<{ size?: 'sm' | 'default' }>(), { size: 'default' })
 const emit = defineEmits<{ cleared: [message: string] }>()
 
 const open = ref(false)
@@ -48,8 +48,8 @@ function openDialog() {
 </script>
 
 <template>
-  <Button variant="outline" :size="size" class="text-destructive hover:text-destructive" @click="openDialog">
-    <Trash2 class="size-4 mr-1" />
+  <Button variant="destructive-outline" :size="size" @click="openDialog">
+    <Trash2 />
     Clear cache
   </Button>
 
@@ -59,7 +59,7 @@ function openDialog() {
         <DialogTitle>Clear cache</DialogTitle>
       </DialogHeader>
       <div class="space-y-4">
-        <p class="text-sm text-muted-foreground">
+        <p class="text-md text-muted-foreground">
           This removes every cached poster, logo, backdrop, and episode — rendered
           images, raw downloads, and in-memory caches. Images are regenerated on the
           next request, so the first load of each title will be slower.
@@ -68,7 +68,7 @@ function openDialog() {
         <div class="flex justify-end gap-2">
           <Button variant="outline" :disabled="loading" @click="open = false">Cancel</Button>
           <Button variant="destructive" :disabled="loading" @click="confirmClear">
-            <Loader2 v-if="loading" class="size-4 animate-spin mr-1" />
+            <Loader2 v-if="loading" class="animate-spin" />
             Clear cache
           </Button>
         </div>

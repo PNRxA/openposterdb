@@ -35,15 +35,15 @@ const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
       data-sidebar="sidebar"
       data-slot="sidebar"
       data-mobile="true"
-      :side="side"
-      class="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
+      :side="mobileSide ?? side"
+      class="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0"
       :style="{
         '--sidebar-width': SIDEBAR_WIDTH_MOBILE,
       }"
     >
       <SheetHeader class="sr-only">
-        <SheetTitle>Sidebar</SheetTitle>
-        <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+        <SheetTitle>Menu</SheetTitle>
+        <SheetDescription>Pages and account</SheetDescription>
       </SheetHeader>
       <div class="flex h-full w-full flex-col">
         <slot />

@@ -43,7 +43,7 @@ async function hasRealKeys(request: any, token: string): Promise<boolean> {
   return res.status() === 200
 }
 
-/** Login as admin and navigate to settings. */
+/** Login as admin and open the Server tab of the settings. */
 async function loginAndGoToSettings(page: any, request: any) {
   await request.post('/api/auth/setup', {
     data: { username: 'admin', password: 'testpassword123' },
@@ -55,16 +55,17 @@ async function loginAndGoToSettings(page: any, request: any) {
   await page.click('button[type="submit"]')
   await expect(page).toHaveURL(/\/admin/)
 
-  await page.click('text=Settings')
-  await expect(page).toHaveURL(/\/admin\/settings/)
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('tab', { name: 'Server' }).click()
+  await expect(page).toHaveURL(/\/admin\/settings\?tab=server/)
 }
 
 test.describe('free API key', () => {
   test('free API key toggle appears on settings page', async ({ page, request }) => {
     await loginAndGoToSettings(page, request)
 
-    await expect(page.locator('text=Free API Key')).toBeVisible()
-    await expect(page.locator('button[role="switch"]')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Free API key' })).toBeVisible()
+    await expect(page.getByTestId('free-api-key')).toBeVisible()
   })
 
   test('free API key toggle defaults to disabled', async ({ page, request }) => {
@@ -72,7 +73,7 @@ test.describe('free API key', () => {
 
     await loginAndGoToSettings(page, request)
 
-    const toggle = page.locator('button[role="switch"]')
+    const toggle = page.getByTestId('free-api-key')
     await expect(toggle).toHaveAttribute('aria-checked', 'false')
   })
 
@@ -81,16 +82,16 @@ test.describe('free API key', () => {
 
     await loginAndGoToSettings(page, request)
 
-    const toggle = page.locator('button[role="switch"]')
+    const toggle = page.getByTestId('free-api-key')
     await toggle.click()
 
-    // Wait for the API call to complete
+    // The switch moves once the API call is complete
     await expect(toggle).toHaveAttribute('aria-checked', 'true')
 
     // Reload and verify
     await page.reload()
     await expect(page.locator('h1')).toContainText('Settings')
-    await expect(page.locator('button[role="switch"]')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('free-api-key')).toHaveAttribute('aria-checked', 'true')
   })
 
   test('login page shows free key card when enabled', async ({ page, request }) => {
@@ -98,7 +99,7 @@ test.describe('free API key', () => {
 
     // Visit login page (not logged in)
     await page.goto('/login')
-    await expect(page.locator('text="Free API Key Available"')).toBeVisible()
+    await expect(page.getByTestId('free-api-key-card')).toBeVisible()
     await expect(page.locator('code').filter({ hasText: /^t0-free-rpdb$/ })).toBeVisible()
   })
 
@@ -106,7 +107,7 @@ test.describe('free API key', () => {
     await setFreeApiKey(request, false)
 
     await page.goto('/login')
-    await expect(page.locator('text=Free API Key Available')).not.toBeVisible()
+    await expect(page.getByTestId('free-api-key-card')).not.toBeVisible()
   })
 
   test('key-login with free API key returns 401', async ({ request }) => {
@@ -139,33 +140,33 @@ test.describe('free API key card', () => {
   test('card is hidden when free key is disabled', async ({ page, request }) => {
     await setFreeApiKey(request, false)
 
-    await page.goto('/')
-    await expect(page.locator('text=Free API Key Available')).not.toBeVisible()
-
     await page.goto('/login')
-    await expect(page.locator('text=Free API Key Available')).not.toBeVisible()
+    await expect(page.locator('#username')).toBeVisible()
+    await expect(page.getByTestId('free-api-key-card')).not.toBeVisible()
   })
 
-  test('card is visible on landing page when enabled', async ({ page, request }) => {
+  test('landing page URLs use the free key only while it is enabled', async ({ page, request }) => {
     await setFreeApiKey(request, true)
-
     await page.goto('/')
-    await expect(page.locator('text="Free API Key Available"')).toBeVisible()
-    await expect(page.locator('code').filter({ hasText: /^t0-free-rpdb$/ })).toBeVisible()
+    await expect(page.getByTestId('builder-url')).toContainText('/t0-free-rpdb/imdb/')
+
+    await setFreeApiKey(request, false)
+    await page.reload()
+    await expect(page.getByTestId('builder-url')).toContainText('/{api_key}/imdb/')
   })
 
   test('card is visible on login page when enabled', async ({ page, request }) => {
     await setFreeApiKey(request, true)
 
     await page.goto('/login')
-    await expect(page.locator('text="Free API Key Available"')).toBeVisible()
+    await expect(page.getByTestId('free-api-key-card')).toBeVisible()
     await expect(page.locator('code').filter({ hasText: /^t0-free-rpdb$/ })).toBeVisible()
   })
 
   test('try it out section is visible with form controls', async ({ page, request }) => {
     await setFreeApiKey(request, true)
 
-    await page.goto('/')
+    await page.goto('/login')
     await expect(page.locator('text=Try it out')).toBeVisible()
 
     // Expand the collapsible section
@@ -184,12 +185,12 @@ test.describe('free API key card', () => {
     // Image size select
     const imageSizeSelect = page.locator('#free-image-size')
     await expect(imageSizeSelect).toBeVisible()
-    await expect(imageSizeSelect).toContainText('Size: default')
+    await expect(imageSizeSelect).toContainText('Default (Medium)')
 
     // Language select
     const langSelect = page.locator('#free-lang')
     await expect(langSelect).toBeVisible()
-    await expect(langSelect).toContainText('Language: any')
+    await expect(langSelect).toContainText('Default')
 
     // ID input pre-filled with Nosferatu
     const idInput = page.locator('#free-id-value')
@@ -203,7 +204,7 @@ test.describe('free API key card', () => {
   test('curl example updates when form values change', async ({ page, request }) => {
     await setFreeApiKey(request, true)
 
-    await page.goto('/')
+    await page.goto('/login')
 
     // Expand the collapsible section
     await page.locator('text=Try it out').click()
@@ -213,7 +214,7 @@ test.describe('free API key card', () => {
     await expect(curlBlock).toContainText('imdb/poster-default/tt0013442.jpg')
 
     // Change ID type to TMDB
-    await selectOption(page, page.locator('#free-id-type'), 'TMDb')
+    await selectOption(page, page.locator('#free-id-type'), 'TMDB')
     await expect(curlBlock).toContainText('tmdb/poster-default/tt0013442.jpg')
 
     // Change image type to logo
@@ -244,7 +245,7 @@ test.describe('free API key card', () => {
       return
     }
 
-    await page.goto('/')
+    await page.goto('/login')
     await page.locator('text=Try it out').click()
 
     // Fill in a known IMDB ID
@@ -268,7 +269,7 @@ test.describe('free API key card', () => {
       return
     }
 
-    await page.goto('/')
+    await page.goto('/login')
     await page.locator('text=Try it out').click()
 
     const idInput = page.locator('#free-id-value')
@@ -292,7 +293,7 @@ test.describe('free API key card', () => {
     await page.goto('/login')
 
     // Scope to the free API key card to avoid matching the login form inputs
-    const card = page.locator('.border-blue-500\\/30')
+    const card = page.getByTestId('free-api-key-card')
     await card.locator('text=Try it out').click()
     const idInput = card.locator('#free-id-value')
     await idInput.clear()
@@ -312,7 +313,7 @@ test.describe('free API key card', () => {
       return
     }
 
-    await page.goto('/')
+    await page.goto('/login')
     await page.locator('text=Try it out').click()
 
     const idInput = page.locator('#free-id-value')
@@ -352,9 +353,9 @@ test.describe('free API key card', () => {
 
     // The card's priority list reflects that order (TMDB first) — proving the
     // async load + seeding ran end-to-end against the real server.
-    await page.goto('/')
+    await page.goto('/login')
     await page.locator('text=Try it out').click()
-    const priorityLabels = page.locator('.border-blue-500\\/30 span.flex-1')
+    const priorityLabels = page.getByTestId('free-api-key-card').locator('span.flex-1')
     await expect(priorityLabels.first()).toHaveText('TMDB')
   })
 
@@ -377,13 +378,13 @@ test.describe('free API key card', () => {
       data: settings,
     })
 
-    await page.goto('/')
+    await page.goto('/login')
     await page.locator('text=Try it out').click()
 
     const curlBlock = page.locator('code:has-text("curl")')
     await expect(curlBlock).not.toContainText('ratings_exclude')
 
-    await page.locator('#free-exclude-rt').click()
+    await page.getByTestId('source-rt').click()
     await expect(curlBlock).toContainText('ratings_exclude=rt')
   })
 })

@@ -12,7 +12,7 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => mockAuthStore,
 }))
 
-import { selfApi } from '@/lib/api'
+import { selfApi, type SaveSettingsPayload } from '@/lib/api'
 
 function makeFetchResponse(status: number, body: unknown = {}) {
   return {
@@ -20,6 +20,54 @@ function makeFetchResponse(status: number, body: unknown = {}) {
     status,
     json: () => Promise.resolve(body),
   }
+}
+
+/** A complete payload; the tests override what they check. */
+const SETTINGS: SaveSettingsPayload = {
+  image_source: 't',
+  lang: 'en',
+  textless: false,
+  ratings_limit: 3,
+  ratings_order: 'imdb,rt,tmdb',
+  ratings_exclude: '',
+  poster_position: 'bc',
+  poster_badge_direction: 'd',
+  poster_badge_split: false,
+  poster_fit: 'native',
+  poster_badge_style: 'h',
+  poster_label_style: 't',
+  poster_badge_size: 'l',
+  poster_badge_shape: 'r',
+  poster_badge_background: 'd',
+  poster_font_size: 'm',
+  logo_ratings_limit: 3,
+  logo_badge_style: 'h',
+  logo_label_style: 't',
+  logo_badge_size: 's',
+  logo_badge_shape: 'r',
+  logo_badge_background: 'd',
+  logo_font_size: 'm',
+  backdrop_ratings_limit: 3,
+  backdrop_position: 'tr',
+  backdrop_badge_direction: 'v',
+  backdrop_edge_inset_x: 0,
+  backdrop_edge_inset_y: 0,
+  backdrop_badge_style: 'v',
+  backdrop_label_style: 't',
+  backdrop_badge_size: 'xl',
+  backdrop_badge_shape: 'r',
+  backdrop_badge_background: 'd',
+  backdrop_font_size: 'm',
+  episode_ratings_limit: 1,
+  episode_position: 'tr',
+  episode_badge_direction: 'v',
+  episode_badge_style: 'v',
+  episode_label_style: 'o',
+  episode_badge_size: 'l',
+  episode_badge_shape: 'r',
+  episode_badge_background: 'd',
+  episode_font_size: 'm',
+  episode_blur: false,
 }
 
 describe('selfApi', () => {
@@ -37,7 +85,7 @@ describe('selfApi', () => {
     await selfApi.getInfo()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me')
     expect(options.headers.get('Authorization')).toBe('Bearer test-jwt-token')
   })
@@ -48,7 +96,7 @@ describe('selfApi', () => {
 
     await selfApi.getSettings()
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me/settings')
   })
 
@@ -56,55 +104,21 @@ describe('selfApi', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200, { ok: true }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await selfApi.updateSettings({
+    const payload: SaveSettingsPayload = {
+      ...SETTINGS,
       image_source: 'f',
       lang: 'de',
       textless: true,
-      ratings_limit: 3,
       ratings_order: 'mal,imdb,trakt',
       ratings_exclude: 'rt',
-      poster_position: 'bc',
-      logo_ratings_limit: 3,
-      backdrop_ratings_limit: 3,
-      poster_badge_style: 'h',
-      logo_badge_style: 'h',
-      backdrop_badge_style: 'v',
-      poster_label_style: 't',
-      logo_label_style: 't',
-      backdrop_label_style: 't',
-      poster_badge_direction: 'd',
-      poster_badge_split: false,
-      poster_badge_size: 'l',
-      logo_badge_size: 's',
-      backdrop_badge_size: 'xl',
-    })
+    }
+    await selfApi.updateSettings(payload)
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me/settings')
     expect(options.method).toBe('PUT')
     expect(options.headers.get('Content-Type')).toBe('application/json')
-    expect(JSON.parse(options.body)).toEqual({
-      image_source: 'f',
-      lang: 'de',
-      textless: true,
-      ratings_limit: 3,
-      ratings_order: 'mal,imdb,trakt',
-      ratings_exclude: 'rt',
-      poster_position: 'bc',
-      logo_ratings_limit: 3,
-      backdrop_ratings_limit: 3,
-      poster_badge_style: 'h',
-      logo_badge_style: 'h',
-      backdrop_badge_style: 'v',
-      poster_label_style: 't',
-      logo_label_style: 't',
-      backdrop_label_style: 't',
-      poster_badge_direction: 'd',
-      poster_badge_split: false,
-      poster_badge_size: 'l',
-      logo_badge_size: 's',
-      backdrop_badge_size: 'xl',
-    })
+    expect(JSON.parse(options.body)).toEqual(payload)
   })
 
   it('resetSettings sends DELETE', async () => {
@@ -113,7 +127,7 @@ describe('selfApi', () => {
 
     await selfApi.resetSettings()
 
-    const [url, options] = fetchMock.mock.calls[0]
+    const [url, options] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me/settings')
     expect(options.method).toBe('DELETE')
   })
@@ -125,7 +139,7 @@ describe('selfApi', () => {
 
     await selfApi.getInfo()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     expect(options.headers.has('Authorization')).toBe(false)
   })
 
@@ -135,7 +149,7 @@ describe('selfApi', () => {
 
     await selfApi.getInfo()
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     // keyRequest does not set credentials: 'include'
     expect(options.credentials).toBeUndefined()
   })
@@ -146,7 +160,7 @@ describe('selfApi', () => {
 
     await selfApi.previewPoster(3, 'imdb,rt', 'r')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('position=r')
   })
 
@@ -156,7 +170,7 @@ describe('selfApi', () => {
 
     await selfApi.previewPoster(3, 'imdb,rt', 'bc', 'h', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -166,7 +180,7 @@ describe('selfApi', () => {
 
     await selfApi.previewPoster(3, 'imdb,rt', 'bc', 'h', 'i', 'v')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('badge_direction=v')
   })
 
@@ -176,7 +190,7 @@ describe('selfApi', () => {
 
     await selfApi.previewLogo(3, 'imdb,rt', 'h', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -186,7 +200,7 @@ describe('selfApi', () => {
 
     await selfApi.previewBackdrop(3, 'imdb,rt', 'v', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -213,7 +227,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt,tmdb')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('/api/key/me/preview/episode')
     expect(url).toContain('ratings_limit=3')
     expect(url).toContain('ratings_order=imdb%2Crt%2Ctmdb')
@@ -225,7 +239,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, 'tr')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('position=tr')
   })
 
@@ -235,7 +249,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, 'tr', 'h')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('badge_direction=h')
   })
 
@@ -245,7 +259,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, undefined, undefined, true)
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('blur=true')
   })
 
@@ -255,7 +269,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt', undefined, undefined, undefined, undefined, undefined, false)
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).not.toContain('blur')
   })
 
@@ -265,7 +279,7 @@ describe('selfApi', () => {
 
     await selfApi.previewEpisode(3, 'imdb,rt', 'v', 'i')
 
-    const [url] = fetchMock.mock.calls[0]
+    const [url] = fetchMock.mock.calls[0]!
     expect(url).toContain('label_style=i')
   })
 
@@ -273,44 +287,16 @@ describe('selfApi', () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200, { ok: true }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await selfApi.updateSettings({
-      image_source: 't',
-      lang: 'en',
-      textless: false,
-      ratings_limit: 3,
-      ratings_order: 'imdb,rt,tmdb',
-      ratings_exclude: '',
-      poster_position: 'bc',
-      logo_ratings_limit: 3,
-      backdrop_ratings_limit: 3,
-      poster_badge_style: 'h',
-      logo_badge_style: 'h',
-      backdrop_badge_style: 'v',
-      poster_label_style: 't',
-      logo_label_style: 't',
-      backdrop_label_style: 't',
-      poster_badge_direction: 'd',
-      poster_badge_split: false,
-      poster_badge_size: 'l',
-      logo_badge_size: 's',
-      backdrop_badge_size: 'xl',
-      episode_ratings_limit: 1,
-      episode_badge_style: 'v',
-      episode_label_style: 'o',
-      episode_badge_size: 'l',
-      episode_position: 'tr',
-      episode_badge_direction: 'v',
-      episode_blur: false,
-    })
+    await selfApi.updateSettings({ ...SETTINGS, episode_ratings_limit: 2, episode_badge_size: 'xl', episode_blur: true })
 
-    const [, options] = fetchMock.mock.calls[0]
+    const [, options] = fetchMock.mock.calls[0]!
     const body = JSON.parse(options.body)
-    expect(body.episode_ratings_limit).toBe(1)
+    expect(body.episode_ratings_limit).toBe(2)
     expect(body.episode_badge_style).toBe('v')
     expect(body.episode_label_style).toBe('o')
-    expect(body.episode_badge_size).toBe('l')
+    expect(body.episode_badge_size).toBe('xl')
     expect(body.episode_position).toBe('tr')
     expect(body.episode_badge_direction).toBe('v')
-    expect(body.episode_blur).toBe(false)
+    expect(body.episode_blur).toBe(true)
   })
 })
