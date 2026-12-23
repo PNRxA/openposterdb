@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use sea_orm::*;
@@ -18,7 +17,7 @@ pub struct MemCacheEntry {
     pub bytes: bytes::Bytes,
     /// Release date stored in `image_meta` for this image. Only used to work out
     /// the CDN `max-age`; kept here so a memory hit needs no database read.
-    pub release_date: Option<Arc<str>>,
+    pub release_date: Option<std::sync::Arc<str>>,
     pub last_checked: Instant,
 }
 
