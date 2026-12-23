@@ -306,6 +306,70 @@ fn load_image_with_limits(bytes: &[u8]) -> Result<image::DynamicImage, AppError>
     image::DynamicImage::from_decoder(decoder).map_err(AppError::Image)
 }
 
+/// Widest a list thumbnail gets. Narrower images keep their own size.
+const THUMBNAIL_MAX_WIDTH: u32 = 360;
+
+/// Shrink a rendered image to thumbnail width, keeping its aspect ratio and
+/// format (PNG with alpha for logos, JPEG otherwise). Never upscales.
+fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) -> Result<Vec<u8>, AppError> {
+    let base = load_image_with_limits(&bytes)?;
+    if base.width() <= THUMBNAIL_MAX_WIDTH {
+        return Ok(bytes);
+    }
+    let scale = THUMBNAIL_MAX_WIDTH as f64 / base.width() as f64;
+    let height = ((base.height() as f64 * scale).round() as u32).max(1);
+    let filter = imageops::FilterType::Lanczos3;
+
+    let mut buf = Vec::new();
+    match kind {
+        cache::ImageType::Logo => {
+            // Resize with premultiplied alpha, or the black hidden in transparent
+            // pixels bleeds into the edges as a dark fringe.
+            let mut img = base.into_rgba8();
+            for p in img.pixels_mut() {
+                let a = p[3] as u32;
+                for c in &mut p.0[..3] {
+                    *c = ((*c as u32 * a + 127) / 255) as u8;
+                }
+            }
+            let mut img = imageops::resize(&img, THUMBNAIL_MAX_WIDTH, height, filter);
+            for p in img.pixels_mut() {
+                let a = p[3] as u32;
+                if a > 0 {
+                    for c in &mut p.0[..3] {
+                        *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                    }
+                }
+            }
+            img.write_with_encoder(image::codecs::png::PngEncoder::new(&mut buf))?;
+        }
+        cache::ImageType::Poster | cache::ImageType::Backdrop | cache::ImageType::Episode => {
+            let img = imageops::resize(&base.into_rgb8(), THUMBNAIL_MAX_WIDTH, height, filter);
+            img.write_with_encoder(JpegEncoder::new_with_quality(&mut buf, quality))?;
+        }
+    }
+    Ok(buf)
+}
+
+/// [`render_thumbnail_sync`] on a blocking thread, under the shared render limit.
+pub async fn generate_thumbnail(
+    bytes: Vec<u8>,
+    kind: cache::ImageType,
+    quality: u8,
+    render_semaphore: Arc<Semaphore>,
+) -> Result<Vec<u8>, AppError> {
+    let permit = render_semaphore.acquire_owned().await
+        .map_err(|_| AppError::Other("render queue closed".into()))?;
+    tokio::task::spawn_blocking(move || {
+        // Held by the job itself: a list view drops requests as it scrolls, and
+        // the work keeps running after its request is gone.
+        let _permit = permit;
+        render_thumbnail_sync(bytes, kind, quality)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+}
+
 /// Standard movie-poster aspect ratio is 2:3 (width:height), so the output
 /// height for a given width is `width * 3 / 2`.
 fn poster_target_height(target_width: u32) -> u32 {

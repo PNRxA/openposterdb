@@ -463,11 +463,13 @@ const POS_BOTTOM_RIGHT: &str = "br";
 
 // --- Image size ---
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ImageSize {
     Small,
     Medium,
     Large,
+    #[serde(alias = "verylarge")]
     VeryLarge,
 }
 
@@ -1988,6 +1990,22 @@ pub async fn list_api_keys(db: &impl ConnectionTrait) -> Result<Vec<api_key::Mod
         .map_err(|e| AppError::DbError(e.to_string()))
 }
 
+/// IDs of the API keys that have their own settings row (i.e. don't just follow
+/// the global defaults).
+pub async fn list_api_key_ids_with_settings(
+    db: &impl ConnectionTrait,
+) -> Result<std::collections::HashSet<i32>, AppError> {
+    use sea_orm::QuerySelect;
+    let ids: Vec<i32> = api_key_settings::Entity::find()
+        .select_only()
+        .column(api_key_settings::Column::ApiKeyId)
+        .into_tuple()
+        .all(db)
+        .await
+        .map_err(|e| AppError::DbError(e.to_string()))?;
+    Ok(ids.into_iter().collect())
+}
+
 pub async fn find_api_key_by_id(
     db: &impl ConnectionTrait,
     id: i32,
@@ -2008,15 +2026,6 @@ pub async fn delete_api_key(db: &impl ConnectionTrait, id: i32) -> Result<(), Ap
 
 // --- Image meta queries ---
 
-pub async fn count_image_meta(db: &impl ConnectionTrait) -> Result<u64, AppError> {
-    use crate::entity::image_meta;
-    use sea_orm::PaginatorTrait;
-    image_meta::Entity::find()
-        .count(db)
-        .await
-        .map_err(|e| AppError::DbError(e.to_string()))
-}
-
 pub async fn count_api_keys(db: &impl ConnectionTrait) -> Result<u64, AppError> {
     use sea_orm::PaginatorTrait;
     api_key::Entity::find()
@@ -2025,18 +2034,134 @@ pub async fn count_api_keys(db: &impl ConnectionTrait) -> Result<u64, AppError> 
         .map_err(|e| AppError::DbError(e.to_string()))
 }
 
+/// Cached-image row counts, overall and per image kind.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ImageMetaCounts {
+    /// Every row, including any whose `image_type` matches no known kind.
+    pub total: u64,
+    pub posters: u64,
+    pub logos: u64,
+    pub backdrops: u64,
+    pub episodes: u64,
+}
+
+/// Count `image_meta` rows per kind in a single pass over the table.
+pub async fn count_image_meta_by_kind(db: &impl ConnectionTrait) -> Result<ImageMetaCounts, AppError> {
+    use crate::cache::ImageType;
+    use crate::entity::image_meta;
+    use sea_orm::{ColumnTrait, QuerySelect};
+
+    let rows: Vec<(String, i64)> = image_meta::Entity::find()
+        .select_only()
+        .column(image_meta::Column::ImageType)
+        .column_as(image_meta::Column::CacheKey.count(), "row_count")
+        .group_by(image_meta::Column::ImageType)
+        .into_tuple()
+        .all(db)
+        .await
+        .map_err(|e| AppError::DbError(e.to_string()))?;
+
+    let count_of = |kind: ImageType| {
+        rows.iter().find(|(t, _)| t == kind.db_value()).map_or(0, |(_, n)| *n as u64)
+    };
+    Ok(ImageMetaCounts {
+        total: rows.iter().map(|(_, n)| *n as u64).sum(),
+        posters: count_of(ImageType::Poster),
+        logos: count_of(ImageType::Logo),
+        backdrops: count_of(ImageType::Backdrop),
+        episodes: count_of(ImageType::Episode),
+    })
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageMetaSort {
+    #[default]
+    Created,
+    Updated,
+    ReleaseDate,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortOrder {
+    Asc,
+    #[default]
+    Desc,
+}
+
+/// Optional narrowing and ordering for [`list_image_meta_by_kind`]. The default
+/// is every row of the kind, newest first.
+#[derive(Debug, Default, Clone)]
+pub struct ImageMetaFilter {
+    /// Literal, case-insensitive substring of the bare title id.
+    pub id_contains: Option<String>,
+    pub id_type: Option<crate::id::IdType>,
+    pub size: Option<ImageSize>,
+    /// Only rows with `updated_at` at or after this Unix timestamp.
+    pub updated_since: Option<i64>,
+    pub sort: ImageMetaSort,
+    pub order: SortOrder,
+}
+
+/// SQL for the bare title id inside a `{id_type}/{id_value}{variant}{suffix}`
+/// cache key: everything between the first `/` and the first `_` (variant) or
+/// `@` (suffix), whichever comes first. The appended `@` covers a key with
+/// neither. Same delimiters as [`crate::cache::title_file_match`].
+const TITLE_ID_SQL: &str = "substr(cache_key, instr(cache_key, '/') + 1, \
+     instr(replace(substr(cache_key, instr(cache_key, '/') + 1), '_', '@') || '@', '@') - 1)";
+
+/// List one page of a kind's `image_meta` rows, plus the total number of rows
+/// matching `filter` across all pages.
 pub async fn list_image_meta_by_kind(
     db: &impl ConnectionTrait,
     image_type: crate::cache::ImageType,
+    filter: &ImageMetaFilter,
     page: u64,
     page_size: u64,
 ) -> Result<(Vec<crate::entity::image_meta::Model>, u64), AppError> {
     use crate::entity::image_meta;
-    use sea_orm::{PaginatorTrait, QueryFilter, QueryOrder, ColumnTrait};
+    use sea_orm::sea_query::{Expr, NullOrdering, SimpleExpr};
+    use sea_orm::{ColumnTrait, IntoSimpleExpr, Order, PaginatorTrait, QueryFilter, QueryOrder};
 
-    let paginator = image_meta::Entity::find()
-        .filter(image_meta::Column::ImageType.eq(image_type.db_value()))
-        .order_by_desc(image_meta::Column::CreatedAt)
+    let mut query = image_meta::Entity::find()
+        .filter(image_meta::Column::ImageType.eq(image_type.db_value()));
+
+    if let Some(q) = &filter.id_contains {
+        // `instr` rather than `LIKE`, so `%` and `_` are ordinary characters.
+        query = query.filter(Expr::cust_with_values(
+            format!("instr(lower({TITLE_ID_SQL}), ?) > 0"),
+            [q.to_ascii_lowercase()],
+        ));
+    }
+    if let Some(id_type) = filter.id_type {
+        query = query.filter(image_meta::Column::CacheKey.starts_with(format!("{}/", id_type.as_str())));
+    }
+    if let Some(size) = filter.size {
+        // The size is always the last segment of the settings suffix, for every
+        // kind and including the default (`.zm`); see
+        // `settings_cache_suffix_with_ratings`. Orphaned keys from before image
+        // sizes existed have no such segment, so they match no size.
+        query = query.filter(image_meta::Column::CacheKey.like(format!("%@%{}", size.cache_suffix())));
+    }
+    if let Some(since) = filter.updated_since {
+        query = query.filter(image_meta::Column::UpdatedAt.gte(since));
+    }
+
+    let sort: SimpleExpr = match filter.sort {
+        ImageMetaSort::Created => image_meta::Column::CreatedAt.into_simple_expr(),
+        ImageMetaSort::Updated => image_meta::Column::UpdatedAt.into_simple_expr(),
+        // TMDB reports an unknown date as "", which sorts with the nulls.
+        ImageMetaSort::ReleaseDate => Expr::cust("nullif(release_date, '')"),
+    };
+    let order = match filter.order {
+        SortOrder::Asc => Order::Asc,
+        SortOrder::Desc => Order::Desc,
+    };
+    let paginator = query
+        .order_by_with_nulls(sort, order, NullOrdering::Last)
+        // Rows written together share a timestamp; break ties so pages stay stable.
+        .order_by_asc(image_meta::Column::CacheKey)
         .paginate(db, page_size);
     let total = paginator.num_items().await.map_err(|e| AppError::DbError(e.to_string()))?;
     let items = paginator

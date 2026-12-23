@@ -1,19 +1,26 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::cache;
 use crate::error::AppError;
+use crate::id::IdType;
+use crate::image::generate;
 use crate::image::serve::{self, LogoBackdropKind};
-use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource, PosterFit};
+use crate::services::db::{self, default_ratings_limit, default_logo_backdrop_ratings_limit, default_ratings_order, BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, ImageMetaFilter, ImageMetaSort, ImageSize, LabelStyle, BadgePosition, ImageSource, PosterFit, SortOrder};
 use crate::AppState;
 
 #[derive(Serialize)]
 pub struct StatsResponse {
     pub total_images: u64,
+    pub total_posters: u64,
+    pub total_logos: u64,
+    pub total_backdrops: u64,
+    pub total_episodes: u64,
     pub total_api_keys: u64,
     pub mem_cache_entries: u64,
     pub id_cache_entries: u64,
@@ -22,7 +29,7 @@ pub struct StatsResponse {
 }
 
 pub async fn stats(State(state): State<Arc<AppState>>) -> Result<Json<StatsResponse>, AppError> {
-    let total_images = db::count_image_meta(&state.db).await?;
+    let images = db::count_image_meta_by_kind(&state.db).await?;
     let total_api_keys = db::count_api_keys(&state.db).await?;
 
     let mem_cache_entries = state.image_mem_cache.entry_count();
@@ -31,7 +38,11 @@ pub async fn stats(State(state): State<Arc<AppState>>) -> Result<Json<StatsRespo
     let image_mem_cache_mb = state.image_mem_cache.weighted_size() / (1024 * 1024);
 
     Ok(Json(StatsResponse {
-        total_images,
+        total_images: images.total,
+        total_posters: images.posters,
+        total_logos: images.logos,
+        total_backdrops: images.backdrops,
+        total_episodes: images.episodes,
         total_api_keys,
         mem_cache_entries,
         id_cache_entries,
@@ -46,6 +57,43 @@ pub struct ListImagesQuery {
     pub page: u64,
     #[serde(default = "default_page_size")]
     pub page_size: u64,
+    /// Substring of the title id (not the id type or the settings suffix).
+    pub q: Option<String>,
+    pub id_type: Option<IdType>,
+    pub size: Option<ImageSize>,
+    /// Only images updated within this many days: 1, 7, 30 or 90.
+    pub updated_within: Option<u32>,
+    #[serde(default)]
+    pub sort: ImageMetaSort,
+    #[serde(default)]
+    pub order: SortOrder,
+}
+
+const MAX_LIST_QUERY_CHARS: usize = 64;
+const UPDATED_WITHIN_DAYS: [u32; 4] = [1, 7, 30, 90];
+
+impl ListImagesQuery {
+    fn filter(&self) -> Result<ImageMetaFilter, AppError> {
+        let id_contains = self.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+        if id_contains.is_some_and(|q| q.chars().count() > MAX_LIST_QUERY_CHARS) {
+            return Err(AppError::BadRequest(format!("q must be at most {MAX_LIST_QUERY_CHARS} characters")));
+        }
+        let updated_since = match self.updated_within {
+            None => None,
+            Some(days) if UPDATED_WITHIN_DAYS.contains(&days) => {
+                Some(chrono::Utc::now().timestamp() - i64::from(days) * 86_400)
+            }
+            Some(_) => return Err(AppError::BadRequest("updated_within must be 1, 7, 30 or 90".into())),
+        };
+        Ok(ImageMetaFilter {
+            id_contains: id_contains.map(str::to_string),
+            id_type: self.id_type,
+            size: self.size,
+            updated_since,
+            sort: self.sort,
+            order: self.order,
+        })
+    }
 }
 
 fn default_page() -> u64 {
@@ -76,10 +124,11 @@ async fn list_images(
     query: &ListImagesQuery,
     image_type: cache::ImageType,
 ) -> Result<Json<ListImagesResponse>, AppError> {
-    let page = query.page.max(1);
     let page_size = query.page_size.clamp(1, 100);
+    // SQLite offsets are signed 64-bit integers.
+    let page = query.page.clamp(1, i64::MAX as u64 / page_size);
 
-    let (items, total) = db::list_image_meta_by_kind(&state.db, image_type, page, page_size).await?;
+    let (items, total) = db::list_image_meta_by_kind(&state.db, image_type, &query.filter()?, page, page_size).await?;
 
     let items = items
         .into_iter()
@@ -94,6 +143,13 @@ async fn list_images(
     Ok(Json(ListImagesResponse { items, total, page, page_size }))
 }
 
+#[derive(Deserialize)]
+pub struct ImageQuery {
+    /// Return a small rendition for list views instead of the full image.
+    #[serde(default)]
+    pub thumb: bool,
+}
+
 pub async fn list_posters(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ListImagesQuery>,
@@ -104,8 +160,9 @@ pub async fn list_posters(
 pub async fn poster_image(
     State(state): State<Arc<AppState>>,
     Path((id_type, id_value)): Path<(String, String)>,
+    Query(query): Query<ImageQuery>,
 ) -> Result<Response, AppError> {
-    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Poster, "image/jpeg").await
+    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Poster, query.thumb).await
 }
 
 #[derive(Serialize)]
@@ -428,8 +485,9 @@ pub async fn list_logos(
 pub async fn logo_image(
     State(state): State<Arc<AppState>>,
     Path((id_type, id_value)): Path<(String, String)>,
+    Query(query): Query<ImageQuery>,
 ) -> Result<Response, AppError> {
-    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Logo, "image/png").await
+    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Logo, query.thumb).await
 }
 
 pub async fn fetch_logo(
@@ -451,8 +509,9 @@ pub async fn list_backdrops(
 pub async fn backdrop_image(
     State(state): State<Arc<AppState>>,
     Path((id_type, id_value)): Path<(String, String)>,
+    Query(query): Query<ImageQuery>,
 ) -> Result<Response, AppError> {
-    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Backdrop, "image/jpeg").await
+    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Backdrop, query.thumb).await
 }
 
 pub async fn fetch_backdrop(
@@ -474,8 +533,9 @@ pub async fn list_episodes(
 pub async fn episode_image(
     State(state): State<Arc<AppState>>,
     Path((id_type, id_value)): Path<(String, String)>,
+    Query(query): Query<ImageQuery>,
 ) -> Result<Response, AppError> {
-    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Episode, "image/jpeg").await
+    image_from_cache_key(&state, &id_type, &id_value, cache::ImageType::Episode, query.thumb).await
 }
 
 pub async fn fetch_episode(
@@ -505,7 +565,7 @@ async fn image_from_cache_key(
     id_type: &str,
     id_value: &str,
     image_type: cache::ImageType,
-    content_type: &str,
+    thumb: bool,
 ) -> Result<Response, AppError> {
     crate::id::IdType::parse(id_type)?;
 
@@ -538,9 +598,35 @@ async fn image_from_cache_key(
         }
     })?;
 
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, content_type.to_string())],
+    let content_type = image_type.content_type();
+    if !thumb {
+        return Ok(([(header::CONTENT_TYPE, content_type)], bytes).into_response());
+    }
+
+    let thumb = generate::generate_thumbnail(
         bytes,
+        image_type,
+        state.config.image_quality,
+        state.render_semaphore.clone(),
+    )
+    .await
+    .map_err(|e| match e {
+        // An undecodable file is as good as absent: same 404 as a missing one.
+        AppError::Image(e) => {
+            tracing::warn!(error = %e, path = %canonical_path.display(), "cached image could not be decoded");
+            AppError::IdNotFound(format!("Image not found: {id_type}/{id_value}"))
+        }
+        other => other,
+    })?;
+
+    // `no-cache`: a purge and refetch reuses the same URL, so a thumbnail held by
+    // the browser must never be shown without asking again.
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "private, no-cache"),
+        ],
+        thumb,
     ).into_response())
 }
 
@@ -566,7 +652,7 @@ async fn fetch_logo_backdrop_image(
     let (bytes, _) = serve::handle_logo_backdrop_inner(state, id_type, id_value, &settings, lb_kind, None).await?;
 
     Ok((
-        [(axum::http::header::CONTENT_TYPE, content_type)],
+        [(header::CONTENT_TYPE, content_type)],
         bytes,
     ).into_response())
 }
