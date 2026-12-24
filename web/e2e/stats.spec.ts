@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test'
 const zero = { requests: 0, hits: 0, renders: 0, redirects: 0, client_errors: 0, server_errors: 0, background_renders: 0 }
 
 /** Made-up usage, as the test server may not have counted anything yet. */
-async function mockUsage(page: Page) {
+async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {}) {
   const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
   await page.route('**/api/admin/stats/usage?*', (route) => {
     const range = new URL(route.request().url()).searchParams.get('range')!
@@ -12,6 +12,7 @@ async function mockUsage(page: Page) {
     const totals = Object.fromEntries(Object.entries(day).map(([key, value]) => [key, value * days]))
     return route.fulfill({
       json: {
+        ...mode,
         range,
         bucket_secs: 86400,
         tracking_since: today - 365 * 86400,
@@ -142,6 +143,24 @@ test.describe('stats', () => {
       labels.slice(1).forEach((label, i) => expect(label.left).toBeGreaterThan(labels[i]!.right))
     })
   }
+
+  test('words the figures for a server that leaves caching to a CDN', async ({ page }) => {
+    await mockUsage(page, { external_cache_only: true })
+    await page.route('**/api/admin/stats/cache', async (route) => {
+      const response = await route.fetch()
+      const by_kind = { poster: 3, logo: 0, backdrop: 0, episode: 0 }
+      await route.fulfill({ json: { ...(await response.json()), by_kind, external_cache_only: true } })
+    })
+    await page.setViewportSize({ width: 375, height: 800 })
+    await page.goto('/admin/stats')
+    await expect(page.getByTestId('figure-hit-rate')).toContainText('Server memory only, without CDN hits')
+    await expect(page.getByRole('list', { name: 'Legend' }).first()).toContainText('From memory')
+    await expect(page.getByRole('heading', { name: 'Images on record', level: 2 })).toBeVisible()
+    await expect(page.getByTestId('generated-at')).toContainText('whether or not the CDN still has them')
+    await expect(page.getByRole('heading', { name: 'First rendered' })).toBeVisible()
+    await expect(page.getByText(/from cache|still in the cache/i)).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+  })
 
   test('fits a phone', async ({ page }) => {
     await mockUsage(page)

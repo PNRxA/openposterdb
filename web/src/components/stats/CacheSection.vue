@@ -14,6 +14,7 @@ import StaleNotice from './StaleNotice.vue'
 import type { ChartPoint } from './chart'
 import { clock, longDay, percent, shortDay } from './format'
 import { badgeStyleLabel, idTypeLabel, imageSourceLabel, languageLabel, ratingSourceLabel, sizeLabel } from './labels'
+import { wordingFor } from './wording'
 
 const { data, isPending, isError, isFetching, refetch } = useQuery<CacheStats>({
   // The server answers from memory for minutes, so asking on every focus is no use.
@@ -26,6 +27,8 @@ const { data, isPending, isError, isFetching, refetch } = useQuery<CacheStats>({
   },
 })
 defineExpose({ refetch })
+
+const wording = computed(() => wordingFor(data.value))
 
 const kinds = Object.keys(KINDS) as ImageKind[]
 const total = computed(() => kinds.reduce((sum, kind) => sum + (data.value?.by_kind[kind] ?? 0), 0))
@@ -141,8 +144,9 @@ const apiKeys = computed(() => {
 <template>
   <section aria-labelledby="cache-heading">
     <div class="flex min-h-8.5 flex-wrap items-baseline gap-x-2.5 pb-3">
-      <h2 id="cache-heading" class="text-lg font-bold tracking-[-0.01em]">Cache</h2>
+      <h2 id="cache-heading" class="text-lg font-bold tracking-[-0.01em]">{{ wording.cacheTitle }}</h2>
       <p v-if="data" class="text-sm text-muted-foreground" data-testid="generated-at">
+        <template v-if="wording.cacheNote">{{ wording.cacheNote }}{{ ' ' }}</template>
         As of {{ clock(new Date(data.generated_at * 1000)) }}, updated at most every 5 minutes
       </p>
     </div>
@@ -166,26 +170,26 @@ const apiKeys = computed(() => {
         <FigureRow :figures="figures" class="mb-6" />
         <div class="mb-7 grid gap-x-10 gap-y-7 lg:grid-cols-2">
           <ChartPanel
-            title="First cached"
-            note="Images still in the cache, by UTC day"
+            :title="wording.firstTitle"
+            :note="wording.firstNote"
             :series="IMAGES"
             :points="firstCached"
             :max="dailyMax"
             point-name="Day"
-            empty-text="No cached image was first made in the last 30 days."
+            :empty-text="wording.firstEmpty"
           />
           <ChartPanel
-            title="Last rendered"
-            note="Images still in the cache, by UTC day. Not a count of all renders."
+            :title="wording.lastTitle"
+            :note="wording.lastNote"
             :series="IMAGES"
             :points="lastRendered"
             :max="dailyMax"
             point-name="Day"
-            empty-text="No cached image was rendered in the last 30 days."
+            :empty-text="wording.lastEmpty"
           />
         </div>
       </template>
-      <ListNotice v-else title="No images cached yet.">They are counted here once they have been requested.</ListNotice>
+      <ListNotice v-else :title="wording.noImagesTitle">{{ wording.noImagesText }}</ListNotice>
 
       <div class="grid gap-x-10 gap-y-7 md:grid-cols-2 xl:grid-cols-3">
         <template v-if="total">
@@ -199,7 +203,7 @@ const apiKeys = computed(() => {
             :other-detail="list.otherDetail"
             empty-text="Not known for any image."
           />
-          <BarList title="Titles with most variants" note="Cached images per title" :items="topTitles" :limit="5" top-list mono empty-text="No titles yet." />
+          <BarList title="Titles with most variants" :note="wording.variantsNote" :items="topTitles" :limit="5" top-list mono empty-text="No titles yet." />
         </template>
         <ChartPanel
           v-if="total || decades.length"

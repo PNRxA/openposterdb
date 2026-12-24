@@ -19,13 +19,15 @@ export const pointTotal = (point: ChartPoint) => point.values.reduce((sum, value
 
 /** How a request can end, in stacking order. */
 const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
-  { key: 'hits', label: 'From cache', color: 'var(--chart-1)' },
+  { key: 'hits', label: 'Hits', color: 'var(--chart-1)' },
   { key: 'renders', label: 'Rendered', color: 'var(--chart-2)' },
   { key: 'redirects', label: 'Redirects', color: 'var(--chart-3)' },
   { key: 'client_errors', label: 'Client errors', color: 'var(--chart-4)' },
   { key: 'server_errors', label: 'Server errors', color: 'var(--chart-5)' },
 ]
-export const OUTCOME_SERIES: ChartSeries[] = OUTCOMES
+/** What hits are called depends on where the server keeps its images. */
+export const outcomeSeries = (hits: string): ChartSeries[] =>
+  OUTCOMES.map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
 export const outcomeValues = (counts: RequestCounts) => OUTCOMES.map(({ key }) => counts[key])
 
 /**

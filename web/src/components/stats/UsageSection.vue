@@ -12,9 +12,10 @@ import ChartPanel from './ChartPanel.vue'
 import FigureRow from './FigureRow.vue'
 import PanelSkeleton from './PanelSkeleton.vue'
 import StaleNotice from './StaleNotice.vue'
-import { OUTCOME_SERIES, outcomeValues, type ChartPoint } from './chart'
+import { outcomeSeries, outcomeValues, type ChartPoint } from './chart'
 import { clock, dayAndClock, hitRate, longDay, percent, shortDay } from './format'
 import { serviceLabel } from './labels'
+import { wordingFor } from './wording'
 
 const range = defineModel<UsageRange>('range', { required: true })
 
@@ -38,6 +39,9 @@ const { data, isPending, isError, isFetching, isPlaceholderData, refetch } = use
   refetchInterval: (query) => (query.state.data?.tracking_since === null ? 30_000 : false),
 })
 defineExpose({ refetch })
+
+const wording = computed(() => wordingFor(data.value))
+const series = computed(() => outcomeSeries(wording.value.hits))
 
 const hourly = computed(() => (data.value?.bucket_secs ?? 0) < 86400)
 
@@ -74,7 +78,7 @@ const figures = computed(() => {
       value: n(totals.requests),
       detail: totals.redirects ? `${n(totals.redirects)} of them redirects` : undefined,
     },
-    { key: 'hit-rate', label: 'Hit rate', value: hitRate(totals), detail: 'Images served from cache' },
+    { key: 'hit-rate', label: 'Hit rate', value: hitRate(totals), detail: wording.value.hitRateDetail },
     {
       key: 'renders',
       label: 'Renders',
@@ -100,7 +104,7 @@ const kinds = computed(() => {
       title: KINDS[kind].title,
       values: outcomeValues(byKind[kind]),
     })),
-    details: list.map((kind) => `${hitRate(byKind[kind])} hit rate`),
+    details: list.map((kind) => `${hitRate(byKind[kind])} ${wording.value.kindHitRate}`),
   }
 })
 
@@ -168,7 +172,7 @@ const apiKeys = computed(
           class="lg:col-span-2 xl:col-span-3"
           title="Requests over time"
           :note="hourly ? 'Per hour, in your time zone' : 'Per day, in UTC'"
-          :series="OUTCOME_SERIES"
+          :series="series"
           :points="points"
           :point-name="hourly ? 'Hour' : 'Day'"
           empty-text="No requests in this period."
@@ -176,7 +180,7 @@ const apiKeys = computed(
         <ChartPanel
           class="lg:max-xl:col-span-2"
           title="Requests by image type"
-          :series="OUTCOME_SERIES"
+          :series="series"
           :points="kinds.points"
           :row-details="kinds.details"
           point-name="Type"

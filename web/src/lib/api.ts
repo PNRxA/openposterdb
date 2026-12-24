@@ -126,9 +126,11 @@ export interface ValueCount {
 
 /** `GET /api/admin/stats/cache`. The server keeps the figures for about 5 minutes. */
 export interface CacheStats {
+  /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
+  external_cache_only?: boolean
   generated_at: number
   by_kind: Record<ImageKind, number>
-  /** The last 30 days, oldest first. Only counts images that are still cached. */
+  /** The last 30 days, oldest first. Only counts images that are still cached, or on record. */
   daily: { date: string; first_cached: number; last_rendered: number }[]
   breakdowns: Record<'id_type' | 'image_size' | 'language' | 'badge_style' | 'image_source', ValueCount[]>
   /** Images whose key doesn't record all settings. Of the breakdowns, only `id_type` has them. */
@@ -158,6 +160,8 @@ export interface RequestCounts {
 
 /** `GET /api/admin/stats/usage`. */
 export interface UsageStats {
+  /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
+  external_cache_only?: boolean
   range: UsageRange
   /** An hour or a UTC day. */
   bucket_secs: number

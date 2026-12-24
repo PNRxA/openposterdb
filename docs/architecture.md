@@ -298,6 +298,8 @@ Counting only touches memory. The counts are added to the database once a minute
 
 The figures about the cache are worked out from `image_meta` and `available_ratings` when they are requested, and kept for 5 minutes. After a purge they can therefore be out of date until then. The rows are read through indexes in pages of 2,000, so requests can use the database in between, and nothing is held in memory but the counts.
 
+With `EXTERNAL_CACHE_ONLY`, `image_meta` lists the images that the server has made, not what the CDN still has, and hits are only those from the server's memory. The **Stats** page words its figures accordingly.
+
 - Settings are read from the [cache keys](#cache-key-format). Keys from older versions that don't record all settings only count by ID type
 - The number of images per day covers the images that are still cached, by when they were first cached and last rendered
 - Decades and rating sources come from `available_ratings`, which has a row per title and ID form. A title requested by both its IMDb and its TMDB ID counts twice, and one only ever rendered without ratings doesn't count

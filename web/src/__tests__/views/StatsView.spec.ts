@@ -290,6 +290,68 @@ describe('StatsView', () => {
     expect(panel('Titles by release decade').text()).toContain('Titles looked up so far')
   })
 
+  describe('texts for where images are kept', () => {
+    const shown = () => wrapper.text().replace(/\s+/g, ' ')
+    const FILES = ['Images served from cache', 'From cache', 'First cached', 'Images still in the cache, by UTC day', 'Cached images per title']
+    const MEMORY = [
+      'Server memory only, without CDN hits', 'From memory', '90% memory hit rate', 'Images on record',
+      'Images this server has made, whether or not the CDN still has them. As of', 'First rendered',
+      'Images on record, by UTC day', 'Images on record per title',
+    ]
+
+    it.each([[undefined], [false]])('speaks of the cache when external_cache_only is %s', async (external_cache_only) => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { external_cache_only })))
+      mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ external_cache_only })))
+      await mountView()
+      for (const text of FILES) expect(shown()).toContain(text)
+      for (const text of MEMORY) expect(shown()).not.toContain(text)
+      expect(wrapper.findAll('h2').map((h) => h.text())).toEqual(['Usage', 'Cache'])
+      expect(wrapper.get('[data-testid="generated-at"]').text()).toMatch(/^As of /)
+      expect(panel('Requests by image type').text()).toContain('90% hit rate')
+    })
+
+    it('speaks of memory and records with external_cache_only', async () => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { external_cache_only: true })))
+      mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ external_cache_only: true })))
+      await mountView()
+      for (const text of MEMORY) expect(shown()).toContain(text)
+      expect(shown()).not.toMatch(/cached?\b/i)
+      expect(wrapper.findAll('h2').map((h) => h.text())).toEqual(['Usage', 'Images on record'])
+
+      const chart = panel('Requests over time')
+      await chart.get('[data-testid="plot"]').trigger('keydown', { key: 'End' })
+      expect(chart.get('[data-testid="chart-tooltip"]').text()).toContain('From memory')
+      expect(chart.get('[aria-live]').text()).toContain('From memory 900')
+      await chart.get('button').trigger('click')
+      expect(chart.findAll('thead th').map((th) => th.text())).toContain('From memory')
+      expect(wrapper.html()).not.toMatch(/From cache|First cached/i)
+    })
+
+    it.each([
+      [false, 'No images cached yet.', 'once they have been requested', 'No cached image was first made', 'No cached image was rendered'],
+      [true, 'No images on record yet.', 'once this server has made them', 'No image on record was first rendered', 'No image on record was rendered'],
+    ])('has empty texts to match when external_cache_only is %s', async (external_cache_only, title, text, first, last) => {
+      mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ ...EMPTY_CACHE, external_cache_only })))
+      await mountView()
+      expect(shown()).toContain(title)
+      expect(shown()).toContain(text)
+      wrapper.unmount()
+
+      const daily = [{ date: '2026-12-24', first_cached: 0, last_rendered: 0 }]
+      mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ daily, external_cache_only })))
+      await mountView()
+      expect(shown()).toContain(first)
+      expect(shown()).toContain(last)
+    })
+
+    it('decides per section', async () => {
+      mockAdminApi.getUsageStats.mockResolvedValue(failed)
+      mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ external_cache_only: true })))
+      await mountView()
+      expect(shown()).toContain('Images on record per title')
+    })
+  })
+
   it('fails and retries each section on its own', async () => {
     mockAdminApi.getUsageStats.mockResolvedValue(failed)
     await mountView()

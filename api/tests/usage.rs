@@ -616,6 +616,24 @@ async fn endpoint_needs_an_admin_and_a_known_range() {
 }
 
 #[tokio::test]
+async fn both_endpoints_say_whether_images_are_only_in_memory() {
+    for external_cache_only in [false, true] {
+        let options = common::TestAppOptions { external_cache_only, ..Default::default() };
+        let (app, _state) = common::setup_test_app_with_options(options).await;
+        let token = common::setup_admin(&app).await;
+        for (uri, field) in [("/api/admin/stats/usage", "totals"), ("/api/admin/stats/cache", "by_kind")] {
+            // The second answer of the cache figures is the one kept in memory.
+            for _ in 0..2 {
+                let (status, body) = get(&app, uri, Some(&token)).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(body["external_cache_only"], external_cache_only, "{uri}");
+                assert!(body[field].is_object(), "the figures are beside it, not nested");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_empty_history_is_all_zeros() {
     let (app, _state) = common::setup_test_app().await;
     let token = common::setup_admin(&app).await;
@@ -634,7 +652,7 @@ async fn an_empty_history_is_all_zeros() {
         assert_eq!(
             body,
             json!({
-                "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
+                "external_cache_only": false, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros},
                 "upstream": [], "api_keys": []
             })
