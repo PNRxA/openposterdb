@@ -435,7 +435,7 @@ async fn check_background_refresh(ratings_known: bool) {
             s.delete_rows().await;
             s.make_stale("poster", &key(id, variant));
             if !ratings_known {
-                db::delete_all_available_ratings(&s.state.db).await.unwrap();
+                db::delete_all_available_ratings(&s.state.db, i64::MAX).await.unwrap();
                 s.state.available_ratings_cache.invalidate_all();
             }
 

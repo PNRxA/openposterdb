@@ -192,14 +192,14 @@ describe('api', () => {
     expect(url).toBe('/api/admin/posters/tmdb/550/fetch')
   })
 
-  it('adminApi.purgeAll calls POST /api/admin/cache/purge', async () => {
+  it.each([true, false])('adminApi.purgeAll says whether to clear the ratings index (%s)', async (ratingsIndex) => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await adminApi.purgeAll()
+    await adminApi.purgeAll(ratingsIndex)
 
     const [url, options] = fetchMock.mock.calls[0]!
-    expect(url).toBe('/api/admin/cache/purge')
+    expect(url).toBe(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`)
     expect(options.method).toBe('POST')
   })
 
