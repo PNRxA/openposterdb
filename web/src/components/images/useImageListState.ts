@@ -13,6 +13,7 @@ export const UPDATED_WITHIN = [1, 7, 30, 90] as const
 export const SORTS = ['updated', 'created'] as const
 
 export type IdType = (typeof ID_TYPES)[number]
+export const ID_TYPE_LABELS: Record<IdType, string> = { imdb: 'IMDb', tmdb: 'TMDb', tvdb: 'TVDB' }
 export type UpdatedWithin = (typeof UPDATED_WITHIN)[number]
 export type SortField = (typeof SORTS)[number]
 export type SortOrder = 'asc' | 'desc'

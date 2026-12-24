@@ -75,6 +75,7 @@ Exposing OpenPosterDB to external users? Put it behind a reverse proxy with TLS,
 - **ID resolution** — Accepts IMDb, TMDB, or TVDB IDs
 - **Multi-layer caching** — In-memory (moka), filesystem, and SQLite metadata with background refresh and request coalescing
 - **Admin UI** — Vue 3 web panel for API key management, poster settings, global configuration, and cache purging
+- **Usage statistics** — Requests, cache hits, renders, and upstream API calls over the last 90 days, plus a breakdown of the cached images. Counting starts when you upgrade to a version that has it, and requests answered by a CDN aren't included
 - **Auth** — Argon2 password hashing, JWT access tokens, rotating refresh tokens, API key access for poster endpoints
 
 ## Documentation

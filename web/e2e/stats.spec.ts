@@ -1,0 +1,114 @@
+import { test, expect, type Page } from '@playwright/test'
+
+const zero = { requests: 0, hits: 0, renders: 0, redirects: 0, client_errors: 0, server_errors: 0, background_renders: 0 }
+
+/** Made-up usage, as the test server may not have counted anything yet. */
+async function mockUsage(page: Page) {
+  const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
+  await page.route('**/api/admin/stats/usage?*', (route) => {
+    const range = new URL(route.request().url()).searchParams.get('range')!
+    const days = range === '30d' ? 30 : 7
+    const day = { ...zero, requests: 100, hits: 60, renders: 20, redirects: 15, client_errors: 4, server_errors: 1 }
+    const totals = Object.fromEntries(Object.entries(day).map(([key, value]) => [key, value * days]))
+    return route.fulfill({
+      json: {
+        range,
+        bucket_secs: 86400,
+        tracking_since: today - 365 * 86400,
+        totals,
+        buckets: Array.from({ length: days }, (_, i) => ({ start: today - (days - 1 - i) * 86400, ...day })),
+        by_kind: { poster: totals, logo: zero, backdrop: zero, episode: zero },
+        upstream: [{ service: 'tmdb', calls: 200, errors: 10 }],
+        api_keys: [{ id: 0, name: 'Free key', requests: 50 }],
+      },
+    })
+  })
+}
+
+test.describe('stats', () => {
+  test.beforeEach(async ({ page, request }) => {
+    await request.post('/api/auth/setup', {
+      data: { username: 'admin', password: 'testpassword123' },
+    })
+
+    await page.goto('/login')
+    await page.fill('#username', 'admin')
+    await page.fill('#password', 'testpassword123')
+    await page.click('button[type="submit"]')
+    await expect(page).toHaveURL(/\/admin/)
+  })
+
+  test('loads both sections from the server', async ({ page }) => {
+    const usage = page.waitForResponse('**/api/admin/stats/usage?range=7d')
+    const cache = page.waitForResponse('**/api/admin/stats/cache')
+    await page.getByRole('link', { name: 'Stats', exact: true }).click()
+    await expect(page).toHaveURL(/\/admin\/stats$/)
+    expect((await usage).ok()).toBe(true)
+    expect((await cache).ok()).toBe(true)
+    await expect(page.getByRole('heading', { name: 'Stats', level: 1 })).toBeVisible()
+    // Either there are figures, or the page says why there are none.
+    await expect(page.getByTestId('usage').or(page.getByText('No requests counted yet.'))).toBeVisible()
+    await expect(page.getByTestId('generated-at')).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+
+  test('changes the range and keeps it on reload', async ({ page }) => {
+    await mockUsage(page)
+    await page.goto('/admin/stats')
+    const requests = page.getByTestId('figure-requests')
+    await expect(requests).toContainText('700')
+    await expect(page.getByTestId('figure-hit-rate')).toContainText('75%')
+
+    await page.getByRole('radio', { name: 'Last 30 days' }).click()
+    await expect(requests).toContainText('3,000')
+    await expect(page).toHaveURL(/\?range=30d$/)
+    await page.reload()
+    await expect(requests).toContainText('3,000')
+  })
+
+  test('charts can be read with the pointer, the keyboard and as a table', async ({ page }) => {
+    await mockUsage(page)
+    await page.goto('/admin/stats')
+    const chart = page.getByRole('group', { name: 'Requests over time' }).first()
+    const tooltip = chart.getByTestId('chart-tooltip')
+
+    await chart.getByTestId('columns').hover()
+    await expect(tooltip).toContainText('Dec 21')
+    await expect(tooltip).toContainText('100')
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toBeHidden()
+
+    await chart.getByTestId('plot').press('End')
+    await expect(tooltip).toContainText('Dec 24')
+    await page.keyboard.press('ArrowLeft')
+    await expect(tooltip).toContainText('Dec 23')
+
+    await chart.getByRole('button', { name: 'Show requests over time as a table' }).click()
+    await expect(chart.getByRole('row')).toHaveCount(8)
+  })
+
+  test('one section can fail and recover without the other', async ({ page }) => {
+    // The page retries by itself first.
+    test.slow()
+    await mockUsage(page)
+    await page.route('**/api/admin/stats/cache', (route) => route.fulfill({ status: 500 }))
+    await page.goto('/admin/stats')
+    await expect(page.getByTestId('figure-requests')).toContainText('700')
+    const alert = page.getByRole('alert').filter({ hasText: 'Could not load the cache figures.' })
+    await expect(alert).toBeVisible({ timeout: 20_000 })
+
+    await page.unroute('**/api/admin/stats/cache')
+    await alert.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByTestId('generated-at')).toBeVisible()
+    await expect(alert).toBeHidden()
+  })
+
+  test('fits a phone', async ({ page }) => {
+    await mockUsage(page)
+    await page.setViewportSize({ width: 375, height: 800 })
+    await page.goto('/admin/stats')
+    await expect(page.getByTestId('figure-requests')).toContainText('700')
+    await expect(page.getByTestId('generated-at')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+  })
+})

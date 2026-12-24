@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use crate::error::AppError;
 use crate::services::retry::{self, TRAKT_RETRY};
+use crate::services::usage::CountedClient;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct TraktClient {
     client_id: Arc<Zeroizing<String>>,
-    http: reqwest::Client,
+    http: CountedClient,
 }
 
 #[derive(Debug, Deserialize)]
@@ -18,10 +19,10 @@ pub struct TraktRatingsResponse {
 }
 
 impl TraktClient {
-    pub fn new(client_id: String, http: reqwest::Client) -> Self {
+    pub fn new(client_id: String, http: impl Into<CountedClient>) -> Self {
         Self {
             client_id: Arc::new(Zeroizing::new(client_id)),
-            http,
+            http: http.into(),
         }
     }
 
@@ -41,7 +42,7 @@ impl TraktClient {
     /// (the title/episode simply isn't catalogued), which is an expected,
     /// non-error outcome — only genuine failures surface as `Err`.
     async fn get_rating(&self, url: &str) -> Result<Option<TraktRatingsResponse>, AppError> {
-        let resp = retry::send_with_retry(&TRAKT_RETRY, || self.request(url).send()).await?;
+        let resp = retry::send_with_retry(&self.http.usage, &TRAKT_RETRY, || self.request(url).send()).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }

@@ -91,6 +91,8 @@ pub enum ImageType {
 }
 
 impl ImageType {
+    pub const ALL: [ImageType; 4] = [ImageType::Poster, ImageType::Logo, ImageType::Backdrop, ImageType::Episode];
+
     pub fn subdir(self) -> &'static str {
         match self {
             ImageType::Poster => "posters",

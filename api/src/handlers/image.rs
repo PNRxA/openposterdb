@@ -1,5 +1,6 @@
-use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{MatchedPath, Path, Query, Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use crate::error::AppError;
 use crate::handlers::auth::hash_api_key;
 use crate::image::{cdn, serve};
 use crate::services::db;
+use crate::services::usage::{Outcome, FREE_KEY_ID};
 use crate::services::db::{
     BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource,
     PosterFit, RenderSettings,
@@ -16,6 +18,39 @@ use crate::services::db::{
 use crate::AppState;
 
 pub const FREE_API_KEY: &str = "t0-free-rpdb";
+
+/// Response extension: the image was made for this request (see [`serve::Served`]).
+#[derive(Clone, Copy)]
+struct IsRendered(bool);
+
+/// Response extension: the id of the valid key that was used.
+#[derive(Clone, Copy)]
+struct UsedKey(i32);
+
+/// Count each image request by how it was answered. Goes around the rate limiter,
+/// so that the requests it turns away count too. A request that the client gave up on
+/// has no answer and isn't counted.
+pub async fn count_request(State(state): State<Arc<AppState>>, path: MatchedPath, req: Request, next: Next) -> Response {
+    let segment = path.as_str().rsplit('/').nth(1).unwrap_or_default();
+    let kind = cache::ImageType::ALL
+        .into_iter()
+        .find(|kind| segment.strip_suffix("-default") == Some(kind.label()))
+        .filter(|_| matches!(*req.method(), Method::GET | Method::HEAD));
+    let response = next.run(req).await;
+    if let Some(kind) = kind {
+        let status = response.status();
+        let is_rendered = response.extensions().get().is_some_and(|&IsRendered(made)| made);
+        let outcome = match () {
+            _ if status.is_server_error() => Outcome::ServerError,
+            _ if status.is_client_error() => Outcome::ClientError,
+            _ if status.is_redirection() => Outcome::Redirect,
+            _ if is_rendered => Outcome::Render,
+            _ => Outcome::Hit,
+        };
+        state.usage.record(kind, outcome, response.extensions().get().map(|&UsedKey(id)| id));
+    }
+    response
+}
 
 /// OpenAPI-only enum for the `id_type` path parameter.
 #[derive(utoipa::ToSchema)]
@@ -296,13 +331,13 @@ pub async fn free_key_settings(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// Validate an API key and return settings. Handles both free and per-key paths.
+/// Validate an API key and return its settings and id. Handles both free and per-key paths.
 async fn resolve_settings(
     state: &Arc<AppState>,
     api_key: &str,
-) -> Result<Arc<db::RenderSettings>, Response> {
+) -> Result<(Arc<db::RenderSettings>, i32), Response> {
     if api_key == FREE_API_KEY {
-        return resolve_free_settings(state).await;
+        return Ok((resolve_free_settings(state).await?, FREE_KEY_ID));
     }
 
     let key_hash = hash_api_key(api_key);
@@ -356,7 +391,7 @@ async fn resolve_settings(
             Arc::new(db::RenderSettings::default())
         });
 
-    Ok(settings)
+    Ok((settings, key_id))
 }
 
 #[utoipa::path(
@@ -592,7 +627,11 @@ async fn serve_image(
 ) -> Response {
     let content_type = kind.content_type();
     match dispatch_image(state, id_type_str, id_value_raw, settings, kind, image_size).await {
-        Ok(served) => serve::image_response(served.bytes, content_type),
+        Ok(served) => {
+            let mut resp = serve::image_response(served.bytes, content_type);
+            resp.extensions_mut().insert(IsRendered(served.rendered));
+            resp
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -610,10 +649,24 @@ async fn image_handler_inner(
         Err(resp) => return resp,
     };
 
-    let settings = match resolve_settings(&state, api_key).await {
-        Ok(s) => s,
+    let (settings, key_id) = match resolve_settings(&state, api_key).await {
+        Ok(found) => found,
         Err(resp) => return resp,
     };
+    let mut resp = answer_with_settings(state, settings, id_type_str, id_value_raw, query, kind, image_size).await;
+    resp.extensions_mut().insert(UsedKey(key_id));
+    resp
+}
+
+async fn answer_with_settings(
+    state: Arc<AppState>,
+    settings: Arc<RenderSettings>,
+    id_type_str: &str,
+    id_value_raw: &str,
+    query: ImageQuery,
+    kind: cache::ImageType,
+    image_size: Option<db::ImageSize>,
+) -> Response {
     // Apply ?lang= override directly
     let settings = if let Some(ref lang) = query.lang {
         match db::validate_lang(lang) {
@@ -823,10 +876,12 @@ async fn cdn_handler_inner(
     match dispatch_image(&state, id_type_str, id_value_raw, &settings, kind, image_size).await {
         Ok(served) => {
             let max_age = serve::compute_cdn_max_age(served.release_date.as_deref(), state.config.ratings_min_stale_secs, state.config.ratings_max_age_secs);
-            let bytes = served.bytes.clone();
+            let (bytes, rendered) = (served.bytes.clone(), served.rendered);
             let tail = cdn::address_tail(kind, id_value_raw, image_size);
             cdn::record_address(&state, settings_hash, tail, settings, kind, image_size, served).await;
-            serve::cdn_image_response(bytes, max_age, content_type)
+            let mut resp = serve::cdn_image_response(bytes, max_age, content_type);
+            resp.extensions_mut().insert(IsRendered(rendered));
+            resp
         }
         Err(e) => cdn_error_response(e),
     }

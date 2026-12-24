@@ -89,7 +89,7 @@ describe('DashboardLayout', () => {
     const { wrapper } = await mountLayout()
     const nav = wrapper.get('nav[aria-label="Main"]')
     expect(nav.findAll('ul').map((ul) => ul.findAll('a').map((a) => a.attributes('href')))).toEqual([
-      ['/admin'],
+      ['/admin', '/admin/stats'],
       ['/admin/posters', '/admin/logos', '/admin/backdrops', '/admin/episodes'],
       ['/admin/keys', '/admin/settings'],
     ])
@@ -188,7 +188,7 @@ describe('DashboardLayout', () => {
       const sheet = dialog()!
       expect(document.getElementById(sheet.getAttribute('aria-labelledby')!)?.textContent).toBe('Menu')
       expect(sheet.className).toContain('left-0')
-      expect(sheet.querySelectorAll('nav a')).toHaveLength(7)
+      expect(sheet.querySelectorAll('nav a')).toHaveLength(8)
       expect(sheet.querySelectorAll('[data-testid="nav-count"]')).toHaveLength(5)
       expect(sheet.querySelector('a[href="/admin"]')?.textContent).toMatch(/OpenPosterDB\s*v\d/)
       expect(sheet.querySelector('a[href="/docs"]')).not.toBeNull()

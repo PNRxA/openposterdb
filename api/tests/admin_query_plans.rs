@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use openposterdb_api::cache::{title_file_match, ImageType};
 use openposterdb_api::id::IdType;
+use openposterdb_api::services::cache_stats;
 use openposterdb_api::services::db::{self, ImageMetaFilter, ImageMetaSort, ImageSize, SortOrder};
 use sea_orm::prelude::async_trait::async_trait;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, ExecResult, QueryResult, Statement};
@@ -125,6 +126,27 @@ async fn stats_count_from_an_index() {
     assert_eq!(plans.len(), 1);
     assert!(plans[0].starts_with("SCAN image_meta USING COVERING INDEX"), "{plans:?}");
     assert!(!plans[0].contains("TEMP B-TREE"), "{plans:?}");
+}
+
+#[tokio::test]
+async fn cache_stats_read_indexes_in_pages() {
+    let (_app, state) = common::setup_test_app().await;
+    seed(&state.db, 10_001).await;
+    let insert = "INSERT INTO available_ratings (id_key, sources, updated_at) VALUES ('imdb/tt1', 'i', 1)";
+    state.db.execute_unprepared(insert).await.unwrap();
+    let recorder = Recorder::new(&state.db);
+    cache_stats::compute(&recorder, 86_400).await.unwrap();
+    for plan in recorder.plans().await {
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        let expected = if plan.contains("available_ratings") {
+            "SEARCH available_ratings USING INTEGER PRIMARY KEY"
+        } else if plan.contains("api_keys") {
+            "SCAN api_keys"
+        } else {
+            "SEARCH image_meta USING COVERING INDEX"
+        };
+        assert!(plan.starts_with(expected), "{plan}");
+    }
 }
 
 #[tokio::test]

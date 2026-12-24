@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use openposterdb_api::config::Config;
 use openposterdb_api::services::fanart::FanartClient;
 use openposterdb_api::services::tmdb::TmdbClient;
+use openposterdb_api::services::usage::{CountedClient, Usage};
 use openposterdb_api::{build_app, AppState, FONT_BYTES, MIGRATIONS, SCHEMA_SQL};
 
 pub struct TestAppOptions {
@@ -76,7 +77,8 @@ async fn _setup_test_app(cors_origin: Option<String>, secure_cookies: bool, enab
     }
 
     let jwt_secret = Zeroizing::new(vec![0xAB; 32]);
-    let http = reqwest::Client::new();
+    let usage = Arc::new(Usage::default());
+    let http = CountedClient { http: reqwest::Client::new(), usage: usage.clone() };
     let font = FontArc::try_from_slice(FONT_BYTES).expect("failed to load font");
 
     let api_key_cache = moka::future::Cache::builder()
@@ -198,6 +200,11 @@ async fn _setup_test_app(cors_origin: Option<String>, secure_cookies: bool, enab
             .time_to_live(Duration::from_secs(300))
             .build(),
         title_sweeps: Default::default(),
+        usage,
+        cache_stats: moka::future::Cache::builder()
+            .max_capacity(1)
+            .time_to_live(openposterdb_api::CACHE_STATS_TTL)
+            .build(),
     });
 
     let app = build_app(state.clone());

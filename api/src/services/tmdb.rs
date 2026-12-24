@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::error::AppError;
 use crate::services::image_download::{self, Downloaded, ImageDownloadLimits};
 use crate::services::retry::{self, TMDB_API_RETRY, TMDB_CDN_RETRY};
+use crate::services::usage::CountedClient;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
@@ -18,7 +19,7 @@ const POSTER_RATIO_TOL: f64 = 0.05;
 #[derive(Clone)]
 pub struct TmdbClient {
     api_key: Arc<Zeroizing<String>>,
-    http: reqwest::Client,
+    http: CountedClient,
     /// Timeouts / concurrency for image CDN downloads (separate from API calls).
     images: ImageDownloadLimits,
     /// API root; only overridden in tests to point at a mock server.
@@ -31,10 +32,10 @@ const TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
 const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
 
 impl TmdbClient {
-    pub fn new(api_key: String, http: reqwest::Client) -> Self {
+    pub fn new(api_key: String, http: impl Into<CountedClient>) -> Self {
         Self {
             api_key: Arc::new(Zeroizing::new(api_key)),
-            http,
+            http: http.into(),
             images: ImageDownloadLimits::default(),
             api_base: TMDB_API_BASE.into(),
             image_base: TMDB_IMAGE_BASE.into(),
@@ -68,7 +69,7 @@ impl TmdbClient {
         params: &[(&str, &str)],
     ) -> Result<T, AppError> {
         let url = format!("{}{path}", self.api_base);
-        let resp = retry::send_with_retry(&TMDB_API_RETRY, || {
+        let resp = retry::send_with_retry(&self.http.usage, &TMDB_API_RETRY, || {
             let mut req = self.http.get(&url).query(&[("api_key", self.api_key.as_str())]);
             if !params.is_empty() {
                 req = req.query(params);
@@ -116,7 +117,7 @@ impl TmdbClient {
             let dt: chrono::DateTime<chrono::Utc> = t.into();
             dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
         });
-        let downloaded = image_download::download(&TMDB_CDN_RETRY, &self.images, || {
+        let downloaded = image_download::download(&self.http.usage, &TMDB_CDN_RETRY, &self.images, || {
             let mut r = self.http.get(&url);
             if let Some(ref h) = since_header {
                 r = r.header(reqwest::header::IF_MODIFIED_SINCE, h.as_str());
@@ -261,7 +262,7 @@ impl TmdbClient {
     /// Fetch image bytes from the TMDB CDN for any image type (poster, logo, backdrop).
     pub async fn fetch_image_bytes(&self, file_path: &str, size: &str) -> Result<Vec<u8>, AppError> {
         let url = self.image_url(file_path, size);
-        match image_download::download(&TMDB_CDN_RETRY, &self.images, || self.http.get(&url)).await? {
+        match image_download::download(&self.http.usage, &TMDB_CDN_RETRY, &self.images, || self.http.get(&url)).await? {
             Downloaded::Body(bytes) => Ok(bytes),
             // Unconditional GET — a 304 here would be an upstream bug.
             Downloaded::NotModified => Err(AppError::Other("tmdb-cdn returned 304 to an unconditional request".into())),

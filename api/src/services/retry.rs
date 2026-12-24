@@ -2,9 +2,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use rand::Rng;
-use reqwest::Response;
+use reqwest::{Response, StatusCode};
 
 use crate::error::AppError;
+use crate::services::usage::Usage;
 
 pub struct RetryConfig {
     pub max_retries: u32,
@@ -55,18 +56,27 @@ pub const TRAKT_RETRY: RetryConfig = RetryConfig {
     service_name: "trakt",
 };
 
+/// Whether a status means that the service is failing or refusing for now.
+pub(crate) fn is_transient(status: StatusCode) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
 /// Send an HTTP request with retry logic for transient failures.
 ///
 /// The closure must rebuild and send the request each time (since `RequestBuilder`
 /// is not `Clone`). Returns the raw `Response` so callers keep their existing
-/// status-handling logic.
-pub async fn send_with_retry<F, Fut>(config: &RetryConfig, request_fn: F) -> Result<Response, AppError>
+/// status-handling logic. Every attempt is counted in `usage`.
+pub async fn send_with_retry<F, Fut>(usage: &Usage, config: &RetryConfig, request_fn: F) -> Result<Response, AppError>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<Response, reqwest::Error>>,
 {
     for attempt in 0..=config.max_retries {
+        usage.upstream_call(config.service_name);
         let result = request_fn().await;
+        if result.as_ref().map_or(true, |resp| is_transient(resp.status())) {
+            usage.upstream_error(config.service_name);
+        }
 
         match result {
             Ok(resp) => {
@@ -288,7 +298,7 @@ mod tests {
     async fn success_on_first_try() {
         let (url, counter) = mock_server(vec![200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -297,7 +307,7 @@ mod tests {
     async fn retry_429_then_success() {
         let (url, counter) = mock_server(vec![429, 200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -306,7 +316,7 @@ mod tests {
     async fn retry_429_exhausted_returns_429() {
         let (url, counter) = mock_server(vec![429, 429, 429]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 429);
         assert_eq!(counter.load(Ordering::SeqCst), 3); // initial + 2 retries
     }
@@ -315,7 +325,7 @@ mod tests {
     async fn retry_500_then_success() {
         let (url, counter) = mock_server(vec![500, 200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -324,7 +334,7 @@ mod tests {
     async fn retry_502_then_success() {
         let (url, counter) = mock_server(vec![502, 200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -333,7 +343,7 @@ mod tests {
     async fn retry_503_then_success() {
         let (url, counter) = mock_server(vec![503, 200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -342,7 +352,7 @@ mod tests {
     async fn no_retry_on_404() {
         let (url, counter) = mock_server(vec![404]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 404);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -351,7 +361,7 @@ mod tests {
     async fn no_retry_on_401() {
         let (url, counter) = mock_server(vec![401]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 401);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -360,7 +370,7 @@ mod tests {
     async fn no_retry_on_403() {
         let (url, counter) = mock_server(vec![403]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 403);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -369,7 +379,7 @@ mod tests {
     async fn no_retry_on_400() {
         let (url, counter) = mock_server(vec![400]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 400);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -388,7 +398,7 @@ mod tests {
             service_name: "test",
         };
         let result =
-            send_with_retry(&config, || client.get("http://127.0.0.1:1").send()).await;
+            send_with_retry(&Usage::default(), &config, || client.get("http://127.0.0.1:1").send()).await;
         assert!(result.is_err());
     }
 
@@ -407,7 +417,7 @@ mod tests {
             service_name: "test",
         };
         let start = tokio::time::Instant::now();
-        let resp = send_with_retry(&config, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &config, || client.get(&url).send()).await.unwrap();
         let elapsed = start.elapsed();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
@@ -430,7 +440,7 @@ mod tests {
             service_name: "test",
         };
         let start = tokio::time::Instant::now();
-        let resp = send_with_retry(&config, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &config, || client.get(&url).send()).await.unwrap();
         let elapsed = start.elapsed();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
@@ -442,7 +452,7 @@ mod tests {
     async fn mixed_5xx_then_429_then_success() {
         let (url, counter) = mock_server(vec![503, 429, 200]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(counter.load(Ordering::SeqCst), 3);
     }
@@ -451,7 +461,7 @@ mod tests {
     async fn server_error_exhausted_returns_last_status() {
         let (url, counter) = mock_server(vec![503, 502, 500]).await;
         let client = reqwest::Client::new();
-        let resp = send_with_retry(&FAST, || client.get(&url).send()).await.unwrap();
+        let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 500);
         assert_eq!(counter.load(Ordering::SeqCst), 3);
     }

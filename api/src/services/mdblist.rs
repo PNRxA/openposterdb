@@ -3,13 +3,14 @@ use std::sync::Arc;
 use crate::error::AppError;
 use crate::id::MediaType;
 use crate::services::retry::{self, MDBLIST_RETRY};
+use crate::services::usage::CountedClient;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct MdblistClient {
     api_key: Arc<Zeroizing<String>>,
-    http: reqwest::Client,
+    http: CountedClient,
     api_base: Arc<str>,
 }
 
@@ -67,8 +68,8 @@ fn tmdb_ratings_url(api_base: &str, kind: &str, tmdb_id: u64) -> String {
 }
 
 impl MdblistClient {
-    pub fn new(api_key: String, http: reqwest::Client) -> Self {
-        Self { api_key: Arc::new(Zeroizing::new(api_key)), http, api_base: MDBLIST_API_BASE.into() }
+    pub fn new(api_key: String, http: impl Into<CountedClient>) -> Self {
+        Self { api_key: Arc::new(Zeroizing::new(api_key)), http: http.into(), api_base: MDBLIST_API_BASE.into() }
     }
 
     /// Point API calls at a different root, e.g. a local mock server.
@@ -80,7 +81,7 @@ impl MdblistClient {
 
     /// Fetch and deserialize an MDBList ratings response from a fully-built URL.
     async fn fetch(&self, url: &str) -> Result<MdblistResponse, AppError> {
-        let resp = retry::send_with_retry(&MDBLIST_RETRY, || {
+        let resp = retry::send_with_retry(&self.http.usage, &MDBLIST_RETRY, || {
             self.http
                 .get(url)
                 .query(&[("apikey", self.api_key.as_str())])

@@ -6,6 +6,7 @@ import { IMAGE_SIZE_LABELS, type ImageKind } from '@/lib/cacheKey'
 import { sizesFor } from './kinds'
 import {
   ID_TYPES,
+  ID_TYPE_LABELS,
   UPDATED_WITHIN,
   type IdType,
   type ImageListState,
@@ -22,7 +23,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ change: [patch: Partial<ImageListState>] }>()
 
-const ID_TYPE_LABELS: Record<IdType, string> = { imdb: 'IMDb', tmdb: 'TMDb', tvdb: 'TVDB' }
 const UPDATED_LABELS: Record<UpdatedWithin, string> = {
   1: 'Last 24 hours',
   7: 'Last 7 days',

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::middleware::from_fn_with_state;
 use axum::Router;
 #[cfg(not(any(test, feature = "test-support")))]
 use axum::http::Request;
@@ -75,7 +76,7 @@ impl tower_governor::key_extractor::KeyExtractor for IpKeyExtractor {
 }
 
 /// Poster, logo, and backdrop routes with `ImageKeyExtractor` rate limiting.
-pub fn image_routes() -> Router<Arc<AppState>> {
+pub fn image_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     let router = Router::new()
         .route(
             "/{api_key}/{id_type}/poster-default/{id_value}",
@@ -108,7 +109,7 @@ pub fn image_routes() -> Router<Arc<AppState>> {
         router.layer(GovernorLayer::new(governor_conf))
     };
 
-    router
+    router.layer(from_fn_with_state(state.clone(), image::count_request))
 }
 
 /// Public, unauthenticated route exposing the global default render settings the
@@ -146,7 +147,7 @@ pub fn is_valid_route() -> Router<Arc<AppState>> {
 }
 
 /// CDN routes with `IpKeyExtractor` rate limiting.
-pub fn cdn_routes() -> Router<Arc<AppState>> {
+pub fn cdn_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     let router = Router::new()
         .route(
             "/c/{settings_hash}/{id_type}/poster-default/{id_value}",
@@ -179,5 +180,5 @@ pub fn cdn_routes() -> Router<Arc<AppState>> {
         router.layer(GovernorLayer::new(governor_conf))
     };
 
-    router
+    router.layer(from_fn_with_state(state.clone(), image::count_request))
 }
