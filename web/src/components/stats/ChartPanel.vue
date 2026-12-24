@@ -82,13 +82,20 @@ function onKeydown(event: KeyboardEvent) {
   active.value = next
 }
 
-/** Beside the bar, on the side with more room. */
+/**
+ * Beside the bar, on the side with more room. Where that is too narrow, it is
+ * moved over the bar to stay within the panel; 100% is the tooltip's own width.
+ */
 const tooltipStyle = computed(() => {
   const { x, y } = anchor.value
   if (props.horizontal) return { top: `${y}px`, left: `${x}px` }
-  return x > width.value / 2
-    ? { top: `${y}px`, right: `${width.value - x + 14}px` }
-    : { top: `${y}px`, left: `${x + 14}px` }
+  const toLeft = x > width.value / 2
+  const left = toLeft ? x - 14 : x + 14
+  return {
+    top: `${y}px`,
+    left: `${left}px`,
+    transform: toLeft ? `translateX(max(-100%, ${-left}px))` : `translateX(min(0px, ${width.value - left}px - 100%))`,
+  }
 })
 </script>
 

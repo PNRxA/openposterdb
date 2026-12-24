@@ -132,7 +132,8 @@ impl Usage {
         self.add_upstream(service, [1, 0]);
     }
 
-    /// Count that such an attempt failed: no complete answer, a 429 or a 5xx.
+    /// Count that such an attempt failed: no complete answer or an unreadable one, a
+    /// 429 or a 5xx, or a 401 or 403 from an API.
     pub fn upstream_error(&self, service: &'static str) {
         self.add_upstream(service, [0, 1]);
     }

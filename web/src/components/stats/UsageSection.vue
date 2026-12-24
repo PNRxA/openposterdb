@@ -141,9 +141,12 @@ const apiKeys = computed(
       Check that the server is running, then try again.
       <template #actions><Button variant="outline" :disabled="isFetching" @click="refetch()">Try again</Button></template>
     </ListNotice>
-    <ListNotice v-else-if="data.tracking_since === null" title="No requests counted yet.">
-      Counting has started. Figures appear here within a minute or so of the first image request.
-    </ListNotice>
+    <template v-else-if="data.tracking_since === null">
+      <StaleNotice v-if="isError" :busy="isFetching" @retry="refetch()" />
+      <ListNotice title="No requests counted yet.">
+        Counting has started. Figures appear here within a minute or so of the first image request.
+      </ListNotice>
+    </template>
     <div
       v-else
       :aria-busy="isPlaceholderData"

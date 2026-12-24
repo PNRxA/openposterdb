@@ -103,6 +103,46 @@ test.describe('stats', () => {
     await expect(alert).toBeHidden()
   })
 
+  for (const width of [375, 412]) {
+    test(`hourly charts stay on a ${width}px screen`, async ({ page }) => {
+      const hour = { requests: 900, hits: 600, renders: 150, redirects: 100, client_errors: 40, server_errors: 10, background_renders: 0 }
+      const last = Date.UTC(2026, 11, 24, 12) / 1000
+      await page.route('**/api/admin/stats/usage?*', (route) =>
+        route.fulfill({
+          json: {
+            range: '24h',
+            bucket_secs: 3600,
+            tracking_since: last - 30 * 86400,
+            totals: hour,
+            buckets: Array.from({ length: 24 }, (_, i) => ({ start: last - (23 - i) * 3600, ...hour })),
+            by_kind: { poster: hour, logo: zero, backdrop: zero, episode: zero },
+            upstream: [],
+            api_keys: [],
+          },
+        }),
+      )
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/admin/stats?range=24h')
+      const chart = page.getByRole('group', { name: 'Requests over time' }).first()
+      const tooltip = chart.getByTestId('chart-tooltip')
+      const plot = chart.getByTestId('plot')
+      await plot.press('Home')
+      for (let i = 0; i < 24; i++) {
+        await expect(tooltip).toBeVisible()
+        const box = (await tooltip.boundingBox())!
+        expect(box.x, `left of bar ${i}`).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, `right of bar ${i}`).toBeLessThanOrEqual(width)
+        await plot.press('ArrowRight')
+      }
+
+      const labels = await chart
+        .getByTestId('axis-label')
+        .evaluateAll((all) => all.map((label) => label.getBoundingClientRect()).map(({ left, right }) => ({ left, right })))
+      expect(labels.length).toBeGreaterThan(2)
+      labels.slice(1).forEach((label, i) => expect(label.left).toBeGreaterThan(labels[i]!.right))
+    })
+  }
+
   test('fits a phone', async ({ page }) => {
     await mockUsage(page)
     await page.setViewportSize({ width: 375, height: 800 })

@@ -206,6 +206,6 @@ GET /api/admin/stats/usage?range={24h|7d|30d|90d}
 
 Image requests, renders and upstream calls over the range (default `7d`), up to about a minute ago. `buckets` are hours for `24h` and UTC days otherwise, ending with the current one. `tracking_since` is the oldest hour with counts, or `null` if there are none yet.
 
-`requests` is the sum of `hits` (from memory or disk), `renders`, `redirects`, `client_errors` and `server_errors`. `background_renders` are refreshes of stale images, not requests. `upstream` has the `calls` to each service, retries included, and how many ended in `errors` (no complete answer, `429` or `5xx`). `api_keys` lists the 20 busiest keys, where ID `0` is the free key.
+`requests` is the sum of `hits` (from memory or disk), `renders`, `redirects`, `client_errors` and `server_errors`. `background_renders` are refreshes of stale images, not requests. `upstream` has the `calls` to each service, retries included, and how many ended in `errors` (no complete or readable answer, `429`, `5xx`, or a `401` or `403` from an API, which can mean a rejected key or a used-up quota). A `404` is not an error, and neither is a `403` for an image download, as the image may just be missing. `api_keys` lists the 20 busiest keys, where ID `0` is the free key.
 
 Requests that a CDN answers are not counted, as they never reach the server. See [Usage history](architecture.md#usage-history) for details.

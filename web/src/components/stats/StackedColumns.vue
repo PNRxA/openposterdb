@@ -16,8 +16,6 @@ const emit = defineEmits<{ pick: [index: number]; anchor: [at: { x: number; y: n
 const HEIGHT = 176
 /** Room for the values of the vertical axis. */
 const GUTTER = 44
-/** Least distance between two labels of the horizontal axis. */
-const LABEL_WIDTH = 60
 
 const ticks = computed(() => axisTicks(Math.max(props.max ?? 0, ...props.points.map(pointTotal))))
 const top = computed(() => ticks.value[ticks.value.length - 1]!)
@@ -26,15 +24,22 @@ const scale = computed(() => HEIGHT / top.value)
 const band = computed(() => Math.max(0, props.width - GUTTER) / props.points.length)
 const columns = computed(() => props.points.map((point) => segments(point.values, scale.value)))
 
+/** Room to give each label of the horizontal axis. Clock times are long in some languages. */
+const labelWidth = computed(() => Math.max(60, ...props.points.map((point) => point.label.length * 7 + 8)))
+
 /** Every nth label, counted from the end: the latest one matters most. */
 const labels = computed(() => {
   const count = props.points.length
-  const step = Math.max(1, Math.ceil(LABEL_WIDTH / (band.value || LABEL_WIDTH)))
+  const room = labelWidth.value
+  const width = band.value || room
+  // Narrow bands leave no room to center the last label under its bar. Moved to
+  // the left, it needs more distance from the one before it.
+  const lastAtEnd = width < room
+  const distance = lastAtEnd ? 1.5 * room - width / 2 : room
+  const step = Math.ceil(distance / width)
   return props.points.flatMap((point, i) => {
     if ((count - 1 - i) % step) return []
-    // Narrow bands leave no room to center the last label under its bar.
-    const atEnd = i === count - 1 && band.value < LABEL_WIDTH
-    return [{ text: point.label, atEnd, left: `${((i + 0.5) / count) * 100}%` }]
+    return [{ text: point.label, atEnd: lastAtEnd && i === count - 1, left: `${((i + 0.5) / count) * 100}%` }]
   })
 })
 
@@ -93,6 +98,7 @@ function onPointer(event: PointerEvent) {
       <span
         v-for="label in labels"
         :key="label.left"
+        data-testid="axis-label"
         class="absolute whitespace-nowrap"
         :class="label.atEnd ? 'right-0' : '-translate-x-1/2'"
         :style="label.atEnd ? undefined : { left: label.left }"

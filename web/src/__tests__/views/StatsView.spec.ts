@@ -151,6 +151,24 @@ describe('StatsView', () => {
       expect(wrapper.find('[data-testid="usage"]').exists()).toBe(false)
     })
 
+    it('reports a failed refresh before the first request too', async () => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { tracking_since: null, totals: counts() })))
+      await mountView()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+      mockAdminApi.getUsageStats.mockResolvedValue(failed)
+      await wrapper.findAll('button').find((b) => b.text().includes('Refresh'))!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('Could not refresh.')
+      expect(wrapper.text()).toContain('No requests counted yet.')
+
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage()))
+      await button('Try again')[0]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(figure('requests')).toContain('1,234')
+    })
+
     it('lists upstream calls with errors, and folds quiet API keys', async () => {
       await mountView()
       expect(items('Upstream calls')).toEqual(['TMDB 1,000 50 failed (5%)', 'Fanart.tv 10 None failed'])

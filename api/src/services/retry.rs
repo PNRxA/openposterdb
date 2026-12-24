@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use rand::Rng;
 use reqwest::{Response, StatusCode};
+use serde::de::DeserializeOwned;
 
 use crate::error::AppError;
 use crate::services::usage::Usage;
@@ -65,7 +66,9 @@ pub(crate) fn is_transient(status: StatusCode) -> bool {
 ///
 /// The closure must rebuild and send the request each time (since `RequestBuilder`
 /// is not `Clone`). Returns the raw `Response` so callers keep their existing
-/// status-handling logic. Every attempt is counted in `usage`.
+/// status-handling logic. Every attempt is counted in `usage`, and as an error if it
+/// got no response, a transient failure, or a 401 or 403: these APIs answer so when
+/// they reject the key or its quota is used up. Read the body with [`read_json`].
 pub async fn send_with_retry<F, Fut>(usage: &Usage, config: &RetryConfig, request_fn: F) -> Result<Response, AppError>
 where
     F: Fn() -> Fut,
@@ -74,7 +77,10 @@ where
     for attempt in 0..=config.max_retries {
         usage.upstream_call(config.service_name);
         let result = request_fn().await;
-        if result.as_ref().map_or(true, |resp| is_transient(resp.status())) {
+        let is_error = result.as_ref().map_or(true, |resp| {
+            is_transient(resp.status()) || matches!(resp.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+        });
+        if is_error {
             usage.upstream_error(config.service_name);
         }
 
@@ -158,6 +164,16 @@ where
 
     // All paths return inside the loop; this is unreachable but satisfies the compiler.
     unreachable!("retry loop always returns within max_retries iterations")
+}
+
+/// Read the JSON body of a successful response from [`send_with_retry`]. If it is cut
+/// off or can't be parsed, the attempt counts as an error after all.
+pub async fn read_json<T: DeserializeOwned>(usage: &Usage, config: &RetryConfig, resp: Response) -> Result<T, AppError> {
+    let result = resp.json().await;
+    if result.is_err() {
+        usage.upstream_error(config.service_name);
+    }
+    Ok(result?)
 }
 
 /// Parse `Retry-After` header as seconds, falling back to exponential backoff.

@@ -45,6 +45,6 @@ impl OmdbClient {
         })
         .await?
         .error_for_status()?;
-        Ok(resp.json().await?)
+        retry::read_json(&self.http.usage, &OMDB_RETRY, resp).await
     }
 }

@@ -85,7 +85,7 @@ impl TmdbClient {
             return Err(AppError::IdNotFound(format!("{resource} (not found on TMDB)")));
         }
         let resp = resp.error_for_status()?;
-        Ok(resp.json().await?)
+        retry::read_json(&self.http.usage, &TMDB_API_RETRY, resp).await
     }
 
     /// Build the CDN URL for an image `file_path` at the given size.

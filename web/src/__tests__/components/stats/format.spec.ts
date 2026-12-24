@@ -66,8 +66,46 @@ describe('segments', () => {
     ])
   })
 
-  it('keeps small values visible', () => {
-    expect(segments([1000, 1], 0.1).map((s) => s.size)).toEqual([98, 1])
+  it('takes the room for small values from the largest', () => {
+    const list = segments([9000, 1, 1, 1, 1], 176 / 10_000)
+    expect(list.map((s) => s.index)).toEqual([0, 1, 2, 3, 4])
+    expect(list.slice(1).map((s) => s.size)).toEqual([1, 1, 1, 1])
+    // 1px each and four gaps of 2px.
+    expect(list[0]!.size).toBeCloseTo(9004 * (176 / 10_000) - 12)
+  })
+
+  it('draws the largest values in a bar too short for all', () => {
+    expect(segments([1, 5, 0, 3, 1], 0.2)).toEqual([
+      { index: 1, start: 0, size: 1 },
+      { index: 3, start: 1, size: 1 },
+    ])
+    expect(segments([3, 1], 0.001)).toEqual([{ index: 0, start: 0, size: 1 }])
+    expect(segments([0, 0], 1)).toEqual([])
+  })
+
+  it.each([
+    [[9000, 1, 1, 1, 1]],
+    [[1, 1, 1, 1, 9000]],
+    [[1, 1, 1, 1, 1]],
+    [[5, 4, 3, 2, 1]],
+    [[400, 1, 300, 0, 2]],
+    [[0, 0, 0, 0, 7]],
+    [[50, 50, 1, 1, 1]],
+  ])('never overlaps, hides or outgrows a bar of %j', (values) => {
+    const total = values.reduce((sum, value) => sum + value, 0)
+    const wrong: string[] = []
+    for (let length = 0; length <= 176; length += 0.25) {
+      const list = segments(values, length / total)
+      let end = 0
+      for (const { start, size } of list) {
+        if (start < end - 1e-6 || size < 1) wrong.push(`segment at ${start} in ${length}px`)
+        end = start + size
+      }
+      // The top of the bar is where the axis says it is.
+      if (Math.abs(end - Math.max(1, length)) > 1e-6) wrong.push(`ends at ${end} in ${length}px`)
+      if (length >= 5 && list.length < values.filter(Boolean).length) wrong.push(`hides some in ${length}px`)
+    }
+    expect(wrong).toEqual([])
   })
 })
 

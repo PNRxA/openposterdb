@@ -97,7 +97,7 @@ impl FanartClient {
             return Ok(FanartImages { posters: vec![], logos: vec![], backdrops: vec![] });
         }
         let resp = resp.error_for_status()?;
-        let images: MovieImages = resp.json().await?;
+        let images: MovieImages = retry::read_json(&self.http.usage, &FANART_RETRY, resp).await?;
         Ok(FanartImages {
             posters: images.movieposter,
             logos: images.hdmovielogo,
@@ -118,7 +118,7 @@ impl FanartClient {
             return Ok(FanartImages { posters: vec![], logos: vec![], backdrops: vec![] });
         }
         let resp = resp.error_for_status()?;
-        let images: TvImages = resp.json().await?;
+        let images: TvImages = retry::read_json(&self.http.usage, &FANART_RETRY, resp).await?;
         Ok(FanartImages {
             posters: images.tvposter,
             logos: images.hdtvlogo,

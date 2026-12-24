@@ -90,7 +90,7 @@ impl MdblistClient {
         .await?
         .error_for_status()?;
 
-        Ok(resp.json().await?)
+        retry::read_json(&self.http.usage, &MDBLIST_RETRY, resp).await
     }
 
     /// Fetch ratings keyed by IMDb id.

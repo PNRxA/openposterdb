@@ -494,6 +494,44 @@ async fn every_attempt_counts_as_an_upstream_call() {
 }
 
 #[tokio::test]
+async fn an_api_that_refuses_the_key_is_an_error() {
+    let s = server(false).await;
+    // Neither is retried.
+    let client = tmdb(&s.state, &mock_upstream(&[401, 403]).await);
+    for calls in 1..=2 {
+        assert!(client.get::<Value>("/x", &[]).await.is_err());
+        assert_eq!(s.report().await["upstream"], json!([{"service": "tmdb", "calls": calls, "errors": calls}]));
+    }
+    // The image CDN may say so of an image it doesn't have.
+    let client = tmdb(&s.state, &mock_upstream(&[403]).await);
+    client.fetch_poster_bytes("/a.jpg", "w780").await.unwrap_err();
+    assert_eq!(s.report().await["upstream"], json!([{"service": "tmdb", "calls": 3, "errors": 2}]));
+}
+
+#[tokio::test]
+async fn an_api_answer_that_is_cut_off_is_one_error() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = server(false).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // The first answer ends early, the second is complete.
+    tokio::spawn(async move {
+        for length in [100, 2] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await.unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{{}}");
+            stream.write_all(head.as_bytes()).await.unwrap();
+        }
+    });
+    let client = tmdb(&s.state, &base);
+    let error = client.get::<Value>("/x", &[]).await.unwrap_err().to_string();
+    assert!(!error.contains("api_key=test"), "{error}");
+    assert_eq!(s.report().await["upstream"], json!([{"service": "tmdb", "calls": 1, "errors": 1}]));
+    assert_eq!(client.get::<Value>("/x", &[]).await.unwrap(), json!({}));
+    assert_eq!(s.report().await["upstream"], json!([{"service": "tmdb", "calls": 2, "errors": 1}]));
+}
+
+#[tokio::test]
 async fn a_download_cut_off_by_its_time_budget_is_one_error() {
     let s = server(false).await;
     // Accepts connections but never answers.

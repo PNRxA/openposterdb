@@ -47,7 +47,7 @@ impl TraktClient {
             return Ok(None);
         }
         let resp = resp.error_for_status()?;
-        Ok(Some(resp.json().await?))
+        Ok(Some(retry::read_json(&self.http.usage, &TRAKT_RETRY, resp).await?))
     }
 
     pub async fn get_movie_rating(
