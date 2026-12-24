@@ -260,6 +260,11 @@ Under `EXTERNAL_CACHE_ONLY`, there are no files on disk to remove and the CDN's 
 
 ### Keeping the ratings index
 
-The `available_ratings` index records which rating sources each title has. Clearing it makes the server look them up again for every title. If a ratings provider is down at that moment, the title is recorded without that provider's sources, and an image with missing badges takes the place of the complete one, e.g. of the CDN's copy. It stays until it is refreshed, which never happens for old films (see [Staleness and background refresh](#staleness-and-background-refresh)). With the index kept, the server knows that badges are missing, and makes the complete image once the provider is back. The ratings themselves are fetched again either way.
+The `available_ratings` index records which rating sources each title has. After everything is cleared, an image made while a ratings provider is down lacks that provider's badges, whether the index was kept or not. The index decides what the server does afterwards:
 
-Clear the index too if it lists sources that titles no longer have, or to start from nothing.
+- **Kept**: the server knows that badges are missing, and makes the complete image when it is asked for the title again after the provider is back
+- **Cleared**: the title is recorded without that provider's sources, so the image counts as complete. The server serves its file until it is refreshed, which never happens for old films (see [Staleness and background refresh](#staleness-and-background-refresh)). With `EXTERNAL_CACHE_ONLY` there is no file, so this only lasts while the image is in memory
+
+The index does not protect the copies of a CDN. If the CDN asks for an image during the outage, it gets the incomplete one with the usual `max-age` (see [CDN caching](#cdn-caching)), and can keep it for up to a year for old films, even if the server has a complete one by then. So avoid clearing everything while a ratings provider is down. If it happened, purge the affected images at the CDN once the provider is back.
+
+The ratings themselves are fetched again either way. Clear the index too if it lists sources that titles no longer have, or to start from nothing.

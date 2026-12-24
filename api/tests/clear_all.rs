@@ -249,6 +249,8 @@ async fn rows_written_during_the_clear_are_kept() {
     // Into a later second than that of the start.
     tokio::time::sleep(Duration::from_millis(2100)).await;
     assert_eq!(in_memory(&state).await, [false, false, true]);
+    // A request that was under way at the start puts old data back.
+    fill_memory(&state).await;
     let now = chrono::Utc::now().timestamp();
     for sql in [
         "INSERT INTO image_meta (cache_key, image_type, created_at, updated_at) VALUES ('imdb/tt2@i', 'p', ?1, ?1)",
@@ -263,6 +265,7 @@ async fn rows_written_during_the_clear_are_kept() {
     for table in TABLES {
         assert_eq!(rowids(&state.db, table).await, [2], "{table}");
     }
+    assert_eq!(in_memory(&state).await, [false, false, false]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

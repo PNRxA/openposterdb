@@ -18,6 +18,7 @@ function mountButton() {
         DialogContent: { template: '<div><slot /></div>' },
         DialogHeader: { template: '<div><slot /></div>' },
         DialogTitle: { template: '<div><slot /></div>' },
+        DialogDescription: { template: '<div><slot /></div>' },
         Trash2: { template: '<span />' },
         Loader2: { template: '<span />' },
       },
@@ -117,6 +118,31 @@ describe('ClearCacheButton dialog', () => {
     await open()
   })
   afterEach(() => wrapper.unmount())
+
+  it('is described by its text', () => {
+    const description = document.getElementById(dialog()!.getAttribute('aria-describedby')!)
+    expect(description?.textContent).toContain('This removes every cached poster')
+  })
+
+  it.each([
+    ['the button', true],
+    // Safari does not focus a button on a click.
+    ['the page heading if the button had no focus', false],
+  ])('gives focus to %s when it closes', async (_, focused) => {
+    const main = document.createElement('main')
+    main.innerHTML = '<h1>Dashboard</h1>'
+    document.body.append(main)
+    await click(button('Cancel')!)
+    const opener = wrapper.find('button').element
+    if (focused) opener.focus()
+    else (document.activeElement as HTMLElement).blur()
+    await open()
+    expect(dialog()!.contains(document.activeElement)).toBe(true)
+    await click(button('Cancel')!)
+    // The dialog gives focus back in a later task.
+    await vi.waitFor(() => expect(document.activeElement).toBe(focused ? opener : main.querySelector('h1')))
+    main.remove()
+  })
 
   it('keeps the ratings index by default', async () => {
     expect(checkbox().getAttribute('aria-checked')).toBe('false')
