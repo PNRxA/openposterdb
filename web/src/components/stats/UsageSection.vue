@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import SegmentedControl, { type SegmentedOption } from '@/components/SegmentedControl.vue'
 import { KINDS } from '@/components/images/kinds'
 import ListNotice from '@/components/images/ListNotice.vue'
@@ -26,7 +26,9 @@ const RANGES: SegmentedOption<UsageRange>[] = [
   { value: '90d', label: '90d', ariaLabel: 'Last 90 days' },
 ]
 
-const { data, isPending, isError, isFetching, isPlaceholderData, refetch } = useQuery<UsageStats>({
+const { data, isPending, isError, isFetching, isPlaceholderData } = useQuery<UsageStats>({
+  // The counts change once a minute, and adding up 90 days can take the server seconds.
+  staleTime: 60_000,
   queryKey: computed(() => ['admin', 'usage-stats', range.value]),
   queryFn: async ({ queryKey }) => {
     const res = await adminApi.getUsageStats(queryKey[2] as UsageRange)
@@ -38,6 +40,12 @@ const { data, isPending, isError, isFetching, isPlaceholderData, refetch } = use
   // The first counts are about a minute away.
   refetchInterval: (query) => (query.state.data?.tracking_since === null ? 30_000 : false),
 })
+
+const queryClient = useQueryClient()
+/** Asks again at once, and has the other ranges asked for again when they are next shown. */
+function refetch() {
+  return queryClient.invalidateQueries({ queryKey: ['admin', 'usage-stats'] })
+}
 defineExpose({ refetch })
 
 const wording = computed(() => wordingFor(data.value))

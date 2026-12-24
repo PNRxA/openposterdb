@@ -234,6 +234,89 @@ describe('StatsView', () => {
     })
   })
 
+  describe('asking for the usage again', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+    const focus = async () => {
+      window.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+    }
+    const choose = async (range: UsageRange) => {
+      await wrapper.get(`[data-testid="range-${range}"]`).trigger('click')
+      await flushPromises()
+    }
+    const refresh = async () => {
+      await wrapper.findAll('button').find((b) => b.text().includes('Refresh'))!.trigger('click')
+      await flushPromises()
+    }
+    const asked = () => mockAdminApi.getUsageStats.mock.calls.map(([range]) => range)
+
+    it('happens on focus only after a minute', async () => {
+      await mountView()
+      vi.advanceTimersByTime(59_000)
+      await focus()
+      expect(asked()).toEqual(['7d'])
+      vi.advanceTimersByTime(2_000)
+      await focus()
+      expect(asked()).toEqual(['7d', '7d'])
+    })
+
+    it('happens at once on Refresh', async () => {
+      await mountView()
+      await refresh()
+      expect(asked()).toEqual(['7d', '7d'])
+    })
+
+    it('happens at once on Try again', async () => {
+      await mountView()
+      mockAdminApi.getUsageStats.mockResolvedValueOnce(failed)
+      await refresh()
+      await button('Try again')[0]!.trigger('click')
+      await flushPromises()
+      expect(asked()).toEqual(['7d', '7d', '7d'])
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('is not needed for a range seen within a minute', async () => {
+      await mountView()
+      await choose('30d')
+      await choose('7d')
+      expect(asked()).toEqual(['7d', '30d'])
+      vi.advanceTimersByTime(61_000)
+      await choose('30d')
+      expect(asked()).toEqual(['7d', '30d', '30d'])
+    })
+
+    it('is needed for the other ranges after Refresh', async () => {
+      await mountView()
+      await choose('30d')
+      await refresh()
+      expect(asked()).toEqual(['7d', '30d', '30d'])
+      await choose('7d')
+      expect(asked()).toEqual(['7d', '30d', '30d', '7d'])
+    })
+
+    it('happens every 30 seconds until the first request is counted', async () => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { tracking_since: null, totals: counts() })))
+      await mountView()
+      vi.advanceTimersByTime(30_000)
+      await flushPromises()
+      expect(asked()).toHaveLength(2)
+
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage()))
+      vi.advanceTimersByTime(30_000)
+      await flushPromises()
+      expect(figure('requests')).toContain('1,234')
+      vi.advanceTimersByTime(300_000)
+      await flushPromises()
+      expect(asked()).toHaveLength(3)
+    })
+  })
+
   describe('cache', () => {
     it('shows the images by kind and setting', async () => {
       await mountView()
