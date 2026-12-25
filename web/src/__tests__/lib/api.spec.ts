@@ -52,12 +52,10 @@ describe('api', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await adminApi.getUsageStats('30d')
-    await adminApi.getCdnStats('90d')
     await adminApi.getCacheStats()
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/admin/stats/usage?range=30d',
-      '/api/admin/stats/cdn?range=90d',
       '/api/admin/stats/cache',
     ])
   })

@@ -1,5 +1,8 @@
 //! Fetches from Cloudflare how many requests for `/c/` addresses its cache answered.
 //!
+//! Only those are taken from Cloudflare, as this server never sees them. All others are
+//! counted by [`usage`](crate::services::usage), which is exact.
+//!
 //! [`CdnStats::keep_current`] asks once an hour and saves counts by hour and kind of
 //! image; the admin page only reads what was saved. The kinds are told apart by the
 //! filters of the query, so Cloudflare is never asked for a path.
@@ -373,41 +376,30 @@ fn counts_query(max_rows: usize) -> String {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CdnCounts {
-    /// All requests. Those that are neither of the next two went to this server.
-    pub requests: i64,
-    /// Answered from the CDN's cache.
+    /// Requests answered from the CDN's cache.
     pub hits: i64,
-    /// Answered by Cloudflare before it looked in the cache, e.g. blocked.
-    pub no_cache: i64,
-    /// Sent to visitors, for all requests.
+    /// Sent to visitors for these.
     pub bytes: i64,
 }
 
 impl AddAssign for CdnCounts {
     fn add_assign(&mut self, other: Self) {
-        self.requests += other.requests;
         self.hits += other.hits;
-        self.no_cache += other.no_cache;
         self.bytes += other.bytes;
     }
 }
 
-impl CdnCounts {
-    fn of_status(cache_status: Option<&str>, requests: i64, bytes: i64) -> Self {
-        let (hits, no_cache) = match cache_status {
-            // `updating`: Cloudflare refreshes its copy in the background. `stale`: it could
-            // not get a new one from us. Both are answered from the cache.
-            Some("hit" | "stale" | "updating") => (requests, 0),
-            Some("none" | "unknown") => (0, requests),
-            _ => (0, 0),
-        };
-        Self { requests, hits, no_cache, bytes }
-    }
+/// Whether Cloudflare answered from its cache, without waiting for us. All others are of
+/// no interest: they reached this server, or Cloudflare answered itself, e.g. blocked them.
+fn is_hit(cache_status: Option<&str>) -> bool {
+    // `updating`: Cloudflare refreshes its copy in the background. `stale`: it could not
+    // get a new one from us.
+    matches!(cache_status, Some("hit" | "stale" | "updating"))
 }
 
 type Counts = HashMap<(i64, ImageType), CdnCounts>;
 
-/// Add up the rows of each hour and kind.
+/// Add up the hits of each hour and kind.
 fn count_rows(rows: HashMap<String, Vec<Row>>, start: i64, end: i64, max_rows: usize) -> Result<Counts, Failure> {
     let mut counts = Counts::new();
     for kind in ImageType::ALL {
@@ -425,8 +417,10 @@ fn count_rows(rows: HashMap<String, Vec<Row>>, start: i64, end: i64, max_rows: u
                 .map(|t| t.timestamp())
                 .filter(|&t| t == hour_of(t) && (start..end).contains(&t))
                 .ok_or_else(|| Failure::unexpected(format!("unexpected hour {hour:?}")))?;
-            *counts.entry((time, kind)).or_default() +=
-                CdnCounts::of_status(row.dimensions.cache_status.as_deref(), row.count, row.sum.edge_response_bytes);
+            if is_hit(row.dimensions.cache_status.as_deref()) {
+                *counts.entry((time, kind)).or_default() +=
+                    CdnCounts { hits: row.count, bytes: row.sum.edge_response_bytes };
+            }
         }
     }
     Ok(counts)
@@ -447,21 +441,21 @@ async fn final_hours(db: &impl ConnectionTrait, start: i64, end: i64) -> Result<
     Ok(rows.iter().map(|row| row.try_get("", "hour")).collect::<Result<_, _>>()?)
 }
 
-/// Replace the counts of every hour of a window, also those without requests: an hour
+/// Replace the counts of every hour of a window, also those without hits: an hour
 /// that has no rows was never fetched.
 async fn save(db: &impl ConnectionTrait, start: i64, end: i64, counts: &Counts, now: i64) -> Result<(), AppError> {
     let rows: Vec<_> = hours_back(start, end).flat_map(|hour| ImageType::ALL.map(|kind| (hour, kind))).collect();
     // One statement, so all or nothing.
     let sql = format!(
-        "INSERT INTO usage_cdn (hour, kind, requests, hits, no_cache, bytes, fetched_at) VALUES {} \
-         ON CONFLICT(hour, kind) DO UPDATE SET requests = excluded.requests, hits = excluded.hits, \
-         no_cache = excluded.no_cache, bytes = excluded.bytes, fetched_at = excluded.fetched_at",
-        vec!["(?, ?, ?, ?, ?, ?, ?)"; rows.len()].join(", "),
+        "INSERT INTO usage_cdn (hour, kind, hits, bytes, fetched_at) VALUES {} \
+         ON CONFLICT(hour, kind) DO UPDATE SET hits = excluded.hits, bytes = excluded.bytes, \
+         fetched_at = excluded.fetched_at",
+        vec!["(?, ?, ?, ?, ?)"; rows.len()].join(", "),
     );
     let values = rows.iter().flat_map(|&(hour, kind)| {
-        let CdnCounts { requests, hits, no_cache, bytes } = counts.get(&(hour, kind)).copied().unwrap_or_default();
+        let CdnCounts { hits, bytes } = counts.get(&(hour, kind)).copied().unwrap_or_default();
         let kind: SqlValue = kind.db_value().into();
-        [hour.into(), kind, requests.into(), hits.into(), no_cache.into(), bytes.into(), now.into()]
+        [hour.into(), kind, hits.into(), bytes.into(), now.into()]
     });
     db.execute(sql_with(&sql, values)).await?;
     Ok(())
@@ -477,26 +471,39 @@ pub struct CdnBucket {
 }
 
 /// Images delivered by the CDN and this server together.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Combined {
-    /// The first hour counted here.
-    pub since: i64,
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CombinedCounts {
     pub cdn_hits: i64,
     pub server_hits: i64,
     pub renders: i64,
 }
 
-/// Body of `GET /api/admin/stats/cdn`, if it is configured.
+impl AddAssign for CombinedCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.cdn_hits += other.cdn_hits;
+        self.server_hits += other.server_hits;
+        self.renders += other.renders;
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Combined {
+    /// The first hour counted here.
+    pub since: i64,
+    #[serde(flatten)]
+    pub totals: CombinedCounts,
+    pub by_kind: BTreeMap<&'static str, CombinedCounts>,
+}
+
+/// `cdn` in the body of `GET /api/admin/stats/usage`.
 #[derive(Debug, Serialize)]
 pub struct CdnReport {
-    pub range: &'static str,
-    pub bucket_secs: i64,
     /// When counts were last saved.
     pub fetched_at: Option<i64>,
     pub error: Option<LastError>,
     /// Older hours are still being fetched.
     pub backfilling: bool,
-    /// The oldest hour with requests, whatever the range.
+    /// The oldest hour with hits, whatever the range.
     pub since: Option<i64>,
     /// End of the newest hour fetched.
     pub until: Option<i64>,
@@ -524,16 +531,10 @@ impl CdnStats {
             .collect();
         let mut by_kind: BTreeMap<_, _> =
             ImageType::ALL.into_iter().map(|kind| (kind.label(), CdnCounts::default())).collect();
-        let sql = "SELECT (hour - ?1) / ?2 AS bucket, kind, SUM(requests) AS requests, SUM(hits) AS hits, \
-                   SUM(no_cache) AS no_cache, SUM(bytes) AS bytes FROM usage_cdn \
+        let sql = "SELECT (hour - ?1) / ?2 AS bucket, kind, SUM(hits) AS hits, SUM(bytes) AS bytes FROM usage_cdn \
                    WHERE hour >= ?1 AND hour < ?3 GROUP BY bucket, kind";
         for row in db.query_all(sql_with(sql, [start.into(), bucket_secs.into(), end.into()])).await? {
-            let counts = CdnCounts {
-                requests: row.try_get("", "requests")?,
-                hits: row.try_get("", "hits")?,
-                no_cache: row.try_get("", "no_cache")?,
-                bytes: row.try_get("", "bytes")?,
-            };
+            let counts = CdnCounts { hits: row.try_get("", "hits")?, bytes: row.try_get("", "bytes")? };
             totals += counts;
             buckets[row.try_get::<i64>("", "bucket")? as usize].counts += counts;
             let kind: String = row.try_get("", "kind")?;
@@ -543,7 +544,7 @@ impl CdnStats {
         }
 
         // Reads the whole table, which has at most 90 days of hours.
-        let sql = "SELECT MAX(fetched_at) AS fetched_at, MIN(CASE WHEN requests > 0 THEN hour END) AS since, \
+        let sql = "SELECT MAX(fetched_at) AS fetched_at, MIN(CASE WHEN hits > 0 THEN hour END) AS since, \
                    MAX(hour) AS newest FROM usage_cdn";
         let (fetched_at, since, until) = match db.query_one(sql_with(sql, [])).await? {
             Some(row) => (
@@ -561,43 +562,35 @@ impl CdnStats {
         }
 
         let error = *self.last_error.lock().unwrap_or_else(PoisonError::into_inner);
-        let range = range.as_str();
-        Ok(CdnReport {
-            range,
-            bucket_secs,
-            fetched_at,
-            error,
-            backfilling,
-            since,
-            until,
-            missing_hours,
-            totals,
-            buckets,
-            by_kind,
-            combined,
-        })
+        Ok(CdnReport { fetched_at, error, backfilling, since, until, missing_hours, totals, buckets, by_kind, combined })
     }
 }
 
 /// Add up the hours that both sides know. A request that the CDN passed on is counted
 /// by this server, as a hit or a render, so only the CDN's hits are added to those.
 async fn combine(db: &impl ConnectionTrait, start: i64, end: i64) -> Result<Option<Combined>, AppError> {
-    // Counting began some time within the server's first hour, so that is left out. An
-    // hour in which the server counted nothing has no rows there.
-    let sql = "SELECT MIN(c.hour) AS since, SUM(c.hits) AS cdn_hits, COALESCE(SUM(s.hits), 0) AS server_hits, \
-               COALESCE(SUM(s.renders), 0) AS renders FROM \
-               (SELECT hour, SUM(hits) AS hits FROM usage_cdn WHERE hour >= ?1 AND hour < ?2 \
-                AND hour > (SELECT MIN(hour) FROM usage_images) GROUP BY hour) c \
-               LEFT JOIN (SELECT hour, SUM(hits) AS hits, SUM(renders) AS renders FROM usage_images \
-                WHERE hour >= ?1 AND hour < ?2 GROUP BY hour) s ON s.hour = c.hour";
-    let Some(row) = db.query_one(sql_with(sql, [start.into(), end.into()])).await? else { return Ok(None) };
-    let Some(since) = row.try_get("", "since")? else { return Ok(None) };
-    Ok(Some(Combined {
-        since,
-        cdn_hits: row.try_get("", "cdn_hits")?,
-        server_hits: row.try_get("", "server_hits")?,
-        renders: row.try_get("", "renders")?,
-    }))
+    // Counting began some time within the server's first hour, so that is left out. The
+    // server has no row where it counted nothing, but every hour fetched has all kinds.
+    let sql = "SELECT kind, MIN(hour) AS since, SUM(usage_cdn.hits) AS cdn_hits, \
+               COALESCE(SUM(usage_images.hits), 0) AS server_hits, COALESCE(SUM(renders), 0) AS renders \
+               FROM usage_cdn LEFT JOIN usage_images USING (hour, kind) \
+               WHERE hour >= ? AND hour < ? AND hour > (SELECT MIN(hour) FROM usage_images) GROUP BY kind";
+    let mut combined: Option<Combined> = None;
+    for row in db.query_all(sql_with(sql, [start.into(), end.into()])).await? {
+        let kind: String = row.try_get("", "kind")?;
+        let Some(kind) = ImageType::ALL.into_iter().find(|k| k.db_value() == kind) else { continue };
+        let counts = CombinedCounts {
+            cdn_hits: row.try_get("", "cdn_hits")?,
+            server_hits: row.try_get("", "server_hits")?,
+            renders: row.try_get("", "renders")?,
+        };
+        let since = row.try_get("", "since")?;
+        let combined =
+            combined.get_or_insert_with(|| Combined { since, totals: Default::default(), by_kind: BTreeMap::new() });
+        combined.totals += counts;
+        combined.by_kind.insert(kind.label(), counts);
+    }
+    Ok(combined)
 }
 
 #[cfg(test)]
@@ -646,21 +639,13 @@ mod tests {
 
     #[test]
     fn cache_statuses() {
-        let of = |status| {
-            let counts = CdnCounts::of_status(status, 3, 50);
-            assert_eq!((counts.requests, counts.bytes), (3, 50));
-            (counts.hits, counts.no_cache)
-        };
         for status in ["hit", "stale", "updating"] {
-            assert_eq!(of(Some(status)), (3, 0), "{status}");
+            assert!(is_hit(Some(status)), "{status}");
         }
-        for status in ["none", "unknown"] {
-            assert_eq!(of(Some(status)), (0, 3), "{status}");
+        for status in ["none", "unknown", "miss", "expired", "revalidated", "bypass", "dynamic", "ignored", "new", ""] {
+            assert!(!is_hit(Some(status)), "{status}");
         }
-        for status in ["miss", "expired", "revalidated", "bypass", "dynamic", "ignored", "new", ""] {
-            assert_eq!(of(Some(status)), (0, 0), "{status}");
-        }
-        assert_eq!(of(None), (0, 0));
+        assert!(!is_hit(None));
     }
 
     #[test]

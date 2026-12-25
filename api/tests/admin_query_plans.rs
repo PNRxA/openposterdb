@@ -155,7 +155,7 @@ async fn cache_stats_read_indexes_in_pages() {
 #[tokio::test]
 async fn cdn_stats_read_their_range() {
     let (_app, state) = common::setup_test_app().await;
-    let insert = "INSERT INTO usage_cdn VALUES (0, 'p', 1, 1, 0, 1, 1), (3600, 'p', 1, 1, 0, 1, 1); \
+    let insert = "INSERT INTO usage_cdn VALUES (0, 'p', 1, 1, 1), (3600, 'p', 1, 1, 1); \
                   INSERT INTO usage_images (hour, kind, hits) VALUES (0, 'p', 1), (3600, 'p', 1)";
     state.db.execute_unprepared(insert).await.unwrap();
     let recorder = Recorder::new(&state.db);

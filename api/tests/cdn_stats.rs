@@ -1,5 +1,5 @@
 //! Statistics of the CDN: what is asked of Cloudflare, what is saved of its answers,
-//! and what `GET /api/admin/stats/cdn` makes of it.
+//! and what `GET /api/admin/stats/usage` makes of it.
 //!
 //! A local mock stands in for Cloudflare, so nothing touches the network.
 
@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Json;
 use chrono::DateTime;
 use openposterdb_api::cache::ImageType;
-use openposterdb_api::services::cdn_stats::{CdnCounts, CdnReport, CdnStats, Combined, ErrorKind};
+use openposterdb_api::services::cdn_stats::{CdnCounts, CdnReport, CdnStats, CombinedCounts, ErrorKind};
 use openposterdb_api::services::usage::{self, Outcome, UsageRange};
 use openposterdb_api::{build_app, AppState};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
@@ -195,8 +195,8 @@ async fn number(db: &DatabaseConnection, sql: &str) -> i64 {
     row.try_get_by_index::<Option<i64>>(0).unwrap().unwrap_or_default()
 }
 
-fn counts(requests: i64, hits: i64, no_cache: i64, bytes: i64) -> CdnCounts {
-    CdnCounts { requests, hits, no_cache, bytes }
+fn counts(hits: i64, bytes: i64) -> CdnCounts {
+    CdnCounts { hits, bytes }
 }
 
 // --- What is asked and saved ---
@@ -237,12 +237,13 @@ async fn queries_filter_on_cdn_addresses_and_never_ask_for_paths() {
 }
 
 #[tokio::test]
-async fn cache_statuses_are_added_up_by_hour_and_kind() {
+async fn only_hits_are_saved_by_hour_and_kind() {
     let cf = cloudflare().await;
     let hour = END - HOUR;
     cf.mock().traffic = [
-        ("hit", 10), ("stale", 20), ("updating", 40), // hits
-        ("none", 100), ("unknown", 200), // not looked up in the cache
+        ("hit", 10), ("stale", 20), ("updating", 40),
+        // Not looked up in the cache, or sent on to the server.
+        ("none", 100), ("unknown", 200),
         ("miss", 1000), ("expired", 1000), ("revalidated", 1000), ("bypass", 1000), ("dynamic", 1000), ("new", 1000),
     ]
     .into_iter()
@@ -251,20 +252,27 @@ async fn cache_statuses_are_added_up_by_hour_and_kind() {
         (hour, "poster", json!(null), 1000, 2000),
         (hour, "logo", json!("hit"), 3, 5),
         (hour - HOUR, "episode", json!("hit"), 7, 11),
+        (hour - 2 * HOUR, "backdrop", json!("miss"), 9, 13),
     ])
     .collect();
     cf.run().await.unwrap();
 
     let report = cf.report(UsageRange::Day).await;
-    assert_eq!(report.by_kind["poster"], counts(7370, 70, 300, 14_740));
-    assert_eq!(report.by_kind["logo"], counts(3, 3, 0, 5));
-    assert_eq!(report.by_kind["backdrop"], counts(0, 0, 0, 0));
-    assert_eq!(report.by_kind["episode"], counts(7, 7, 0, 11));
-    assert_eq!(report.totals, counts(7380, 80, 300, 14_756));
+    assert_eq!(report.by_kind["poster"], counts(70, 140));
+    assert_eq!(report.by_kind["logo"], counts(3, 5));
+    assert_eq!(report.by_kind["backdrop"], counts(0, 0));
+    assert_eq!(report.by_kind["episode"], counts(7, 11));
+    assert_eq!(report.totals, counts(80, 156));
     let bucket = |time| report.buckets.iter().find(|b| b.start == time).unwrap().counts;
-    assert_eq!(bucket(hour), counts(7373, 73, 300, 14_745));
-    assert_eq!(bucket(hour - HOUR), counts(7, 7, 0, 11));
+    assert_eq!(bucket(hour), counts(73, 145));
+    assert_eq!(bucket(hour - HOUR), counts(7, 11));
     assert_eq!(report.buckets.last().unwrap().start, END);
+    assert_eq!(report.since, Some(hour - HOUR), "not the hour with only a miss");
+    // Nothing of the others is in the database either.
+    assert_eq!(number(cf.db(), "SELECT SUM(hits) FROM usage_cdn").await, 80);
+    assert_eq!(number(cf.db(), "SELECT SUM(bytes) FROM usage_cdn").await, 156);
+    let columns = "SELECT COUNT(*) FROM pragma_table_info('usage_cdn') WHERE name NOT IN ('hour', 'kind', 'hits', 'bytes', 'fetched_at')";
+    assert_eq!(number(cf.db(), columns).await, 0);
 }
 
 #[tokio::test]
@@ -274,8 +282,8 @@ async fn the_first_run_goes_back_as_far_as_cloudflare_does() {
     // 2 days before 15:20, an hour later, up to a whole hour: 17:00, which is 46 hours.
     assert_eq!(cf.run_windows().await, [(day, 0), (46, day)]);
     assert_eq!(cf.saved_hours().await, (1..=46).collect());
-    // Hours without requests have rows too.
-    assert_eq!(number(cf.db(), "SELECT COUNT(*) FROM usage_cdn WHERE requests = 0").await, 46 * 4);
+    // Hours without hits have rows too.
+    assert_eq!(number(cf.db(), "SELECT COUNT(*) FROM usage_cdn WHERE hits = 0").await, 46 * 4);
 
     // Longer than we keep counts.
     cf.mock().limits = limits(31 * DAY, 365 * DAY);
@@ -352,15 +360,15 @@ async fn fetching_again_replaces_the_counts() {
     let cf = cloudflare().await;
     cf.mock().traffic = vec![
         (END - HOUR, "poster", json!("hit"), 10, 100),
-        (END - 2 * HOUR, "poster", json!("miss"), 5, 50),
+        (END - 2 * HOUR, "poster", json!("hit"), 5, 50),
     ];
     cf.run().await.unwrap();
     cf.run().await.unwrap();
-    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(15, 10, 0, 150));
+    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(15, 150));
     // Later counts, also lower ones or none.
     cf.mock().traffic = vec![(END - HOUR, "poster", json!("hit"), 8, 80)];
     cf.run().await.unwrap();
-    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(8, 8, 0, 80));
+    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(8, 80));
 }
 
 #[tokio::test]
@@ -384,7 +392,7 @@ async fn hours_last_fetched_early_are_fetched_again() {
     cf.stats.run(cf.db(), NOW + 3 * DAY).await.unwrap();
     // Up to the last hour that was a day old in the first run.
     assert_eq!(cf.mock().windows(), [(-48, -72), (-24, -48), (0, -24), (23, 0)]);
-    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(12, 12, 0, 120));
+    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(12, 120));
 }
 
 #[tokio::test]
@@ -558,7 +566,7 @@ async fn the_token_is_never_logged() {
 // --- The report ---
 
 #[tokio::test]
-async fn hours_never_fetched_are_told_from_those_without_requests() {
+async fn hours_never_fetched_are_told_from_those_without_hits() {
     let cf = cloudflare().await;
     let empty = cf.report(UsageRange::Week).await;
     assert_eq!((empty.since, empty.until, empty.fetched_at, empty.missing_hours), (None, None, None, 0));
@@ -566,12 +574,15 @@ async fn hours_never_fetched_are_told_from_those_without_requests() {
 
     let at = |h| END - h * HOUR;
     cf.run().await.unwrap();
-    assert_eq!(cf.report(UsageRange::Week).await.since, None, "no requests yet");
-    cf.mock().traffic = vec![(at(20), "logo", json!("miss"), 1, 1), (at(2), "logo", json!("hit"), 1, 1)];
+    cf.mock().traffic = vec![(at(22), "logo", json!("miss"), 1, 1)];
+    cf.run().await.unwrap();
+    let report = cf.report(UsageRange::Week).await;
+    assert_eq!((report.since, report.until, report.missing_hours), (None, Some(END), 0), "no hits yet");
+    cf.mock().traffic = vec![(at(20), "logo", json!("hit"), 1, 1), (at(2), "logo", json!("hit"), 1, 1)];
     cf.run().await.unwrap();
     cf.delete_hours(&format!("hour IN ({}, {}, {})", at(40), at(10), at(1))).await;
     let report = cf.report(UsageRange::Week).await;
-    // Not the hour before the first requests, nor the one that is the newest.
+    // Not the hour before the first hits, nor the one that is the newest.
     assert_eq!((report.since, report.until, report.missing_hours), (Some(at(20)), Some(at(1)), 1));
     // The hour of 15:00 is in the range but not over, so it isn't missing either.
     let day = cf.report(UsageRange::Day).await;
@@ -585,11 +596,13 @@ async fn hours_never_fetched_are_told_from_those_without_requests() {
 async fn the_combined_counts_are_of_hours_both_sides_know() {
     let cf = cloudflare().await;
     let at = |h| END - h * HOUR;
-    let record = |hour, outcome, times| {
+    let record_kind = |hour, kind, outcome, times| {
         for _ in 0..times {
-            cf.state.usage.record_at(hour, ImageType::Poster, outcome, None);
+            cf.state.usage.record_at(hour, kind, outcome, None);
         }
     };
+    let record = |hour, outcome, times| record_kind(hour, ImageType::Poster, outcome, times);
+    let sums = |cdn_hits, server_hits, renders| CombinedCounts { cdn_hits, server_hits, renders };
     // The CDN is used since 30 hours ago; counted here since 10 hours ago.
     cf.mock().traffic = [30, 10, 9, 5, 2]
         .into_iter()
@@ -601,13 +614,15 @@ async fn the_combined_counts_are_of_hours_both_sides_know() {
     record(at(10), Outcome::Render, 1);
     cf.state.usage.flush(cf.db()).await.unwrap();
     // The first hour here is partial, all the others count, also those without requests.
-    let combined = Combined { since: at(9), cdn_hits: 300, server_hits: 0, renders: 0 };
-    assert_eq!(cf.report(UsageRange::Week).await.combined, Some(combined));
+    let combined = cf.report(UsageRange::Week).await.combined.unwrap();
+    assert_eq!((combined.since, combined.totals), (at(9), sums(300, 0, 0)));
 
     record(at(9), Outcome::Hit, 4);
     record(at(9), Outcome::Render, 3);
     record(at(5), Outcome::Hit, 5);
     record(at(2), Outcome::Hit, 1);
+    record_kind(at(2), ImageType::Logo, Outcome::Hit, 2);
+    record_kind(at(2), ImageType::Episode, Outcome::Render, 8);
     for outcome in [Outcome::Redirect, Outcome::ClientError, Outcome::ServerError, Outcome::BackgroundRender] {
         record(at(9), outcome, 1);
     }
@@ -615,8 +630,12 @@ async fn the_combined_counts_are_of_hours_both_sides_know() {
     record(END, Outcome::Render, 6);
     cf.state.usage.flush(cf.db()).await.unwrap();
     cf.delete_hours(&format!("hour = {}", at(5))).await;
-    let combined = Combined { since: at(9), cdn_hits: 200, server_hits: 5, renders: 3 };
-    assert_eq!(cf.report(UsageRange::Week).await.combined, Some(combined), "misses are not added");
+    let combined = cf.report(UsageRange::Week).await.combined.unwrap();
+    assert_eq!((combined.since, combined.totals), (at(9), sums(200, 7, 11)), "misses are not added");
+    let kinds = [
+        ("backdrop", sums(0, 0, 0)), ("episode", sums(0, 0, 8)), ("logo", sums(0, 2, 0)), ("poster", sums(200, 5, 3)),
+    ];
+    assert_eq!(combined.by_kind.into_iter().collect::<Vec<_>>(), kinds);
 
     // Counted here for longer than the CDN is used.
     cf.state.usage.record_at(at(45), ImageType::Poster, Outcome::Render, None);
@@ -652,25 +671,30 @@ async fn get(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode,
     (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 
-const URI: &str = "/api/admin/stats/cdn";
+const URI: &str = "/api/admin/stats/usage";
 
-#[tokio::test]
-async fn endpoint_needs_an_admin_and_a_known_range() {
-    let (app, _state) = common::setup_test_app().await;
-    let key_token = common::setup_api_key_session(&app).await;
-    assert_eq!(get(&app, URI, None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(get(&app, URI, Some(&key_token)).await.0, StatusCode::UNAUTHORIZED);
-    let (app, _state) = common::setup_test_app().await;
-    let token = common::setup_admin(&app).await;
-    assert_eq!(get(&app, &format!("{URI}?range=1h"), Some(&token)).await.0, StatusCode::BAD_REQUEST);
+impl Cloudflare {
+    /// The app with access to Cloudflare configured, and the token of an admin.
+    async fn app(&self) -> (axum::Router, String) {
+        let mut state = (*self.state).clone();
+        state.cdn_stats = Some(self.stats.clone());
+        state.config.cloudflare_zone_id = Some(ZONE.into());
+        state.config.cloudflare_analytics_token = Some(TOKEN.into());
+        let app = build_app(Arc::new(state));
+        let token = common::setup_admin(&app).await;
+        (app, token)
+    }
 }
 
 #[tokio::test]
 async fn unconfigured() {
     let (app, state) = common::setup_test_app().await;
     let token = common::setup_admin(&app).await;
-    assert_eq!(get(&app, URI, Some(&token)).await, (StatusCode::OK, json!({"configured": false})));
-    assert_eq!(get(&app, "/api/admin/stats/usage", Some(&token)).await.1["cdn_stats"], false);
+    // Also if there are counts from when it was configured.
+    let insert = "INSERT INTO usage_cdn VALUES (unixepoch() / 3600 * 3600, 'p', 5, 5, 1)";
+    state.db.execute_unprepared(insert).await.unwrap();
+    let (status, body) = get(&app, URI, Some(&token)).await;
+    assert_eq!((status, body.get("cdn")), (StatusCode::OK, Some(&json!(null))));
 
     let mut config = state.config.clone();
     let mut configured = |zone: Option<&str>, token: Option<&str>| {
@@ -687,28 +711,24 @@ async fn unconfigured() {
 #[tokio::test]
 async fn endpoint_shows_what_was_saved_without_asking_cloudflare() {
     let cf = cloudflare().await;
-    let mut state = (*cf.state).clone();
-    state.cdn_stats = Some(cf.stats.clone());
-    state.config.cloudflare_zone_id = Some(ZONE.into());
-    state.config.cloudflare_analytics_token = Some(TOKEN.into());
-    let app = build_app(Arc::new(state));
-    let token = common::setup_admin(&app).await;
-    let zeros = json!({"requests": 0, "hits": 0, "no_cache": 0, "bytes": 0});
-    for (range, bucket_secs, count) in [("24h", HOUR, 24), ("7d", DAY, 7), ("30d", DAY, 30), ("90d", DAY, 90)] {
+    let (app, token) = cf.app().await;
+    let zeros = json!({"hits": 0, "bytes": 0});
+    for range in ["24h", "7d", "30d", "90d"] {
         let (status, mut body) = get(&app, &format!("{URI}?range={range}"), Some(&token)).await;
-        assert_eq!(status, StatusCode::OK);
-        let buckets = body.as_object_mut().unwrap().remove("buckets").unwrap();
-        assert_eq!(buckets.as_array().unwrap().len(), count);
-        let (_, usage) = get(&app, &format!("/api/admin/stats/usage?range={range}"), Some(&token)).await;
-        assert_eq!(usage["cdn_stats"], true);
-        for (bucket, other) in buckets.as_array().unwrap().iter().zip(usage["buckets"].as_array().unwrap()) {
-            assert_eq!(bucket, &json!({"start": other["start"], "requests": 0, "hits": 0, "no_cache": 0, "bytes": 0}));
-        }
+        assert_eq!((status, &body["range"]), (StatusCode::OK, &json!(range)));
+        let buckets = body["cdn"].as_object_mut().unwrap().remove("buckets").unwrap();
+        let expected: Vec<_> = body["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bucket| json!({"start": bucket["start"], "hits": 0, "bytes": 0}))
+            .collect();
+        assert_eq!(buckets, json!(expected));
         assert_eq!(
-            body,
+            body["cdn"],
             json!({
-                "configured": true, "range": range, "bucket_secs": bucket_secs, "fetched_at": null, "error": null,
-                "backfilling": false, "since": null, "until": null, "missing_hours": 0, "totals": zeros,
+                "fetched_at": null, "error": null, "backfilling": false, "since": null, "until": null,
+                "missing_hours": 0, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros}, "combined": null
             })
         );
@@ -719,12 +739,56 @@ async fn endpoint_shows_what_was_saved_without_asking_cloudflare() {
     cf.mock().answer = Some((200, errors(&format!("Zone not found {TOKEN}"), "authz")));
     cf.run().await.unwrap_err();
     let (_, body) = get(&app, URI, Some(&token)).await;
-    assert_eq!(body["error"], json!({"kind": "zone_not_found", "at": NOW}));
+    assert_eq!(body["cdn"]["error"], json!({"kind": "zone_not_found", "at": NOW}));
     let settings = get(&app, "/api/admin/settings", Some(&token)).await.1;
     let stats = get(&app, "/api/admin/stats", Some(&token)).await.1;
     for body in [body, settings, stats] {
         assert!(!body.to_string().contains(TOKEN) && !body.to_string().contains(ZONE));
     }
+}
+
+#[tokio::test]
+async fn the_servers_own_counts_stay_as_they_are() {
+    let cf = cloudflare().await;
+    let (app, token) = cf.app().await;
+    // The endpoint uses the real time, but whole days ago is in the range whatever it is.
+    let now = chrono::Utc::now().timestamp();
+    let hour = now - now % HOUR - DAY;
+    for (time, outcome) in [(hour - HOUR, Outcome::Hit), (hour, Outcome::Render), (hour, Outcome::Redirect)] {
+        cf.state.usage.record_at(time, ImageType::Poster, outcome, None);
+    }
+    cf.state.usage.flush(cf.db()).await.unwrap();
+    let (_, mut before) = get(&app, URI, Some(&token)).await;
+    assert_eq!(before["cdn"]["totals"]["hits"], 0);
+
+    cf.mock().traffic = vec![
+        (hour, "poster", json!("hit"), 100, 1000),
+        (hour, "logo", json!("stale"), 10, 200),
+        (hour, "poster", json!("miss"), 7, 70),
+        (hour, "poster", json!("none"), 9, 90),
+    ];
+    cf.mock().not_older_than = i64::MAX / 2;
+    cf.stats.run(cf.db(), now).await.unwrap();
+    let (_, mut after) = get(&app, URI, Some(&token)).await;
+    let cdn = after.as_object_mut().unwrap().remove("cdn").unwrap();
+    before.as_object_mut().unwrap().remove("cdn");
+    assert_eq!(after, before);
+    assert_eq!(after["totals"]["requests"], 3);
+
+    assert_eq!(cdn["totals"], json!({"hits": 110, "bytes": 1200}));
+    assert_eq!(cdn["by_kind"]["poster"], json!({"hits": 100, "bytes": 1000}));
+    let zeros = json!({"cdn_hits": 0, "server_hits": 0, "renders": 0});
+    assert_eq!(
+        cdn["combined"],
+        json!({
+            "since": hour, "cdn_hits": 110, "server_hits": 0, "renders": 1,
+            "by_kind": {
+                "poster": {"cdn_hits": 100, "server_hits": 0, "renders": 1},
+                "logo": {"cdn_hits": 10, "server_hits": 0, "renders": 0},
+                "backdrop": zeros, "episode": zeros
+            }
+        })
+    );
 }
 
 #[tokio::test]

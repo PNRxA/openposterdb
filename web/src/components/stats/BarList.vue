@@ -26,6 +26,8 @@ const props = defineProps<{
   max?: number
   /** The items are the top of a longer list: leave the rest out instead of adding it up. */
   topList?: boolean
+  /** CSS color of the bars. */
+  color?: string
   /** For IDs. */
   mono?: boolean
 }>()
@@ -60,7 +62,7 @@ const full = computed(() => props.max ?? Math.max(1, ...rows.value.map((row) => 
             v-if="row.value"
             class="h-full min-w-0.5 rounded-r-[3px] forced-color-adjust-none"
             :class="row.key === ' other' ? 'bg-control' : 'bg-chart-1'"
-            :style="{ width: `${(row.value / full) * 100}%` }"
+            :style="{ width: `${(row.value / full) * 100}%`, background: color }"
           />
         </div>
       </li>

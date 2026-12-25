@@ -261,7 +261,7 @@ impl UsageRange {
             .ok_or_else(|| AppError::BadRequest("range must be 24h, 7d, 30d or 90d".into()))
     }
 
-    pub(super) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Day => "24h",
             Self::Week => "7d",
@@ -327,7 +327,7 @@ pub struct ApiKeyUsage {
     pub requests: i64,
 }
 
-/// Body of `GET /api/admin/stats/usage`.
+/// Body of `GET /api/admin/stats/usage`, but for what the CDN counted.
 #[derive(Debug, Serialize)]
 pub struct UsageReport {
     pub range: &'static str,

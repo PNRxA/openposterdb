@@ -652,7 +652,7 @@ async fn an_empty_history_is_all_zeros() {
         assert_eq!(
             body,
             json!({
-                "external_cache_only": false, "cdn_stats": false, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
+                "external_cache_only": false, "cdn": null, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros},
                 "upstream": [], "api_keys": []
             })

@@ -282,14 +282,12 @@ pub const SCHEMA_SQL: &[&str] = &[
         errors  INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (hour, service)
     ) WITHOUT ROWID",
-    // What Cloudflare counted for `/c/` addresses, written by `services::cdn_stats`. An
-    // hour that was fetched has a row for every kind, zeros included.
+    // Requests for `/c/` addresses that Cloudflare answered from its cache, written by
+    // `services::cdn_stats`. An hour that was fetched has a row for every kind, zeros included.
     "CREATE TABLE IF NOT EXISTS usage_cdn (
         hour       INTEGER NOT NULL,
         kind       TEXT NOT NULL,
-        requests   INTEGER NOT NULL,
         hits       INTEGER NOT NULL,
-        no_cache   INTEGER NOT NULL,
         bytes      INTEGER NOT NULL,
         fetched_at INTEGER NOT NULL,
         PRIMARY KEY (hour, kind)

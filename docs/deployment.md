@@ -100,7 +100,7 @@ Purging in the admin pages does not purge Cloudflare. To remove its copies as we
 
 ### CDN statistics
 
-The server doesn't see the requests that Cloudflare answers from its cache. It can fetch their number from Cloudflare once an hour and show it on the **Stats** page. This is optional. Cloudflare offers this data on all plans, including Free.
+The server doesn't see the requests that Cloudflare answers from its cache. It can fetch their number from Cloudflare once an hour and add it to the usage figures on the **Stats** page. This is optional. Cloudflare offers this data on all plans, including Free.
 
 **The figures need `ENABLE_CDN_REDIRECTS`.** Only requests for `/c/` addresses are counted, and clients are only sent to those when it is on.
 
@@ -124,32 +124,32 @@ The server doesn't see the requests that Cloudflare answers from its cache. It c
 
 4. **Restart** the server. With Docker Compose, run `docker compose up -d`, as `docker compose restart` does not pick up new variables.
 
-The **Stats** page then has a **CDN** section with the requests at the CDN, its hit rate, the bandwidth, and the hit rate of the CDN and the server together. The last day appears first, usually within a minute. Older days follow, about 10 per minute, as far back as Cloudflare still has them and up to 90 days. The server asks Cloudflare how far back that is. Since [October 2026](https://developers.cloudflare.com/changelog/post/2026-10-02-30-days-analytics-on-every-plan/) it is at least 31 days on the Free and Pro plans. The server keeps what it has fetched for 90 days, so the history grows beyond Cloudflare's.
+The **Usage** section of the **Stats** page then includes the requests that the CDN answered, shows the hit rate of the CDN and the server together, and has the bandwidth of the CDN. The last day appears first, usually within a minute. Older days follow, about 10 per minute, as far back as Cloudflare still has them and up to 90 days. The server asks Cloudflare how far back that is. Since [October 2026](https://developers.cloudflare.com/changelog/post/2026-10-02-30-days-analytics-on-every-plan/) it is at least 31 days on the Free and Pro plans. The server keeps what it has fetched for 90 days, so the history grows beyond Cloudflare's.
 
 Good to know:
 
-- The figures are approximate, and the current hour is not included. See [Architecture → CDN statistics](architecture.md#cdn-statistics) for what is counted and how exact it is
-- All requests for `/c/` image addresses in the zone count. Several OpenPosterDB instances in one zone are added together, also if they have different hostnames
-- If you change `CLOUDFLARE_ZONE_ID`, the figures of the old zone stay until they are 90 days old. Only those of the last 24 hours are replaced
+- Only the CDN's part comes from Cloudflare. It is approximate, and lacks the current hour. Whatever reaches the server is still counted by the server, exactly. See [Architecture → CDN requests](architecture.md#cdn-requests) for the details
+- All `/c/` image addresses in the zone count. With several OpenPosterDB instances in one zone, each one shows the CDN's requests of all of them, also if they have different hostnames
+- If you change `CLOUDFLARE_ZONE_ID`, the CDN's figures of the old zone stay until they are 90 days old. Only those of the last 24 hours are replaced
 - If you restrict the server's outbound traffic, allow HTTPS to `api.cloudflare.com`
 
-**Troubleshooting.** If fetching fails, the CDN section shows one of these messages. The server's log has Cloudflare's own words, on a line with `failed to fetch CDN statistics`. The server tries again every 10 minutes and keeps the figures it has. Images are not affected.
+**Troubleshooting.** If fetching fails, the Usage section shows one of these messages. The server's log has Cloudflare's own words, on a line with `failed to fetch CDN statistics`. The server tries again every 10 minutes and keeps the figures it has. Images and the server's own counts are not affected.
 
 | Message | What to do |
 |---|---|
 | Cloudflare refused the API token. | The token is wrong, expired or deleted. Check `CLOUDFLARE_ANALYTICS_TOKEN`, then restart |
 | The API token may not read this zone's analytics. | Give the token **Analytics Read** for the zone in `CLOUDFLARE_ZONE_ID`. An edited token keeps its value, so no restart is needed |
 | Cloudflare could not find the zone. | Check `CLOUDFLARE_ZONE_ID`, then restart. It is the ID of the zone, not of the account. The token has to cover this zone |
-| Cloudflare does not offer these figures for this zone. | The zone has no access to the data that the server asks for |
-| Cloudflare is limiting requests for figures. | Wait. Other tools that use the same Cloudflare user's tokens share the limit |
+| Cloudflare does not offer CDN figures for this zone. | The zone has no access to the data that the server asks for |
+| Cloudflare is limiting requests for CDN figures. | Wait. Other tools that use the same Cloudflare user's tokens share the limit |
 | Could not reach Cloudflare. | Check that the server can connect to `api.cloudflare.com`. Cloudflare may also have a problem of its own |
 | Cloudflare gave an unexpected answer. | See the log |
 
 If there is no message:
 
-- **No CDN section**: One of the variables is missing. The log then has a warning if the other one is set. Neither being set is normal and not logged as a warning
-- **No requests at the CDN yet**: Check that `ENABLE_CDN_REDIRECTS` is on, that the domain is proxied by Cloudflare (orange cloud), and that clients use this domain. New requests take up to an hour and a quarter to appear
-- **A low hit rate**: Check the [cache rule](#cloudflare-configuration) for `/c/`
+- **Nothing about the CDN**, and a note that its requests are not counted: One of the variables is missing. The log then has a warning if the other one is set. Neither being set is normal and not logged as a warning
+- **The CDN has not answered any requests yet**: Check that `ENABLE_CDN_REDIRECTS` is on, that the domain is proxied by Cloudflare (orange cloud), and that clients use this domain. New requests take up to an hour and a quarter to appear
+- **Few requests from the CDN**: Check the [cache rule](#cloudflare-configuration) for `/c/`
 
 ### How the CDN flow works
 

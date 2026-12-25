@@ -205,55 +205,44 @@ Figures about the cached images, kept for 5 minutes (`generated_at` says when th
 GET /api/admin/stats/usage?range={24h|7d|30d|90d}
 ```
 
-Image requests, renders and upstream calls over the range (default `7d`), up to about a minute ago. `buckets` are hours for `24h` and UTC days otherwise, ending with the current one. `tracking_since` is the oldest hour with counts, or `null` if there are none yet. `cdn_stats` says whether the [statistics of the CDN](#cdn-statistics) are set up.
+Image requests, renders and upstream calls over the range (default `7d`), up to about a minute ago. `buckets` are hours for `24h` and UTC days otherwise, ending with the current one. `tracking_since` is the oldest hour with counts, or `null` if there are none yet.
 
 `requests` is the sum of `hits` (from memory or disk, or from memory only if `external_cache_only` is `true`), `renders`, `redirects`, `client_errors` and `server_errors`. `background_renders` are refreshes of stale images, not requests. `upstream` has the `calls` to each service, retries included, and how many ended in `errors` (no complete or readable answer, `429`, `5xx`, or a `401` or `403` from an API, which can mean a rejected key or a used-up quota). A `404` is not an error, and neither is a `403` for an image download, as the image may just be missing. `api_keys` lists the 20 busiest keys, where ID `0` is the free key.
 
-Requests that a CDN answers are not counted here, as they never reach the server. See [Usage history](architecture.md#usage-history) for details.
+All of these are the server's own exact counts. Requests that a CDN answers never reach it, so they are not included. See [Usage history](architecture.md#usage-history) for details.
 
-#### CDN statistics
-
-```
-GET /api/admin/stats/cdn?range={24h|7d|30d|90d}
-```
-
-Requests for `/c/` addresses as counted by Cloudflare, over the range (default `7d`). The answer comes from the database: calling this never contacts Cloudflare. Without `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_ANALYTICS_TOKEN` it is just `{ "configured": false }`. Otherwise:
+`cdn` has the requests that Cloudflare answered from its cache, or is `null` without `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_ANALYTICS_TOKEN`. It comes from the database too: calling this never contacts Cloudflare.
 
 ```json
 {
-  "configured": true,
-  "range": "7d",
-  "bucket_secs": 86400,
   "fetched_at": 1798125300,
   "error": null,
   "backfilling": false,
   "since": 1797400800,
   "until": 1798124400,
   "missing_hours": 0,
-  "totals": { "requests": 1200, "hits": 1000, "no_cache": 0, "bytes": 96000000 },
-  "buckets": [{ "start": 1797552000, "requests": 150, "hits": 120, "no_cache": 0, "bytes": 12000000 }],
-  "by_kind": { "poster": { "requests": 1100, "hits": 930, "no_cache": 0, "bytes": 90000000 } },
-  "combined": { "since": 1797552000, "cdn_hits": 1000, "server_hits": 80, "renders": 60 }
+  "totals": { "hits": 1000, "bytes": 96000000 },
+  "buckets": [{ "start": 1797552000, "hits": 120, "bytes": 12000000 }],
+  "by_kind": { "poster": { "hits": 930, "bytes": 90000000 } },
+  "combined": {
+    "since": 1797552000, "cdn_hits": 1000, "server_hits": 80, "renders": 60,
+    "by_kind": { "poster": { "cdn_hits": 930, "server_hits": 70, "renders": 50 } }
+  }
 }
 ```
 
-(`buckets` and `by_kind` are shortened here.) Times are Unix timestamps in seconds.
+(`buckets` and both `by_kind` are shortened here.) Times are Unix timestamps in seconds.
 
-- `bucket_secs`, `buckets`: hours for `24h` and UTC days otherwise, the same as in `stats/usage`
 - `fetched_at`: when figures were last saved, or `null` if there are none yet
 - `error`: why the last attempt to fetch figures failed, as `{ "kind", "at" }`, or `null` if it succeeded or none has ended since the server started. It also becomes `null` once a new attempt has the newest day and goes on with older hours. What was fetched before is still returned
 - `backfilling`: whether older hours are still being fetched, after the newest day
-- `since`: the oldest hour with requests, whatever the range, or `null`
-- `until`: the end of the newest hour that was fetched, or `null`. Later buckets are zero because nothing is known about them
+- `since`: the oldest hour with hits, whatever the range, or `null`
+- `until`: the end of the newest hour that was fetched, or `null`. Later hours count as zero because nothing is known about them
 - `missing_hours`: hours within the range that were never fetched, between `since` and `until`
-- `totals`, `buckets` and `by_kind` (`poster`, `logo`, `backdrop`, `episode`) have the same four figures:
-  - `requests`: all requests
-  - `hits`: those answered from Cloudflare's cache
-  - `no_cache`: those that Cloudflare answered itself before looking in its cache, e.g. because it blocked them
-  - `bytes`: what Cloudflare sent to visitors, for all requests
+- `totals`, `buckets` (the same as the server's) and `by_kind` (`poster`, `logo`, `backdrop`, `episode`): requests answered from Cloudflare's cache (`hits`) and what it sent for them (`bytes`). These are estimates, as Cloudflare samples its data
 - `combined`: images delivered by the CDN and the server together, or `null` if there is no hour that both have counted. `since` is the first hour included. `cdn_hits` are from the CDN's cache, `server_hits` from the server's, and `renders` had to be made
 
-The CDN hit rate is `hits / (requests - no_cache)`. The combined one is `(cdn_hits + server_hits) / (cdn_hits + server_hits + renders)`. See [CDN statistics](architecture.md#cdn-statistics) for the reasons and limits.
+The combined hit rate is `(cdn_hits + server_hits) / (cdn_hits + server_hits + renders)`. See [CDN requests](architecture.md#cdn-requests) for the reasons and limits.
 
 | `error.kind` | Meaning |
 |---|---|

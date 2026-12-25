@@ -63,7 +63,7 @@ Invalid or out-of-range values are logged and replaced by the default. A fanart.
 
 ## CDN statistics
 
-Optional. Shows on the **Stats** page how many image requests Cloudflare's cache answered. Set both variables or neither: with only one, the server logs a warning and leaves the statistics off. See [Deployment](deployment.md#cdn-statistics) for how to get the values.
+Optional. Adds the image requests that Cloudflare answered from its cache to the usage figures on the **Stats** page. Set both variables or neither: with only one, the server logs a warning and leaves the statistics off. See [Deployment](deployment.md#cdn-statistics) for how to get the values.
 
 | Variable | Default | Description |
 |---|---|---|

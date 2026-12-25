@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { CdnErrorKind, CdnStats } from '@/lib/api'
 import { recent } from './format'
 
-/** Why the server could not fetch figures from Cloudflare, and what to do about it. */
+/** Why the server could not fetch the CDN's figures from Cloudflare, and what to do about it. */
 const props = defineProps<{
   error: NonNullable<CdnStats['error']>
   /** Older figures are still up. */
@@ -24,11 +24,11 @@ const PROBLEMS: Record<CdnErrorKind, { title: string; text: string }> = {
     text: 'Check CLOUDFLARE_ZONE_ID, then restart the server. The token in CLOUDFLARE_ANALYTICS_TOKEN has to cover this zone.',
   },
   unavailable: {
-    title: 'Cloudflare does not offer these figures for this zone.',
+    title: 'Cloudflare does not offer CDN figures for this zone.',
     text: 'The plan of the zone in CLOUDFLARE_ZONE_ID does not include them.',
   },
   rate_limited: {
-    title: 'Cloudflare is limiting requests for figures.',
+    title: 'Cloudflare is limiting requests for CDN figures.',
     text: 'There were too many in a short time. This should pass by itself.',
   },
   unreachable: {
@@ -50,8 +50,8 @@ const problem = computed(() => PROBLEMS[props.error.kind] ?? PROBLEMS.unexpected
     <p class="max-w-[75ch] text-pretty wrap-anywhere">{{ problem.text }}</p>
     <p class="mt-1 max-w-[75ch] text-pretty text-muted-foreground">
       Last tried: {{ recent(new Date(error.at * 1000)) }}. The server keeps trying.
-      {{ hasFigures ? 'Until it succeeds, the figures below may be out of date or incomplete.' : 'There are no figures until it succeeds.' }}
-      Images are not affected.
+      Until it succeeds, {{ hasFigures ? "the CDN's part below may be out of date or incomplete" : 'requests that the CDN answers are missing below' }}.
+      Images and the server's own counts are not affected.
     </p>
   </div>
 </template>

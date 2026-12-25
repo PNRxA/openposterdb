@@ -162,8 +162,6 @@ export interface RequestCounts {
 export interface UsageStats {
   /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
   external_cache_only?: boolean
-  /** The server fetches figures from Cloudflare, see `CdnStats`. Absent on older servers. */
-  cdn_stats?: boolean
   range: UsageRange
   /** An hour or a UTC day. */
   bucket_secs: number
@@ -175,15 +173,13 @@ export interface UsageStats {
   upstream: { service: string; calls: number; errors: number }[]
   /** The 20 busiest. The free key has ID 0. */
   api_keys: { id: number; name: string; requests: number }[]
+  /** Everything else here is only what reached the server. Null without access to Cloudflare's figures, absent on older servers. */
+  cdn?: CdnStats | null
 }
 
-/** Requests to `/c/` addresses that reached Cloudflare. Estimates, as it samples its data. */
+/** What the CDN answered from its cache, so that it never reached the server. Estimates, as Cloudflare samples its data. */
 export interface CdnCounts {
-  requests: number
-  /** Answered from its cache. */
   hits: number
-  /** Answered by Cloudflare itself without looking in its cache, such as blocked requests. */
-  no_cache: number
   bytes: number
 }
 
@@ -196,29 +192,33 @@ export type CdnErrorKind =
   | 'unreachable'
   | 'unexpected'
 
-/** `GET /api/admin/stats/cdn` on a server with access to Cloudflare's figures. All times are Unix seconds. */
+/** Images that nobody had to render, and those that the server did. */
+export interface CombinedCounts {
+  cdn_hits: number
+  server_hits: number
+  renders: number
+}
+
+/** The CDN's part of `UsageStats`, which the server fetches from Cloudflare. All times are Unix seconds. */
 export interface CdnStats {
-  configured: true
-  range: UsageRange
-  /** An hour or a UTC day, as in `UsageStats`. */
-  bucket_secs: number
   /** Null until the first figures are in. */
   fetched_at: number | null
   /** Why the last attempt failed. */
   error: { kind: CdnErrorKind; at: number } | null
   /** The newest day is in, and older hours are still being fetched. */
-  backfilling?: boolean
-  /** The oldest hour with requests, in any range. */
+  backfilling: boolean
+  /** The oldest hour with hits, in any range. */
   since: number | null
   /** End of the newest hour that was fetched. */
   until: number | null
   /** Hours of the range that were never fetched, between `since` and `until`. */
   missing_hours: number
   totals: CdnCounts
+  /** The same ones as in `UsageStats`. */
   buckets: (CdnCounts & { start: number })[]
   by_kind: Record<ImageKind, CdnCounts>
   /** Over the hours that both Cloudflare and this server have counted, from `since` on. Null without any. */
-  combined: { since: number; cdn_hits: number; server_hits: number; renders: number } | null
+  combined: (CombinedCounts & { since: number; by_kind: Record<ImageKind, CombinedCounts> }) | null
 }
 
 /** One item of `GET /api/keys`. */
@@ -317,8 +317,6 @@ export const adminApi = {
   getStats: (): Promise<Response> => get('/api/admin/stats'),
   getCacheStats: (): Promise<Response> => get('/api/admin/stats/cache'),
   getUsageStats: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/usage', { range })),
-  /** The server's own copy of Cloudflare's figures. */
-  getCdnStats: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/cdn', { range })),
   /** Clear every cached image, and the index of which rating sources each title has if asked to. */
   purgeAll: (ratingsIndex: boolean): Promise<Response> => post(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`),
   clearPosters: (): Promise<Response> => del('/api/admin/posters'),

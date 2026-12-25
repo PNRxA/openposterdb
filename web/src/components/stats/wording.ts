@@ -54,9 +54,6 @@ const EXTERNAL_CACHE_ONLY: StatsWording = {
   noImagesText: 'They are counted here once this server has made them.',
 }
 
-/** `stats` is undefined while loading, and older servers don't send the fields. */
-export function wordingFor(stats?: { external_cache_only?: boolean; cdn_stats?: boolean }): StatsWording {
-  const wording = stats?.external_cache_only ? EXTERNAL_CACHE_ONLY : WITH_FILES
-  if (!stats?.cdn_stats) return wording
-  return { ...wording, hitRateDetail: `Server ${stats.external_cache_only ? 'memory' : 'cache'} only, see CDN below` }
-}
+/** `stats` is undefined while loading, and older servers don't send the field. */
+export const wordingFor = (stats?: { external_cache_only?: boolean }): StatsWording =>
+  stats?.external_cache_only ? EXTERNAL_CACHE_ONLY : WITH_FILES
