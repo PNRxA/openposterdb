@@ -58,6 +58,7 @@ const BACKGROUNDS: SegmentedOption[] = [
   { value: 'k', label: 'Dark' },
   { value: 't', label: 'Transparent' },
   { value: 'n', label: 'None' },
+  { value: 'b', label: 'Bar', ariaLabel: 'Shared bar' },
 ]
 const POSTER_FITS: SegmentedOption[] = [
   { value: 'native', label: 'Native', ariaLabel: 'Native (source ratio)' },
@@ -145,7 +146,7 @@ function badges(kind: ImageKind): FieldGroup {
         control: 'segmented',
         key: `${kind}_badge_background`,
         label: 'Badge background',
-        description: 'What sits behind each score.',
+        description: 'What sits behind each score. Bar puts one dark strip behind them all.',
         options: BACKGROUNDS,
       },
     ],

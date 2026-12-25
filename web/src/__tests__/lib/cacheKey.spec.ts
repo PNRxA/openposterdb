@@ -139,6 +139,7 @@ describe('describeCacheKey', () => {
     ['tt1_l_t_en@ilrma.sv.lo.bm.shr.bgd.zm', 'Official, 5 ratings below', 'Rounded, medium, vertical'],
     ['tt1_e_t@i.ptr.sv.lo.dv.bm.shr.bgd.blur.zm', 'Official, top right, 1 rating', 'Rounded, medium, vertical, spoiler blur'],
     ['tt1@i.pl.sh.lt.dd.bxs.shp.bgk.txl.x1.fc.zm', 'Text, left, 1 rating', 'Pill, extra small, vertical, split, dark background, extra large text, crop to 2:3'],
+    ['tt1@i.pbc.sh.lo.dd.bm.shr.bgb.zm', 'Official, bottom center, 1 rating', 'Rounded, medium, horizontal, shared bar background'],
     ['tt1@ir.pbc.zm', 'Bottom center, 2 ratings', ''],
     ['tt1@.pbc.sh.lo.dd.bm.shr.bgd.zm', 'No ratings', ''],
   ])('%s', (key, summary, detail) => {

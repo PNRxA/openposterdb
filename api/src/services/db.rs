@@ -245,6 +245,7 @@ const BG_DEFAULT: &str = "d";
 const BG_DARK: &str = "k";
 const BG_TRANSPARENT: &str = "t";
 const BG_NONE: &str = "n";
+const BG_BAR: &str = "b";
 
 /// Background treatment behind a rating badge's label and value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +259,9 @@ pub enum BadgeBackground {
     /// No background at all — label/value drawn directly on the image with a
     /// subtle shadow for legibility.
     None,
+    /// No background per badge; one dark bar spanning the image sits behind all
+    /// of them instead.
+    Bar,
 }
 
 impl BadgeBackground {
@@ -267,6 +271,7 @@ impl BadgeBackground {
             Self::Dark => BG_DARK,
             Self::Transparent => BG_TRANSPARENT,
             Self::None => BG_NONE,
+            Self::Bar => BG_BAR,
         }
     }
 
@@ -276,8 +281,9 @@ impl BadgeBackground {
             BG_DARK => Ok(Self::Dark),
             BG_TRANSPARENT => Ok(Self::Transparent),
             BG_NONE => Ok(Self::None),
+            BG_BAR => Ok(Self::Bar),
             _ => Err(AppError::BadRequest(
-                format!("badge_background must be '{BG_DEFAULT}', '{BG_DARK}', '{BG_TRANSPARENT}', or '{BG_NONE}'"),
+                format!("badge_background must be '{BG_DEFAULT}', '{BG_DARK}', '{BG_TRANSPARENT}', '{BG_NONE}', or '{BG_BAR}'"),
             )),
         }
     }

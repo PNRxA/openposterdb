@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 use crate::cache;
 use crate::error::AppError;
 use crate::image::badge;
-use crate::services::db::{BadgeAppearance, BadgeDirection, BadgeSize, BadgeStyle, LabelStyle, BadgePosition, PosterFit};
+use crate::services::db::{BadgeAppearance, BadgeBackground, BadgeDirection, BadgeSize, BadgeStyle, LabelStyle, BadgePosition, PosterFit};
 use crate::services::ratings::RatingBadge;
 use crate::services::tmdb::TmdbClient;
 
@@ -22,6 +22,10 @@ const BADGE_SIDE_MARGIN: u32 = 15;
 const BADGE_ROW_SPACING: u32 = 7;
 const BADGE_VERT_SPACING: u32 = 7;
 const BACKDROP_SIDE_MARGIN: u32 = 20;
+/// Space between the badges and the top/bottom edges of the bar they share
+/// (`BadgeBackground::Bar`). Replaces the top/bottom margin, so the bar ends flush
+/// with the image edge it is anchored to.
+const BAR_PADDING: u32 = 10;
 const MAX_BADGES_PER_ROW: usize = 3;
 const MAX_VERT_BADGES_PER_ROW: usize = 5;
 
@@ -149,6 +153,13 @@ pub async fn generate_poster(params: ImageParams<'_>) -> Result<Vec<u8>, AppErro
     Ok(buf)
 }
 
+/// Blend a dark bar over the part of `canvas` from (`x0`, `y0`) up to (`x1`, `y1`).
+fn draw_bar(canvas: &mut RgbaImage, (x0, y0): (u32, u32), (x1, y1): (u32, u32)) {
+    let (x1, y1) = (x1.min(canvas.width()), y1.min(canvas.height()));
+    let bar = RgbaImage::from_pixel(x1.saturating_sub(x0), y1.saturating_sub(y0), badge::DARK_BG);
+    imageops::overlay(canvas, &bar, x0 as i64, y0 as i64);
+}
+
 /// Overlay badges in a vertical column, positioned according to `position`.
 ///
 /// `extra_x` / `extra_y` are additional edge insets in pixels (already resolved
@@ -156,10 +167,15 @@ pub async fn generate_poster(params: ImageParams<'_>) -> Result<Vec<u8>, AppErro
 /// only take effect on the edge the position anchors to: `extra_y` on top/bottom
 /// anchors, `extra_x` on left/right anchors. Centered axes ignore their inset.
 /// Callers that don't want insets pass `0, 0`.
-fn overlay_vertical_stack(canvas: &mut RgbaImage, badge_images: &[RgbaImage], position: BadgePosition, badge_scale: f32, side_margin_base: u32, extra_x: u32, extra_y: u32) {
+///
+/// With `BadgeBackground::Bar`, a column at the left or right gets a bar over the
+/// full height of the canvas, and a centered one a bar over its full width.
+fn overlay_vertical_stack(canvas: &mut RgbaImage, badge_images: &[RgbaImage], position: BadgePosition, badge_scale: f32, side_margin_base: u32, extra_x: u32, extra_y: u32, background: BadgeBackground) {
     let vert_spacing = (BADGE_VERT_SPACING as f32 * badge_scale).round() as u32;
-    let top_margin = (BADGE_TOP_MARGIN as f32 * badge_scale).round() as u32;
-    let bottom_margin = (BADGE_BOTTOM_MARGIN as f32 * badge_scale).round() as u32;
+    let has_bar = background == BadgeBackground::Bar;
+    let (top_margin, bottom_margin) = if has_bar { (BAR_PADDING, BAR_PADDING) } else { (BADGE_TOP_MARGIN, BADGE_BOTTOM_MARGIN) };
+    let top_margin = (top_margin as f32 * badge_scale).round() as u32;
+    let bottom_margin = (bottom_margin as f32 * badge_scale).round() as u32;
     let side_margin = (side_margin_base as f32 * badge_scale).round() as u32;
 
     let total_badge_height: u32 = badge_images.iter().map(|b| b.height()).sum::<u32>()
@@ -188,6 +204,15 @@ fn overlay_vertical_stack(canvas: &mut RgbaImage, badge_images: &[RgbaImage], po
         // center
         (canvas.width().saturating_sub(max_badge_width)) / 2
     };
+
+    if has_bar {
+        let (width, height) = canvas.dimensions();
+        if is_left || is_right {
+            draw_bar(canvas, (base_x.saturating_sub(side_margin), 0), (base_x + max_badge_width + side_margin, height));
+        } else {
+            draw_bar(canvas, (0, start_y.saturating_sub(top_margin)), (width, start_y + total_badge_height + bottom_margin));
+        }
+    }
 
     let mut y = start_y;
     for badge_img in badge_images {
@@ -227,11 +252,16 @@ fn badges_fitting_in_row(badge_images: &[RgbaImage], max_per_row: usize, availab
 /// `extra_x` / `extra_y` behave as in [`overlay_vertical_stack`]: edge insets in
 /// resolved pixels that only apply to the anchored edge (centered axes ignore
 /// them). Callers that don't want insets pass `0, 0`.
-fn overlay_horizontal_rows(canvas: &mut RgbaImage, badge_images: &[RgbaImage], position: BadgePosition, max_per_row: usize, badge_scale: f32, side_margin_base: u32, extra_x: u32, extra_y: u32) {
+///
+/// With `BadgeBackground::Bar`, one bar over the full width of the canvas sits
+/// behind all of the rows.
+fn overlay_horizontal_rows(canvas: &mut RgbaImage, badge_images: &[RgbaImage], position: BadgePosition, max_per_row: usize, badge_scale: f32, side_margin_base: u32, extra_x: u32, extra_y: u32, background: BadgeBackground) {
     let spacing = (BADGE_SPACING as f32 * badge_scale).round() as u32;
     let row_spacing = (BADGE_ROW_SPACING as f32 * badge_scale).round() as u32;
-    let top_margin = (BADGE_TOP_MARGIN as f32 * badge_scale).round() as u32;
-    let bottom_margin = (BADGE_BOTTOM_MARGIN as f32 * badge_scale).round() as u32;
+    let has_bar = background == BadgeBackground::Bar;
+    let (top_margin, bottom_margin) = if has_bar { (BAR_PADDING, BAR_PADDING) } else { (BADGE_TOP_MARGIN, BADGE_BOTTOM_MARGIN) };
+    let top_margin = (top_margin as f32 * badge_scale).round() as u32;
+    let bottom_margin = (bottom_margin as f32 * badge_scale).round() as u32;
     let side_margin = (side_margin_base as f32 * badge_scale).round() as u32;
 
     // Widest row that still lands fully on the canvas. Left-anchored rows start
@@ -259,6 +289,11 @@ fn overlay_horizontal_rows(canvas: &mut RgbaImage, badge_images: &[RgbaImage], p
         // "l", "r" — vertically centered
         (canvas.height().saturating_sub(total_height)) / 2
     };
+
+    if has_bar {
+        let width = canvas.width();
+        draw_bar(canvas, (0, base_y.saturating_sub(top_margin)), (width, base_y + total_height + bottom_margin));
+    }
 
     // Horizontal alignment
     let is_left = position.is_left();
@@ -480,10 +515,10 @@ pub fn render_poster_sync(
             let (primary, opposite) = poster_position.split_anchors(split_top_bottom);
             let mid = badge_images.len().div_ceil(2);
             let (first, second) = badge_images.split_at(mid);
-            overlay_poster_group(&mut canvas, first, primary, badge_direction, max_per_row, badge_scale);
-            overlay_poster_group(&mut canvas, second, opposite, badge_direction, max_per_row, badge_scale);
+            overlay_poster_group(&mut canvas, first, primary, badge_direction, max_per_row, badge_scale, badge_appearance.background);
+            overlay_poster_group(&mut canvas, second, opposite, badge_direction, max_per_row, badge_scale, badge_appearance.background);
         } else {
-            overlay_poster_group(&mut canvas, &badge_images, poster_position, badge_direction, max_per_row, badge_scale);
+            overlay_poster_group(&mut canvas, &badge_images, poster_position, badge_direction, max_per_row, badge_scale, badge_appearance.background);
         }
     }
 
@@ -507,11 +542,12 @@ fn overlay_poster_group(
     badge_direction: BadgeDirection,
     max_per_row: usize,
     badge_scale: f32,
+    background: BadgeBackground,
 ) {
     if badge_direction.is_vertical() {
-        overlay_vertical_stack(canvas, badge_images, position, badge_scale, BADGE_SIDE_MARGIN, 0, 0);
+        overlay_vertical_stack(canvas, badge_images, position, badge_scale, BADGE_SIDE_MARGIN, 0, 0, background);
     } else {
-        overlay_horizontal_rows(canvas, badge_images, position, max_per_row, badge_scale, BADGE_SIDE_MARGIN, 0, 0);
+        overlay_horizontal_rows(canvas, badge_images, position, max_per_row, badge_scale, BADGE_SIDE_MARGIN, 0, 0, background);
     }
 }
 
@@ -563,116 +599,62 @@ pub fn render_logo_sync(
     let logo_badge_row_spacing = (LOGO_BADGE_ROW_SPACING as f32 * badge_scale).round() as u32;
     let logo_spacing_below = (LOGO_SPACING_BELOW as f32 * badge_scale).round() as u32;
 
-    if badge_style.is_vertical() {
-        // Vertical badge shapes arranged in rows below the logo
-        let badge_images: Vec<RgbaImage> = badges
-                .iter()
-                .map(|b| badge::render_vertical_badge(b, font, label_style, badge_appearance, badge_scale))
-                .collect();
-
-            let rows: Vec<&[RgbaImage]> = badge_images.chunks(MAX_VERT_BADGES_PER_ROW).collect();
-            let max_badge_height: u32 = badge_images.iter().map(|b| b.height()).max().unwrap_or(0);
-            let total_badge_height = max_badge_height * rows.len() as u32
-                + logo_badge_row_spacing * (rows.len() as u32).saturating_sub(1);
-
-            let max_row_width: u32 = rows
-                .iter()
-                .map(|row| {
-                    row.iter().map(|b| b.width()).sum::<u32>()
-                        + logo_badge_spacing * (row.len() as u32).saturating_sub(1)
-                })
-                .max()
-                .unwrap_or(0);
-
-            let canvas_width = logo_img.width().max(max_row_width);
-            let canvas_height = logo_img.height() + logo_spacing_below + total_badge_height;
-
-            let mut canvas = RgbaImage::new(canvas_width, canvas_height);
-
-            let logo_x = (canvas_width.saturating_sub(logo_img.width())) / 2;
-            imageops::overlay(&mut canvas, &logo_img, logo_x as i64, 0);
-
-            let badges_start_y = logo_img.height() + logo_spacing_below;
-            for (row_idx, row) in rows.iter().enumerate() {
-                let row_width: u32 = row.iter().map(|b| b.width()).sum::<u32>()
-                    + logo_badge_spacing * (row.len() as u32).saturating_sub(1);
-                let start_x = (canvas_width.saturating_sub(row_width)) / 2;
-                let y = badges_start_y + row_idx as u32 * (max_badge_height + logo_badge_row_spacing);
-
-                let mut x = start_x;
-                for badge_img in *row {
-                    let by = y + (max_badge_height.saturating_sub(badge_img.height())) / 2;
-                    imageops::overlay(&mut canvas, badge_img, x as i64, by as i64);
-                    x += badge_img.width() + logo_badge_spacing;
-                }
-            }
-
-            // Encode as PNG
-            let mut buf = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-            image::ImageEncoder::write_image(
-                encoder,
-                canvas.as_raw(),
-                canvas.width(),
-                canvas.height(),
-                image::ExtendedColorType::Rgba8,
-            )?;
-            Ok(buf)
+    let (badge_images, max_per_row): (Vec<RgbaImage>, usize) = if badge_style.is_vertical() {
+        let images = badges.iter().map(|b| badge::render_vertical_badge(b, font, label_style, badge_appearance, badge_scale)).collect();
+        (images, MAX_VERT_BADGES_PER_ROW)
     } else {
-        // Horizontal badge images (default) — uniform widths, arranged in rows below the logo
-            let badge_images = badge::render_badges_uniform(badges, font, label_style, badge_appearance, badge_scale);
+        (badge::render_badges_uniform(badges, font, label_style, badge_appearance, badge_scale), LOGO_MAX_BADGES_PER_ROW)
+    };
 
-            let rows: Vec<&[RgbaImage]> = badge_images.chunks(LOGO_MAX_BADGES_PER_ROW).collect();
-            let badge_height = badge_images[0].height();
-            let total_badge_height =
-                badge_height * rows.len() as u32 + logo_badge_row_spacing * (rows.len() as u32).saturating_sub(1);
+    // Rows of badges below the logo
+    let rows: Vec<&[RgbaImage]> = badge_images.chunks(max_per_row).collect();
+    let row_width = |row: &[RgbaImage]| {
+        row.iter().map(|b| b.width()).sum::<u32>() + logo_badge_spacing * (row.len() as u32).saturating_sub(1)
+    };
+    let badge_height = badge_images.iter().map(|b| b.height()).max().unwrap_or(0);
+    let total_badge_height = badge_height * rows.len() as u32
+        + logo_badge_row_spacing * (rows.len() as u32).saturating_sub(1);
+    let max_row_width = rows.iter().map(|row| row_width(row)).max().unwrap_or(0);
 
-            // Compute row widths to determine canvas width
-            let max_row_width: u32 = rows
-                .iter()
-                .map(|row| {
-                    row.iter().map(|b| b.width()).sum::<u32>()
-                        + logo_badge_spacing * (row.len() as u32).saturating_sub(1)
-                })
-                .max()
-                .unwrap_or(0);
+    let has_bar = badge_appearance.background == BadgeBackground::Bar;
+    let bar_padding = if has_bar { (BAR_PADDING as f32 * badge_scale).round() as u32 } else { 0 };
+    let bar_height = total_badge_height + bar_padding * 2;
 
-            let canvas_width = logo_img.width().max(max_row_width);
-            let canvas_height = logo_img.height() + logo_spacing_below + total_badge_height;
+    let canvas_width = logo_img.width().max(max_row_width + bar_padding * 2);
+    let bar_y = logo_img.height() + logo_spacing_below;
+    let mut canvas = RgbaImage::new(canvas_width, bar_y + bar_height);
 
-            let mut canvas = RgbaImage::new(canvas_width, canvas_height);
+    // Center logo at top
+    let logo_x = (canvas_width.saturating_sub(logo_img.width())) / 2;
+    imageops::overlay(&mut canvas, &logo_img, logo_x as i64, 0);
 
-            // Center logo at top
-            let logo_x = (canvas_width.saturating_sub(logo_img.width())) / 2;
-            imageops::overlay(&mut canvas, &logo_img, logo_x as i64, 0);
-
-            // Center badge rows below logo
-            let badges_start_y = logo_img.height() + logo_spacing_below;
-            for (row_idx, row) in rows.iter().enumerate() {
-                let row_width: u32 = row.iter().map(|b| b.width()).sum::<u32>()
-                    + logo_badge_spacing * (row.len() as u32).saturating_sub(1);
-                let start_x = (canvas_width.saturating_sub(row_width)) / 2;
-                let y = badges_start_y + row_idx as u32 * (badge_height + logo_badge_row_spacing);
-
-                let mut x = start_x;
-                for badge_img in *row {
-                    imageops::overlay(&mut canvas, badge_img, x as i64, y as i64);
-                    x += badge_img.width() + logo_badge_spacing;
-                }
-            }
-
-            // Encode as PNG (preserves transparency)
-            let mut buf = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-            image::ImageEncoder::write_image(
-                encoder,
-                canvas.as_raw(),
-                canvas.width(),
-                canvas.height(),
-                image::ExtendedColorType::Rgba8,
-            )?;
-            Ok(buf)
+    // Nothing surrounds a logo, so its bar gets the corners a badge would have.
+    if has_bar {
+        let bar = badge::render_bar(canvas_width, bar_height, badge_appearance.shape, badge_scale);
+        imageops::overlay(&mut canvas, &bar, 0, bar_y as i64);
     }
+
+    for (row_idx, row) in rows.iter().enumerate() {
+        let y = bar_y + bar_padding + row_idx as u32 * (badge_height + logo_badge_row_spacing);
+        let mut x = (canvas_width.saturating_sub(row_width(row))) / 2;
+        for badge_img in *row {
+            let by = y + (badge_height.saturating_sub(badge_img.height())) / 2;
+            imageops::overlay(&mut canvas, badge_img, x as i64, by as i64);
+            x += badge_img.width() + logo_badge_spacing;
+        }
+    }
+
+    // Encode as PNG (preserves transparency)
+    let mut buf = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+    image::ImageEncoder::write_image(
+        encoder,
+        canvas.as_raw(),
+        canvas.width(),
+        canvas.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(buf)
 }
 
 pub async fn generate_logo(
@@ -751,10 +733,10 @@ pub fn render_backdrop_sync(
         let extra_y = (canvas.height() as f32 * inset_pct_y).round() as u32;
 
         if badge_direction.is_vertical() {
-            overlay_vertical_stack(&mut canvas, &badge_images, position, badge_scale, BACKDROP_SIDE_MARGIN, extra_x, extra_y);
+            overlay_vertical_stack(&mut canvas, &badge_images, position, badge_scale, BACKDROP_SIDE_MARGIN, extra_x, extra_y, badge_appearance.background);
         } else {
             // Backdrops are wide (16:9) so all badges fit in a single row
-            overlay_horizontal_rows(&mut canvas, &badge_images, position, badge_images.len(), badge_scale, BACKDROP_SIDE_MARGIN, extra_x, extra_y);
+            overlay_horizontal_rows(&mut canvas, &badge_images, position, badge_images.len(), badge_scale, BACKDROP_SIDE_MARGIN, extra_x, extra_y, badge_appearance.background);
         }
     }
 
@@ -851,7 +833,7 @@ pub fn render_episode_sync(
         };
 
         if badge_direction.is_vertical() {
-            overlay_vertical_stack(&mut canvas, &badge_images, position, badge_scale, BADGE_SIDE_MARGIN, 0, 0);
+            overlay_vertical_stack(&mut canvas, &badge_images, position, badge_scale, BADGE_SIDE_MARGIN, 0, 0, badge_appearance.background);
         } else {
             let max_per_row = match badge_size {
                 BadgeSize::Large | BadgeSize::ExtraLarge => {
@@ -861,7 +843,7 @@ pub fn render_episode_sync(
                     if badge_style.is_vertical() { MAX_VERT_BADGES_PER_ROW } else { MAX_BADGES_PER_ROW }
                 }
             };
-            overlay_horizontal_rows(&mut canvas, &badge_images, position, max_per_row, badge_scale, BADGE_SIDE_MARGIN, 0, 0);
+            overlay_horizontal_rows(&mut canvas, &badge_images, position, max_per_row, badge_scale, BADGE_SIDE_MARGIN, 0, 0, badge_appearance.background);
         }
     }
 
@@ -899,7 +881,7 @@ mod tests {
         let badges = vec![badge; 3];
         for position in [BadgePosition::BottomCenter, BadgePosition::TopLeft, BadgePosition::BottomRight] {
             let mut canvas = RgbaImage::new(580, 870);
-            overlay_horizontal_rows(&mut canvas, &badges, position, 3, 1.0, BADGE_SIDE_MARGIN, 0, 0);
+            overlay_horizontal_rows(&mut canvas, &badges, position, 3, 1.0, BADGE_SIDE_MARGIN, 0, 0, BadgeBackground::Default);
             let drawn = canvas.pixels().filter(|p| p[3] > 0).count() as u32;
             assert_eq!(drawn, 3 * 250 * 40, "{position:?}: every badge pixel should be on the canvas");
             let rows_used = canvas.enumerate_pixels().filter(|(_, _, p)| p[3] > 0).map(|(_, y, _)| y).collect::<std::collections::BTreeSet<_>>().len();
@@ -912,11 +894,96 @@ mod tests {
             let fits = vec![RgbaImage::from_pixel(w, 40, image::Rgba([255, 0, 0, 255])); 3];
             for position in [BadgePosition::BottomCenter, BadgePosition::BottomLeft, BadgePosition::BottomRight] {
                 let mut canvas = RgbaImage::new(580, 870);
-                overlay_horizontal_rows(&mut canvas, &fits, position, 3, 1.0, BADGE_SIDE_MARGIN, 0, 0);
+                overlay_horizontal_rows(&mut canvas, &fits, position, 3, 1.0, BADGE_SIDE_MARGIN, 0, 0, BadgeBackground::Default);
                 let rows_used = canvas.enumerate_pixels().filter(|(_, _, p)| p[3] > 0).map(|(_, y, _)| y).collect::<std::collections::BTreeSet<_>>().len();
                 assert_eq!(rows_used, 40, "{position:?}: three {w}px badges should stay in a single row");
             }
         }
+    }
+
+    const BAR: BadgeAppearance = BadgeAppearance {
+        shape: crate::services::db::BadgeShape::Rounded,
+        background: BadgeBackground::Bar,
+        font_size: crate::services::db::FontSize::Medium,
+    };
+
+    /// The area (x0, y0, x1, y1) that `overlay` darkened on a white canvas, which
+    /// must be one filled rectangle. The badges are transparent, so only bars show.
+    fn bar_area(w: u32, h: u32, overlay: impl FnOnce(&mut RgbaImage, &[RgbaImage])) -> (u32, u32, u32, u32) {
+        let mut canvas = RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+        overlay(&mut canvas, &vec![RgbaImage::new(100, 40); 4]);
+        let dark: Vec<_> = canvas.enumerate_pixels().filter(|(_, _, p)| p[0] < 255).map(|(x, y, _)| (x, y)).collect();
+        let (x0, x1) = (dark.iter().map(|p| p.0).min().unwrap(), dark.iter().map(|p| p.0).max().unwrap() + 1);
+        let (y0, y1) = (dark.iter().map(|p| p.1).min().unwrap(), dark.iter().map(|p| p.1).max().unwrap() + 1);
+        assert_eq!(dark.len() as u32, (x1 - x0) * (y1 - y0), "one solid rectangle");
+        (x0, y0, x1, y1)
+    }
+
+    #[test]
+    fn rows_share_one_full_width_bar() {
+        let area = |position, inset| {
+            bar_area(580, 870, |canvas, badges| {
+                overlay_horizontal_rows(canvas, badges, position, 3, 1.0, BADGE_SIDE_MARGIN, inset, inset, BadgeBackground::Bar)
+            })
+        };
+        // Two 40px rows, 7px apart, with 10px above and below.
+        for position in [BadgePosition::BottomCenter, BadgePosition::BottomLeft, BadgePosition::BottomRight] {
+            assert_eq!(area(position, 0), (0, 763, 580, 870), "{position:?}");
+        }
+        for position in [BadgePosition::TopCenter, BadgePosition::TopLeft, BadgePosition::TopRight] {
+            assert_eq!(area(position, 0), (0, 0, 580, 107), "{position:?}");
+        }
+        assert_eq!(area(BadgePosition::Left, 0), (0, 381, 580, 488));
+        // An inset moves the whole bar.
+        assert_eq!(area(BadgePosition::BottomCenter, 50), (0, 713, 580, 820));
+    }
+
+    #[test]
+    fn side_columns_share_one_full_height_bar() {
+        let area = |position, inset| {
+            bar_area(580, 870, |canvas, badges| {
+                overlay_vertical_stack(canvas, badges, position, 1.0, BADGE_SIDE_MARGIN, inset, inset, BadgeBackground::Bar)
+            })
+        };
+        for position in [BadgePosition::Left, BadgePosition::TopLeft, BadgePosition::BottomLeft] {
+            assert_eq!(area(position, 0), (0, 0, 130, 870), "{position:?}");
+        }
+        for position in [BadgePosition::Right, BadgePosition::TopRight, BadgePosition::BottomRight] {
+            assert_eq!(area(position, 0), (450, 0, 580, 870), "{position:?}");
+        }
+        assert_eq!(area(BadgePosition::Right, 50), (400, 0, 530, 870));
+        // A centered column has no side to run along. Four 40px badges, 7px apart.
+        assert_eq!(area(BadgePosition::BottomCenter, 0), (0, 669, 580, 870));
+    }
+
+    #[test]
+    fn logo_bar_spans_the_image_below_the_logo() {
+        use crate::services::ratings::{RatingBadge, RatingSource};
+
+        let font = FontArc::try_from_slice(crate::FONT_BYTES).unwrap();
+        let badges = vec![RatingBadge { source: RatingSource::Imdb, value: "8.5".to_string() }];
+        let render = |appearance| {
+            let png = render_logo_sync(&test_png(780, 200), &badges, &font, BadgeStyle::Horizontal, LabelStyle::Official, appearance, 780, 1.0).unwrap();
+            image::load_from_memory(&png).unwrap().to_rgba8()
+        };
+        let plain = render(BadgeAppearance::default());
+        let bar = render(BAR);
+        assert_eq!((bar.width(), bar.height()), (plain.width(), plain.height() + 2 * BAR_PADDING));
+        let middle = (215 + bar.height()) / 2;
+        assert_eq!(*bar.get_pixel(0, middle), badge::DARK_BG);
+        assert_eq!(*bar.get_pixel(779, middle), badge::DARK_BG);
+        assert_eq!(bar.get_pixel(0, 214)[3], 0, "the gap below the logo stays clear");
+        assert_eq!(bar.get_pixel(0, 215)[3], 0, "rounded corner");
+    }
+
+    #[test]
+    fn no_bar_without_ratings() {
+        let font = FontArc::try_from_slice(crate::FONT_BYTES).unwrap();
+        let png = test_png(580, 870);
+        let render = |appearance| {
+            render_poster_sync(&png, &[], &font, 85, BadgePosition::BottomCenter, BadgeStyle::Horizontal, LabelStyle::Official, appearance, BadgeDirection::Horizontal, 580, 1.0, BadgeSize::Medium, false, PosterFit::Native).unwrap()
+        };
+        assert_eq!(render(BAR), render(BadgeAppearance::default()));
     }
 
     #[test]
