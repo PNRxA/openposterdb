@@ -104,7 +104,7 @@ pub struct CdnStats {
     http: reqwest::Client,
     endpoint: String,
     pause: Duration,
-    /// Of the last run, `None` if that succeeded.
+    /// Of the last run, `None` if that succeeded or the current one has fetched the last day.
     last_error: Mutex<Option<LastError>>,
     /// The last day is saved, and a run goes on with older hours.
     backfilling: AtomicBool,
@@ -155,8 +155,8 @@ impl CdnStats {
         }
     }
 
-    /// Fetch the last day again, and older hours that are missing. What was saved
-    /// before a failure is kept.
+    /// Fetch the last day again, and older hours that are missing or were fetched too
+    /// early. What was saved before a failure is kept.
     pub async fn run(&self, db: &impl ConnectionTrait, now: i64) -> Result<(), ErrorKind> {
         let result = self.fetch_all(db, now).await.map_err(|failure| {
             tracing::warn!(kind = ?failure.kind, error = %self.loggable(&failure), "failed to fetch CDN statistics");
@@ -189,7 +189,7 @@ impl CdnStats {
         // Cloudflare still changes recent hours, so they are always fetched again.
         let recent = earliest.max(end - DAY);
         let mut windows = windows(hours_back(recent, end), max_hours);
-        let saved = saved_hours(db, earliest, recent).await?;
+        let saved = final_hours(db, earliest, recent).await?;
         windows.extend(self::windows(hours_back(earliest, recent).filter(|h| !saved.contains(h)), max_hours));
 
         for (i, &(start, end)) in windows.iter().enumerate() {
@@ -200,6 +200,7 @@ impl CdnStats {
                 Ok(counts) => {
                     // Before the last day is saved, so that nobody sees it without this.
                     if windows.get(i + 1).is_some_and(|&(_, end)| end <= recent) {
+                        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
                         self.backfilling.store(true, Ordering::SeqCst);
                     }
                     save(db, start, end, &counts, now).await?;
@@ -394,7 +395,8 @@ impl AddAssign for CdnCounts {
 impl CdnCounts {
     fn of_status(cache_status: Option<&str>, requests: i64, bytes: i64) -> Self {
         let (hits, no_cache) = match cache_status {
-            // For the last two, Cloudflare asks us for a new image but doesn't wait for it.
+            // `updating`: Cloudflare refreshes its copy in the background. `stale`: it could
+            // not get a new one from us. Both are answered from the cache.
             Some("hit" | "stale" | "updating") => (requests, 0),
             Some("none" | "unknown") => (0, requests),
             _ => (0, 0),
@@ -435,6 +437,13 @@ fn count_rows(rows: HashMap<String, Vec<Row>>, start: i64, end: i64, max_rows: u
 async fn saved_hours(db: &impl ConnectionTrait, start: i64, end: i64) -> Result<HashSet<i64>, AppError> {
     let sql = "SELECT DISTINCT hour FROM usage_cdn WHERE hour >= ? AND hour < ?";
     let rows = db.query_all(sql_with(sql, [start.into(), end.into()])).await?;
+    Ok(rows.iter().map(|row| row.try_get("", "hour")).collect::<Result<_, _>>()?)
+}
+
+/// The saved hours that were last fetched when Cloudflare no longer changed them.
+async fn final_hours(db: &impl ConnectionTrait, start: i64, end: i64) -> Result<HashSet<i64>, AppError> {
+    let sql = "SELECT DISTINCT hour FROM usage_cdn WHERE hour >= ? AND hour < ? AND fetched_at >= hour + ?";
+    let rows = db.query_all(sql_with(sql, [start.into(), end.into(), DAY.into()])).await?;
     Ok(rows.iter().map(|row| row.try_get("", "hour")).collect::<Result<_, _>>()?)
 }
 

@@ -145,7 +145,7 @@ const note = computed(() => {
     start && `Figures go back to ${start}.`,
     backfilling && 'Older figures are still being fetched.',
     missing_hours &&
-      `${missing_hours.toLocaleString()} ${missing_hours === 1 ? 'hour is' : 'hours are'} missing from this period.`,
+      `${missing_hours.toLocaleString()} ${missing_hours === 1 ? 'hour is missing from this period and counts' : 'hours are missing from this period and count'} as 0 in the charts.`,
     totals.no_cache &&
       'Requests that Cloudflare answers itself, for example by blocking them, are left out of the hit rates.',
   ]

@@ -241,7 +241,7 @@ Requests for `/c/` addresses as counted by Cloudflare, over the range (default `
 
 - `bucket_secs`, `buckets`: hours for `24h` and UTC days otherwise, the same as in `stats/usage`
 - `fetched_at`: when figures were last saved, or `null` if there are none yet
-- `error`: why the last attempt to fetch figures failed, as `{ "kind", "at" }`, or `null` if it succeeded or none has ended since the server started. What was fetched before is still returned
+- `error`: why the last attempt to fetch figures failed, as `{ "kind", "at" }`, or `null` if it succeeded or none has ended since the server started. It also becomes `null` once a new attempt has the newest day and goes on with older hours. What was fetched before is still returned
 - `backfilling`: whether older hours are still being fetched, after the newest day
 - `since`: the oldest hour with requests, whatever the range, or `null`
 - `until`: the end of the newest hour that was fetched, or `null`. Later buckets are zero because nothing is known about them

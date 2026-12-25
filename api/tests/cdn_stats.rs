@@ -225,6 +225,8 @@ async fn queries_filter_on_cdn_addresses_and_never_ask_for_paths() {
         assert_eq!(query.matches("requestSource: \"eyeball\"").count(), groups);
         assert_eq!(query.matches("dimensions { datetimeHour cacheStatus }").count(), groups);
         assert_eq!(query.matches("dimensions").count(), groups);
+        assert_eq!(query.matches("(limit: 1000, ").count(), groups);
+        assert_eq!(query.matches("datetime_geq: $start, datetime_lt: $end").count(), groups);
         if groups > 0 {
             for kind in ["poster", "logo", "backdrop", "episode"] {
                 let filter = format!("clientRequestPath_like: \"/c/%/{kind}-default/%\"");
@@ -297,11 +299,15 @@ async fn backfilling_shows_until_the_run_ends() {
         (Some(too_old), Ok(())),
     ] {
         let cf = cloudflare().await;
+        cf.mock().answer = Some((429, json!(null)));
+        cf.run().await.unwrap_err();
+        cf.mock().answer = None;
         cf.mock().fail = Box::new(move |request| older.clone().filter(|_| request == 2));
         cf.permits.forget_permits(1000);
         let (stats, db) = (cf.stats.clone(), cf.db().clone());
         let run = tokio::spawn(async move { stats.run(&db, NOW).await });
-        assert!(!cf.report(UsageRange::Day).await.backfilling);
+        let report = cf.report(UsageRange::Day).await;
+        assert_eq!((report.backfilling, report.error.unwrap().kind), (false, ErrorKind::RateLimited));
 
         // The limits and the last day.
         cf.permits.add_permits(2);
@@ -312,11 +318,13 @@ async fn backfilling_shows_until_the_run_ends() {
         })
         .await
         .unwrap();
-        assert!(cf.report(UsageRange::Day).await.backfilling);
+        let report = cf.report(UsageRange::Day).await;
+        assert!(report.backfilling && report.error.is_none(), "the earlier error is over");
 
         cf.permits.add_permits(1);
         assert_eq!(run.await.unwrap(), result);
-        assert!(!cf.report(UsageRange::Day).await.backfilling);
+        let report = cf.report(UsageRange::Day).await;
+        assert_eq!((report.backfilling, report.error.map(|e| e.kind)), (false, result.err()));
     }
 }
 
@@ -363,6 +371,20 @@ async fn gaps_are_filled_newest_first() {
     cf.delete_hours(&format!("hour IN ({}, {}, {}, {})", at(5), at(30), at(31), at(40))).await;
     assert_eq!(cf.run_windows().await, [(24, 0), (31, 29), (40, 39)]);
     assert_eq!(cf.saved_hours().await, (1..=46).collect());
+}
+
+#[tokio::test]
+async fn hours_last_fetched_early_are_fetched_again() {
+    let cf = cloudflare().await;
+    cf.mock().traffic = vec![(END - HOUR, "poster", json!("hit"), 10, 100)];
+    cf.run().await.unwrap();
+    cf.mock().traffic = vec![(END - HOUR, "poster", json!("hit"), 12, 120)];
+    cf.mock().limits = limits(DAY, 5 * DAY);
+    cf.mock().requests.clear();
+    cf.stats.run(cf.db(), NOW + 3 * DAY).await.unwrap();
+    // Up to the last hour that was a day old in the first run.
+    assert_eq!(cf.mock().windows(), [(-48, -72), (-24, -48), (0, -24), (23, 0)]);
+    assert_eq!(cf.report(UsageRange::Day).await.totals, counts(12, 12, 0, 120));
 }
 
 #[tokio::test]
@@ -470,6 +492,8 @@ async fn doubtful_answers_are_not_saved() {
         });
         assert_eq!(cf.run().await, Err(ErrorKind::Unexpected));
         assert_eq!(cf.saved_hours().await.len(), 0);
+        let limit = format!("(limit: {}, ", max_page_size.min(1000));
+        assert_eq!(cf.mock().requests.last().unwrap()["query"].as_str().unwrap().matches(&limit).count(), 4);
     }
     // A missing kind isn't one without requests.
     cf.mock().fail = Box::new(|_| Some((200, zones(json!([{"poster": [], "logo": [], "backdrop": []}])))));
@@ -509,6 +533,9 @@ async fn the_token_is_never_logged() {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // With only one dispatcher, tracing caches whether a call site is wanted from whichever
+    // thread reaches it first, which may be another test's. So keep a second one alive.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let cf = cloudflare().await;
     cf.run().await.unwrap();

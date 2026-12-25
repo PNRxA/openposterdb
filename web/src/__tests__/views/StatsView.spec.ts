@@ -583,11 +583,11 @@ describe('StatsView', () => {
         combined: { since: TODAY - DAY, cdn_hits: 1, server_hits: 0, renders: 1 },
       })
       expect(note()).toContain('Figures go back to Mon, Dec 21, 2026.')
-      expect(note()).toContain('3 hours are missing from this period.')
+      expect(note()).toContain('3 hours are missing from this period and count as 0 in the charts.')
       expect(figure('cdn-combined')).toBe('50%CDN and server together, since Wed, Dec 23, 2026')
       wrapper.unmount()
       await mountWith({ missing_hours: 1 })
-      expect(note()).toContain('1 hour is missing')
+      expect(note()).toContain('1 hour is missing from this period and counts as 0 in the charts.')
     })
 
     it('has a dash and a reason without a combined hit rate', async () => {

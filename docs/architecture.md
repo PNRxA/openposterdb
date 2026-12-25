@@ -305,7 +305,7 @@ The table `usage_cdn` has a row per hour and image type, with the number of requ
 - It runs at startup and then hourly, at 15 minutes past, which gives Cloudflare time to complete the counts of the last hour. After a failure it runs again in 10 minutes
 - Each run first asks Cloudflare for the zone's limits: how far back it has data, and how much time one query may cover
 - The last 24 hours are always fetched again and replaced, as Cloudflare still changes recent counts
-- Then follow older hours that are missing, newest first: those from before the first run (the backfill), and gaps from when the server was off. It goes back as far as Cloudflare does, up to 90 days
+- Then follow older hours that are missing, newest first: those from before the first run (the backfill), and gaps from when the server was off. Hours that were last fetched less than a day after they began are fetched again too. It goes back as far as Cloudflare does, up to 90 days
 - A query covers up to 24 hours. There is a pause of 6 seconds between queries, to stay below Cloudflare's rate limit. Backfilling 90 days thus takes about 10 minutes
 - Each window is saved as it arrives, and is kept if a later one fails
 
@@ -313,11 +313,12 @@ The table `usage_cdn` has a row per hour and image type, with the number of requ
 
 | Cache status | Counted as | Why |
 |---|---|---|
-| `hit`, `stale`, `updating` | CDN hit | The visitor got the cached copy without waiting for the server |
+| `hit`, `updating` | CDN hit | The visitor got the cached copy without waiting for the server |
+| `stale` | CDN hit | Cloudflare could not get a new image from the server, so the visitor got the expired cached copy |
 | `none`, `unknown` | Neither | Cloudflare answered before looking in its cache, e.g. it blocked or redirected the request, or a Worker answered |
 | Anything else (`miss`, `expired`, `revalidated`, `bypass`, `dynamic`, …) | Sent on to the server | Cloudflare had to ask the server first |
 
-The **CDN hit rate** is the hits divided by all requests except those in the second row, which say nothing about the cache.
+The **CDN hit rate** is the hits divided by all requests except those counted as neither, which say nothing about the cache.
 
 The **combined hit rate** is the share of delivered images that nobody had to wait for a render of:
 
@@ -333,7 +334,7 @@ The **combined hit rate** is the share of delivered images that nobody had to wa
 **The figures are approximate:**
 
 - Cloudflare samples its data. Its counts are estimates scaled up from the sample, so small numbers are the least exact
-- With `stale` and `updating`, Cloudflare may also ask the server for a new image in the background. The combined rate then includes both the CDN hit and what the server made of that request
+- With `updating`, Cloudflare also asks the server for a new image in the background. The combined rate can then include both the CDN hit and what the server made of that request
 - Error answers that Cloudflare has cached count as hits when they are served again
 - Requests for made-up `/c/` addresses that match the pattern below count as well. They are mostly sent on and end in an error, which lowers the CDN hit rate. The combined rate leaves out errors on the server
 - While the server is down, it counts nothing, but Cloudflare goes on. Its hits still count in both rates. Requests that it could not get an answer to lower only the CDN hit rate
