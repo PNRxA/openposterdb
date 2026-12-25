@@ -209,14 +209,17 @@ test.describe('stats', () => {
     await mockUsage(page, {}, {})
     await page.goto('/admin/stats')
     const requests = page.getByTestId('figure-requests')
-    await expect(requests).toContainText('≈ 6,020')
-    await expect(requests).toContainText('≈ 5,320 answered by the CDN, 700 by the server')
+    await expect(requests).toContainText('≈ 5,915')
+    await expect(requests).toContainText('≈ 5,320 answered by the CDN, 595 by the server')
+    await expect(page.getByTestId('usage-note')).toContainText("105 redirects to the images' own addresses are not in the total.")
     await expect(page.getByTestId('figure-hit-rate')).toContainText('97.6%')
     await expect(page.getByTestId('figure-hit-rate')).toContainText('server alone 75%')
 
     const chart = page.getByRole('group', { name: 'Requests over time' }).first()
     await chart.getByTestId('plot').press('End')
     await expect(chart.getByTestId('chart-tooltip')).toContainText('760 From the CDN')
+    await expect(chart.getByTestId('chart-tooltip')).toContainText('845Total')
+    await expect(chart.getByTestId('chart-tooltip')).toContainText('15 Redirects (not in total)')
     // Each series has a color of its own.
     const colors = await chart
       .getByRole('list', { name: 'Legend' })
@@ -231,7 +234,7 @@ test.describe('stats', () => {
     await expect(page.getByRole('group', { name: 'CDN bandwidth by image type' })).toContainText('840 MB')
 
     await page.getByRole('radio', { name: 'Last 30 days' }).click()
-    await expect(requests).toContainText('≈ 25,800')
+    await expect(requests).toContainText('≈ 25,350')
   })
 
   test("explains why Cloudflare gave no figures, and keeps the server's", async ({ page }) => {
@@ -240,12 +243,12 @@ test.describe('stats', () => {
     await page.goto('/admin/stats')
     const alert = page.getByTestId('cdn-problem')
     await expect(alert).toContainText('CLOUDFLARE_ANALYTICS_TOKEN')
-    await expect(page.getByTestId('figure-requests')).toContainText('≈ 6,020')
+    await expect(page.getByTestId('figure-requests')).toContainText('≈ 5,915')
 
     await mockUsage(page, {}, { ...NO_CDN, error })
     await page.reload()
     await expect(alert).toContainText('requests that the CDN answers are missing below')
-    await expect(page.getByTestId('figure-requests')).toContainText('700105 of them redirects')
+    await expect(page.getByTestId('figure-requests')).toHaveText('595')
   })
 
   test('says so while there is nothing from the CDN', async ({ page }) => {
@@ -253,7 +256,7 @@ test.describe('stats', () => {
     await page.goto('/admin/stats')
     const note = page.getByTestId('usage-note')
     await expect(note).toContainText('the first figures from Cloudflare are being fetched')
-    await expect(page.getByTestId('figure-requests')).toContainText('700')
+    await expect(page.getByTestId('figure-requests')).toContainText('595')
 
     await mockUsage(page, {}, { ...NO_CDN, fetched_at: 1, until: 1 })
     await page.reload()
@@ -265,8 +268,10 @@ test.describe('stats', () => {
     await mockUsage(page, {}, { error: { kind: 'no_permission', at: Date.UTC(2026, 11, 24, 12) / 1000 }, missing_hours: 3 })
     await page.setViewportSize({ width: 375, height: 800 })
     await page.goto('/admin/stats')
-    await expect(page.getByTestId('figure-requests')).toContainText('≈ 6,020')
+    await expect(page.getByTestId('figure-requests')).toContainText('≈ 5,915')
     await expect(page.getByTestId('generated-at')).toBeVisible()
+    const legend = page.getByRole('group', { name: 'Requests over time' }).first().getByRole('list', { name: 'Legend' })
+    await expect(legend).toContainText('Redirects (not in total)')
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   })
 

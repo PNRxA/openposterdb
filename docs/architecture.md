@@ -285,7 +285,7 @@ The server counts image requests by how they were answered (from the cache, rend
 | `usage_upstream` | service | Calls, and how many of them failed |
 
 - **Requests served by a CDN never reach the server, so it can't count them.** Behind a CDN its counts show the load on the server, not what visitors requested. The rest can be [fetched from Cloudflare](#cdn-requests)
-- A redirect to a `/c/` address and the request it leads to count separately, also if the CDN answers the second one
+- A redirect to a `/c/` address and the request it leads to count separately, also if the CDN answers the second one. With the CDN statistics set up, the **Stats** page leaves redirects out of [its totals](#cdn-requests)
 - **The history starts when you upgrade** to a version that has it. Nothing earlier can be reconstructed
 - No titles, IP addresses or other details of a request are recorded. A request without a valid key only adds to the totals, and so does one refused before its key was looked up (e.g. by the rate limiter, or for an invalid `imageSize`). `/c/` requests have no key
 - A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image counts as a cache hit, and the refresh it starts as a background render once the new image is made
@@ -312,7 +312,12 @@ The table `usage_cdn` has a row per hour and image type, with the number of hits
 - A query covers up to 24 hours. There is a pause of 6 seconds between queries, to stay below Cloudflare's rate limit. Backfilling 90 days thus takes about 10 minutes
 - Each window is saved as it arrives, and is kept if a later one fails
 
-**The total** is the CDN's hits plus the requests that reached the server. An image that is requested by its original address and then delivered by the CDN counts as two: the server's redirect and the CDN's hit.
+**The total** on the page is the CDN's hits plus the requests that reached the server, without its redirects. Otherwise an image that is requested by its original address and then delivered by the CDN would count as two: the server's redirect and the CDN's hit.
+
+- Redirects are left out as soon as both variables are set, even if there are no figures from Cloudflare yet or fetching them fails. Without the variables they are part of the total
+- The charts still show redirects, at the end of each bar and marked as not in the total
+- The share of each API key is still of all requests that reached the server, redirects included, as most requests with a key are answered with one
+- The API returns the server's counts unchanged: `requests` always includes `redirects`
 
 **The combined hit rate** is the share of delivered images that nobody had to wait for a render of:
 

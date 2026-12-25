@@ -124,7 +124,7 @@ The server doesn't see the requests that Cloudflare answers from its cache. It c
 
 4. **Restart** the server. With Docker Compose, run `docker compose up -d`, as `docker compose restart` does not pick up new variables.
 
-The **Usage** section of the **Stats** page then includes the requests that the CDN answered, shows the hit rate of the CDN and the server together, and has the bandwidth of the CDN. The last day appears first, usually within a minute. Older days follow, about 10 per minute, as far back as Cloudflare still has them and up to 90 days. The server asks Cloudflare how far back that is. Since [October 2026](https://developers.cloudflare.com/changelog/post/2026-10-02-30-days-analytics-on-every-plan/) it is at least 31 days on the Free and Pro plans. The server keeps what it has fetched for 90 days, so the history grows beyond Cloudflare's.
+The **Usage** section of the **Stats** page then includes the requests that the CDN answered, leaves redirects to `/c/` addresses out of the total so that no view counts twice, shows the hit rate of the CDN and the server together, and has the bandwidth of the CDN. The last day appears first, usually within a minute. Older days follow, about 10 per minute, as far back as Cloudflare still has them and up to 90 days. The server asks Cloudflare how far back that is. Since [October 2026](https://developers.cloudflare.com/changelog/post/2026-10-02-30-days-analytics-on-every-plan/) it is at least 31 days on the Free and Pro plans. The server keeps what it has fetched for 90 days, so the history grows beyond Cloudflare's.
 
 Good to know:
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
-import { pointTotal, type ChartPoint, type ChartSeries } from './chart'
+import { barLength, pointTotal, type ChartPoint, type ChartSeries } from './chart'
 import StackedColumns from './StackedColumns.vue'
 import StackedRows from './StackedRows.vue'
 import StatsPanel from './StatsPanel.vue'
@@ -36,7 +36,7 @@ const asTable = ref(false)
 const plot = useTemplateRef<HTMLElement>('plot')
 const { width } = useElementSize(plot)
 
-const empty = computed(() => props.points.every((point) => !pointTotal(point)))
+const empty = computed(() => props.points.every((point) => !barLength(point)))
 
 const active = ref<number | null>(null)
 /** Where the active bar is, in pixels from the plot's top left corner. */
@@ -50,7 +50,7 @@ const readout = computed(() => {
   if (!point.value || !byKeyboard.value) return ''
   const { title, values } = point.value
   const list = props.series.map((s, i) => `${s.label} ${text(values[i]!)}`)
-  if (list.length > 1) list.unshift(`Total ${text(pointTotal(point.value))}`)
+  if (list.length > 1) list.unshift(`Total ${text(pointTotal(point.value, props.series))}`)
   return `${title}: ${list.join(', ')}`
 })
 
@@ -129,7 +129,7 @@ const tooltipStyle = computed(() => {
         <tbody>
           <tr v-for="p in points" :key="p.title" class="border-t">
             <th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap">{{ p.title }}</th>
-            <td v-if="series.length > 1" class="py-1.5 pl-3 text-right font-[550]">{{ text(pointTotal(p)) }}</td>
+            <td v-if="series.length > 1" class="py-1.5 pl-3 text-right font-[550]">{{ text(pointTotal(p, series)) }}</td>
             <td v-for="(value, i) in p.values" :key="i" class="py-1.5 pl-3 text-right">{{ text(value) }}</td>
           </tr>
         </tbody>
@@ -181,7 +181,7 @@ const tooltipStyle = computed(() => {
           <p class="text-muted-foreground">{{ point.title }}</p>
           <dl class="grid grid-cols-[auto_1fr] gap-x-2.5 tabular-nums">
             <template v-if="series.length > 1">
-              <dd class="text-right font-[650]">{{ text(pointTotal(point)) }}</dd>
+              <dd class="text-right font-[650]">{{ text(pointTotal(point, series)) }}</dd>
               <dt>Total</dt>
             </template>
             <template v-for="(s, i) in series" :key="s.label">

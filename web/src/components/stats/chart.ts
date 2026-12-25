@@ -5,6 +5,8 @@ export interface ChartSeries {
   label: string
   /** CSS color. */
   color: string
+  /** Drawn, but left out of every total. Goes last, so that the rest of the bar is the total. */
+  notInTotal?: boolean
 }
 
 export interface ChartPoint {
@@ -16,7 +18,11 @@ export interface ChartPoint {
   values: number[]
 }
 
-export const pointTotal = (point: ChartPoint) => point.values.reduce((sum, value) => sum + value, 0)
+/** The length of the whole bar. */
+export const barLength = (point: ChartPoint) => point.values.reduce((sum, value) => sum + value, 0)
+/** The total to show. */
+export const pointTotal = (point: ChartPoint, series: ChartSeries[]) =>
+  point.values.reduce((sum, value, i) => (series[i]!.notInTotal ? sum : sum + value), 0)
 
 /** How a request can end, in stacking order. */
 const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
@@ -26,10 +32,21 @@ const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
   { key: 'client_errors', label: 'Client errors', color: 'var(--chart-4)' },
   { key: 'server_errors', label: 'Server errors', color: 'var(--chart-5)' },
 ]
+/** For totals without redirects. */
+const REDIRECTS_APART: typeof OUTCOMES = [
+  ...OUTCOMES.filter(({ key }) => key !== 'redirects'),
+  ...OUTCOMES.filter(({ key }) => key === 'redirects').map((redirects) => ({
+    ...redirects,
+    label: 'Redirects (not in total)',
+    notInTotal: true,
+  })),
+]
+const outcomes = (redirectsApart: boolean) => (redirectsApart ? REDIRECTS_APART : OUTCOMES)
 /** What hits are called depends on where the server keeps its images. */
-export const outcomeSeries = (hits: string): ChartSeries[] =>
-  OUTCOMES.map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
-export const outcomeValues = (counts: RequestCounts) => OUTCOMES.map(({ key }) => counts[key])
+export const outcomeSeries = (hits: string, redirectsApart: boolean): ChartSeries[] =>
+  outcomes(redirectsApart).map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
+export const outcomeValues = (counts: RequestCounts, redirectsApart: boolean) =>
+  outcomes(redirectsApart).map(({ key }) => counts[key])
 
 /**
  * Goes before the outcomes, at the bottom of the stack. Its color can be told

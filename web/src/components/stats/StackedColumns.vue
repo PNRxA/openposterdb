@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { pointTotal, segments, type ChartPoint, type ChartSeries } from './chart'
+import { barLength, segments, type ChartPoint, type ChartSeries } from './chart'
 import { axisLabel, axisTicks } from './format'
 
 const props = defineProps<{
@@ -16,7 +16,7 @@ const emit = defineEmits<{ pick: [index: number]; anchor: [at: { x: number; y: n
 
 const HEIGHT = 176
 
-const ticks = computed(() => axisTicks(Math.max(props.max ?? 0, ...props.points.map(pointTotal))))
+const ticks = computed(() => axisTicks(Math.max(props.max ?? 0, ...props.points.map(barLength))))
 const top = computed(() => ticks.value[ticks.value.length - 1]!)
 const scale = computed(() => HEIGHT / top.value)
 

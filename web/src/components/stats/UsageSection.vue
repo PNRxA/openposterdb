@@ -58,8 +58,15 @@ defineExpose({ refetch })
 /** Null as well while there is nothing from the CDN to show. */
 const cdn = computed(() => (data.value?.cdn?.since ? data.value.cdn : null))
 
+/**
+ * With the CDN's hits in the total, or soon to be, an image that is requested
+ * by its original address would count twice: as a redirect and as the hit or
+ * server request that follows. So the totals then leave redirects out.
+ */
+const redirectsApart = computed(() => !!data.value?.cdn)
+
 const wording = computed(() => wordingFor(data.value))
-const series = computed(() => [...(cdn.value ? [FROM_CDN] : []), ...outcomeSeries(wording.value.hits)])
+const series = computed(() => [...(cdn.value ? [FROM_CDN] : []), ...outcomeSeries(wording.value.hits, redirectsApart.value)])
 
 const hourly = computed(() => (data.value?.bucket_secs ?? 0) < 86400)
 
@@ -67,7 +74,7 @@ const points = computed<ChartPoint[]>(() => {
   const { buckets = [], bucket_secs = 0 } = data.value ?? {}
   return buckets.map((bucket, i) => ({
     ...bucketName(bucket.start, bucket_secs, i === buckets.length - 1),
-    values: [...(cdn.value ? [cdn.value.buckets[i]?.hits ?? 0] : []), ...outcomeValues(bucket)],
+    values: [...(cdn.value ? [cdn.value.buckets[i]?.hits ?? 0] : []), ...outcomeValues(bucket, redirectsApart.value)],
   }))
 })
 
@@ -81,6 +88,11 @@ const note = computed(() => {
   const start = lateStart(tracking_since, data.value)
   const n = (value: number) => value.toLocaleString()
   const time = (seconds: number) => recent(new Date(seconds * 1000))
+  const leftOut =
+    totals.redirects &&
+    (totals.redirects === 1
+      ? "1 redirect to an image's own address is not in the total."
+      : `${n(totals.redirects)} redirects to the images' own addresses are not in the total.`)
   if (!cdn.value) {
     return [
       start && `Counts go back to ${start}.`,
@@ -89,8 +101,10 @@ const note = computed(() => {
         : all && !all.error
           ? 'Requests that the CDN answers are not counted yet: the first figures from Cloudflare are being fetched.'
           : 'Requests that a CDN answers never reach this server and are not counted.',
-      totals.redirects &&
-        "A redirect sends the client on to the image's own address. If that request gets here too, one view counts as two requests.",
+      all
+        ? leftOut
+        : totals.redirects &&
+          "A redirect sends the client on to the image's own address. If that request gets here too, one view counts as two requests.",
     ]
       .filter(Boolean)
       .join(' ')
@@ -109,8 +123,7 @@ const note = computed(() => {
     missing_hours &&
       `${n(missing_hours)} ${missing_hours === 1 ? "hour of the CDN's figures is missing and counts" : "hours of the CDN's figures are missing and count"} as 0.`,
     backfilling && 'Older CDN figures are still being fetched.',
-    totals.redirects &&
-      `The server answered ${n(totals.redirects)} requests with a redirect to the image's own address. Following it is a second request, so one view can count as two.`,
+    leftOut,
   ]
     .filter(Boolean)
     .join(' ')
@@ -124,19 +137,20 @@ const figures = computed(() => {
   const rate = { key: 'hit-rate', label: 'Hit rate' }
   const { totals: fromCdn, combined } = cdn.value ?? {}
   const about = fromCdn?.hits ? '≈ ' : ''
+  const atServer = totals.requests - (redirectsApart.value ? totals.redirects : 0)
   return [
     fromCdn
       ? {
           ...requests,
-          value: about + n(fromCdn.hits + totals.requests),
+          value: about + n(fromCdn.hits + atServer),
           detail: bandwidth.value.length
-            ? `${about}${n(fromCdn.hits)} answered by the CDN, ${n(totals.requests)} by the server`
+            ? `${about}${n(fromCdn.hits)} answered by the CDN, ${n(atServer)} by the server`
             : 'By the server only, no CDN figures for this period',
         }
       : {
           ...requests,
-          value: n(totals.requests),
-          detail: totals.redirects ? `${n(totals.redirects)} of them redirects` : undefined,
+          value: n(atServer),
+          detail: totals.redirects && !redirectsApart.value ? `${n(totals.redirects)} of them redirects` : undefined,
         },
     combined
       ? {
@@ -171,7 +185,7 @@ const kinds = computed(() => {
     points: list.map(({ kind, title }) => ({
       label: title,
       title,
-      values: [...(fromCdn ? [fromCdn[kind].hits] : []), ...outcomeValues(by_kind[kind])],
+      values: [...(fromCdn ? [fromCdn[kind].hits] : []), ...outcomeValues(by_kind[kind], redirectsApart.value)],
     })),
     details: list.map(({ kind }) => {
       if (combined) return `${combinedRate(combined[kind])} hit rate`
@@ -280,7 +294,7 @@ const apiKeys = computed(
         />
         <BarList
           title="Requests by API key"
-          :note="`${apiKeys.length >= 20 ? 'The 20 busiest, with' : 'With'} their share of ${cdn ? 'the requests that reached the server' : 'all requests'}. Those without a key, or with a deleted one, are not listed.`"
+          :note="`${apiKeys.length >= 20 ? 'The 20 busiest, with' : 'With'} their share of ${redirectsApart ? 'all requests that reached the server, redirects included' : 'all requests'}. Those without a key, or with a deleted one, are not listed.`"
           :items="apiKeys"
           :limit="6"
           :other-detail="share"
