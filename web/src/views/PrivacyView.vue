@@ -9,7 +9,8 @@ import { REPO_URL } from "@/components/landing/server";
     <LegalSection heading="Scope">
       <p>
         This policy covers the public instance of OpenPosterDB at
-        openposterdb.com.
+        openposterdb.com, and the hosted Plex provider at
+        plex.openposterdb.com.
       </p>
       <p>
         OpenPosterDB is open source, and this page is included in self-hosted
@@ -30,27 +31,41 @@ import { REPO_URL } from "@/components/landing/server";
       <p>
         For each API key, the database stores a hash of the key, its first 8
         characters, its name, which administrator created it, and when it was
-        created and last used. The full key is not saved to the database.
+        created and last used. This is used to check requests and to let
+        administrators manage keys. The full key is not saved to the database.
       </p>
       <p>
         If image and rating preferences are set for a key, they are saved with
-        it.
+        it, so that they apply to the images requested with it.
       </p>
     </LegalSection>
 
     <LegalSection heading="Usage Counts">
       <p>
         OpenPosterDB keeps hourly totals of requests, including the number made
-        with each API key. These counts do not record which titles were
-        requested. They are deleted after about 90 days.
+        with each API key, to see how busy the service is and how it is used.
+        These counts do not record which titles were requested. They are deleted
+        after about 90 days.
       </p>
     </LegalSection>
 
     <LegalSection heading="Administrator Accounts">
       <p>
         For administrators, the database stores a username, a hash of the
-        password, and sign-in sessions. A session expires after 7 days unless it
-        is renewed by using the site.
+        password, and sign-in sessions, which are used to sign them in. A
+        session expires after 7 days unless it is renewed by using the site.
+      </p>
+    </LegalSection>
+
+    <LegalSection heading="Hosted Plex Provider">
+      <p>
+        If you use the hosted Plex provider, your Plex server sends it your API
+        key and details of titles in your library, such as their IDs, names and
+        years. It uses them to give Plex the addresses of matching images.
+      </p>
+      <p>
+        The provider has no database. It may log title details for
+        troubleshooting, but it does not log your API key.
       </p>
     </LegalSection>
 

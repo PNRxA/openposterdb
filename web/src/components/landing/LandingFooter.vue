@@ -35,7 +35,7 @@ const link = 'inline-flex min-h-11 items-center hover:text-primary lg:min-h-8'
         This product uses the TMDB API but is not endorsed or certified by TMDB.
         OpenPosterDB uses Trakt but is not endorsed or certified by Trakt.
         It is also not endorsed by or affiliated with MDBList, OMDb, Fanart.tv, RPDB, Simple Icons, IMDb, Rotten
-        Tomatoes, Metacritic, Trakt, Letterboxd, MyAnimeList or Roger Ebert. Their names and logos belong to their
+        Tomatoes, Metacritic, Letterboxd, MyAnimeList or Roger Ebert. Their names and logos belong to their
         owners.
       </p>
       <nav aria-label="Footer" class="flex shrink-0 flex-wrap items-center gap-x-6 font-[550] text-foreground">

@@ -20,6 +20,7 @@ describe('PrivacyView', () => {
       'API Keys',
       'Usage Counts',
       'Administrator Accounts',
+      'Hosted Plex Provider',
       'Cookies and Browser Storage',
       'Server Logs',
       'Third Parties',
