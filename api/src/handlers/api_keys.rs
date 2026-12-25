@@ -144,6 +144,7 @@ pub struct RenderSettingsResponse {
     pub logo_font_size: FontSize,
     pub backdrop_font_size: FontSize,
     pub episode_font_size: FontSize,
+    pub letterboxd_ten_point: bool,
 }
 
 pub async fn get_settings(
@@ -205,6 +206,7 @@ fn settings_to_response(settings: &db::RenderSettings, fanart_available: bool) -
         logo_font_size: settings.logo_font_size,
         backdrop_font_size: settings.backdrop_font_size,
         episode_font_size: settings.episode_font_size,
+        letterboxd_ten_point: settings.letterboxd_ten_point,
     }
 }
 
@@ -298,6 +300,8 @@ pub struct UpdateSettingsRequest {
     pub backdrop_font_size: FontSize,
     #[serde(default = "db::default_font_size")]
     pub episode_font_size: FontSize,
+    #[serde(default)]
+    pub letterboxd_ten_point: bool,
 }
 
 fn build_upsert(id: i32, req: &UpdateSettingsRequest) -> db::UpsertApiKeySettings<'_> {
@@ -347,6 +351,7 @@ fn build_upsert(id: i32, req: &UpdateSettingsRequest) -> db::UpsertApiKeySetting
         logo_font_size: req.logo_font_size.as_str(),
         backdrop_font_size: req.backdrop_font_size.as_str(),
         episode_font_size: req.episode_font_size.as_str(),
+        letterboxd_ten_point: req.letterboxd_ten_point,
     }
 }
 

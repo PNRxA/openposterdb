@@ -118,6 +118,7 @@ export function useImageOptions(
     badge_shape: 'default',
     badge_background: 'default',
     image_source: 'default',
+    letterboxd_ten_point: 'default',
   })
   const insets = reactive<{ x: string | number; y: string | number }>({ x: '', y: '' })
 
@@ -205,6 +206,7 @@ export function useImageOptions(
       field('font_size', 'free-font-size', 'Font size', FONT_SIZE_LABELS, d?.[`${type}_font_size`]),
       field('badge_shape', 'free-badge-shape', 'Badge shape', BADGE_SHAPE_LABELS, d?.[`${type}_badge_shape`]),
       field('badge_background', 'free-badge-background', 'Badge background', BADGE_BACKGROUND_LABELS, d?.[`${type}_badge_background`]),
+      type !== 'episode' && field('letterboxd_ten_point', 'free-letterboxd-ten-point', 'Letterboxd out of 10', YES_NO, d?.letterboxd_ten_point),
       type !== 'episode' && field('image_source', 'free-image-source', 'Image source', IMAGE_SOURCE_LABELS, d?.image_source),
       type === 'poster' && field('textless', 'free-textless', 'Textless', YES_NO, d?.textless),
       type === 'poster' && field('split', 'free-split', 'Split badges', YES_NO, d?.poster_badge_split),
@@ -221,10 +223,15 @@ export function useImageOptions(
       : values.badge_shape === 'p',
   )
 
+  /** The fields that `addShared` sends. */
+  const SHARED_KEYS = ['lang', 'image_source', 'letterboxd_ten_point']
+
   /** Overrides that apply to a title's other image types too. */
   function addShared(params: URLSearchParams, type: ImageType) {
     if (hasLanguage(type) && values.lang !== 'default') params.set('lang', values.lang!)
     if (type !== 'episode' && values.image_source !== 'default') params.set('image_source', values.image_source!)
+    // Episodes have no Letterboxd rating.
+    if (type !== 'episode' && values.letterboxd_ten_point !== 'default') params.set('letterboxd_ten_point', values.letterboxd_ten_point!)
     if (orderChanged.value) params.set('ratings_order', ratingsOrder.value.join(','))
     // Sent even when empty: that is how unchecking the server's exclusions clears them.
     if (excludeChanged.value) params.set('ratings_exclude', ratingsExclude.value.join(','))
@@ -236,7 +243,7 @@ export function useImageOptions(
   const query = computed(() => {
     const params = new URLSearchParams()
     for (const { key } of fields.value) {
-      if (key !== 'lang' && key !== 'image_source' && values[key] !== 'default') params.set(key, values[key]!)
+      if (!SHARED_KEYS.includes(key) && values[key] !== 'default') params.set(key, values[key]!)
     }
     if (imageType.value === 'backdrop') {
       const x = insetParam(insets.x)

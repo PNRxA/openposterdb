@@ -62,6 +62,7 @@ pub fn parse(kind: ImageType, cache_value: &str) -> Option<ParsedKey<'_>> {
         backdrop_edge_inset_x: 0,
         backdrop_edge_inset_y: 0,
         episode_blur: false,
+        letterboxd_ten_point: false,
         ..RenderSettings::default()
     };
     match kind {
@@ -195,6 +196,10 @@ fn apply_token(s: &mut RenderSettings, kind: ImageType, token: &str) -> Option<(
         }};
     }
 
+    if is_suffix(token, serve::LETTERBOXD_TEN_POINT_SUFFIX) {
+        s.letterboxd_ten_point = true;
+        return Some(());
+    }
     match token {
         "x1" => set!(true; Poster: poster_badge_split),
         "blur" => set!(true; Episode: episode_blur),
@@ -275,7 +280,7 @@ mod tests {
                 }
             }
         }
-        for field in ["poster_badge_split", "episode_blur"] {
+        for field in ["poster_badge_split", "episode_blur", "letterboxd_ten_point"] {
             let mut s = base.clone();
             s[field] = true.into();
             all.push(s);
@@ -340,6 +345,13 @@ mod tests {
 
         let s = parse(ImageType::Backdrop, "79168_b_f@.ptr.sv.lo.dd.bm.shr.bgd.eh5.ev10.zs").unwrap().settings;
         assert_eq!((s.backdrop_edge_inset_x, s.backdrop_edge_inset_y, s.backdrop_ratings_limit), (5, 10, 0));
+        for (kind, key) in [
+            (ImageType::Poster, "tt1@il.pbc.sh.lo.dh.bm.shr.bgd.tl.lb10.x1.zm"),
+            (ImageType::Logo, "tt1_l_t_en@il.sv.lo.bm.shr.bgd.lb10.zm"),
+        ] {
+            assert!(parse(kind, key).unwrap().settings.letterboxd_ten_point, "{key}");
+            assert!(!parse(kind, &key.replace(".lb10", "")).unwrap().settings.letterboxd_ten_point, "{key}");
+        }
         // Textless and the language `tl` give the same key.
         let s = parse(ImageType::Poster, "tt1_t_tl@.pbc.sh.lo.dh.bm.shr.bgd.zm").unwrap().settings;
         assert_eq!((&*s.lang, s.textless), ("en", true));
@@ -366,6 +378,7 @@ mod tests {
             (Poster, "tt1@il.pbc.sh.lo.dh.bm.shr.bgd.zs".to_string()),
             // Unknown or repeated values, and ones that are never written like this.
             (Poster, "tt1@ix.pbc.sh.lo.dh.bm.shr.bgd.zm".to_string()),
+            (Poster, "tt1@i.pbc.sh.lo.dh.bm.shr.bgd.lb10.zm".to_string()),
             (Poster, "tt1@ii.pbc.sh.lo.dh.bm.shr.bgd.zm".to_string()),
             (Poster, "tt1@il.pbc.sh.lo.dh.bm.shr.bgd.tm.zm".to_string()),
             (Poster, "tt1@il.pbc.pbc.sh.lo.dh.bm.shr.bgd.zm".to_string()),

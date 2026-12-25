@@ -104,6 +104,10 @@ pub struct ImageQuery {
     #[serde(default)]
     #[param(value_type = Option<String>)]
     pub ratings_exclude: Option<String>,
+    /// Show the Letterboxd rating out of 10 instead of 5 (e.g. `7.2` for `3.6`).
+    #[serde(default)]
+    #[param(value_type = Option<bool>)]
+    pub letterboxd_ten_point: Option<bool>,
     /// Badge layout style: `h` (horizontal), `v` (vertical), `d` (default).
     #[serde(default)]
     #[param(value_type = Option<String>)]
@@ -175,6 +179,7 @@ impl ImageQuery {
         self.ratings_limit.is_some()
             || self.ratings_order.is_some()
             || self.ratings_exclude.is_some()
+            || self.letterboxd_ten_point.is_some()
             || self.badge_style.is_some()
             || self.label_style.is_some()
             || self.badge_size.is_some()
@@ -266,6 +271,7 @@ pub struct FreeKeySettingsResponse {
     pub logo_font_size: FontSize,
     pub backdrop_font_size: FontSize,
     pub episode_font_size: FontSize,
+    pub letterboxd_ten_point: bool,
 }
 
 impl From<&RenderSettings> for FreeKeySettingsResponse {
@@ -315,6 +321,7 @@ impl From<&RenderSettings> for FreeKeySettingsResponse {
             logo_font_size: s.logo_font_size,
             backdrop_font_size: s.backdrop_font_size,
             episode_font_size: s.episode_font_size,
+            letterboxd_ten_point: s.letterboxd_ten_point,
         }
     }
 }
@@ -451,6 +458,9 @@ fn apply_query_overrides(
     if let Some(ref exclude) = query.ratings_exclude {
         db::validate_ratings_exclude(exclude).map_err(|e| e.into_response())?;
         s.ratings_exclude = Arc::from(exclude.as_str());
+    }
+    if let Some(ten_point) = query.letterboxd_ten_point {
+        s.letterboxd_ten_point = ten_point;
     }
     if let Some(style) = query.badge_style {
         match kind {
@@ -961,6 +971,7 @@ mod tests {
             ratings_limit: None,
             ratings_order: None,
             ratings_exclude: None,
+            letterboxd_ten_point: None,
             badge_style: None,
             label_style: None,
             badge_size: None,
@@ -1176,6 +1187,20 @@ mod tests {
         };
         let result = apply_query_overrides(settings, &query, cache::ImageType::Poster);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn apply_query_overrides_letterboxd_scale_applies_to_every_kind() {
+        for kind in cache::ImageType::ALL {
+            for (stored, asked) in [(false, true), (true, false)] {
+                let settings = Arc::new(RenderSettings { letterboxd_ten_point: stored, ..RenderSettings::default() });
+                let query = ImageQuery { letterboxd_ten_point: Some(asked), ..empty_query() };
+                let result = apply_query_overrides(settings.clone(), &query, kind).unwrap();
+                assert_eq!(result.letterboxd_ten_point, asked, "{kind:?}");
+                let result = apply_query_overrides(settings, &empty_query(), kind).unwrap();
+                assert_eq!(result.letterboxd_ten_point, stored, "{kind:?}");
+            }
+        }
     }
 
     #[test]

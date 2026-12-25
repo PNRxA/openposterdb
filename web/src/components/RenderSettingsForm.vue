@@ -185,6 +185,20 @@ defineExpose({
                 Higher sources have priority. Switch one off to exclude it and free its slot for the next.
               </p>
               <RatingSourceList v-model:order="order" v-model:excluded="excluded" />
+              <div class="border-t">
+                <SettingRow
+                  :id="inputId('letterboxd-ten-point')"
+                  label="Letterboxd out of 10"
+                  description="Show 3.6 as 7.2, on the same scale as IMDb."
+                >
+                  <ToggleSwitch
+                    :id="inputId('letterboxd-ten-point')"
+                    v-model="edit.letterboxd_ten_point"
+                    :aria-describedby="`${inputId('letterboxd-ten-point')}-description`"
+                    data-testid="letterboxd-ten-point"
+                  />
+                </SettingRow>
+              </div>
             </SettingGroup>
           </div>
         </TabsContent>

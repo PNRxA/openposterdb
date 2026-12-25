@@ -36,22 +36,22 @@ Cache keys uniquely identify a rendered image. They are used as keys in the in-m
 
 **Poster:**
 ```
-{id_type}/{id_value}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{split_suffix}{fit_suffix}{size_suffix}
+{id_type}/{id_value}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{letterboxd_suffix}{split_suffix}{fit_suffix}{size_suffix}
 ```
 
 **Fanart poster:**
 ```
-{id_type}/{id_value}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{split_suffix}{fit_suffix}{size_suffix}
+{id_type}/{id_value}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{letterboxd_suffix}{split_suffix}{fit_suffix}{size_suffix}
 ```
 
 **Logo:**
 ```
-{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{style_suffix}{label_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{size_suffix}
+{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{style_suffix}{label_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{letterboxd_suffix}{size_suffix}
 ```
 
 **Backdrop:**
 ```
-{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{edge_inset_suffix}{size_suffix}
+{id_type}/{id_value}{kind_prefix}{variant}{ratings_suffix}{pos_suffix}{style_suffix}{label_suffix}{direction_suffix}{badge_size_suffix}{shape_suffix}{background_suffix}{font_size_suffix}{letterboxd_suffix}{edge_inset_suffix}{size_suffix}
 ```
 
 ### Suffix reference
@@ -67,6 +67,7 @@ Cache keys uniquely identify a rendered image. They are used as keys in the in-m
 | Badge shape | `.sh{shape}` | `.shr`, `.shp` | `r` = rounded (default), `p` = pill (the `sh` prefix distinguishes it from the `.s{style}` token above) |
 | Badge background | `.bg{bg}` | `.bgd`, `.bgn` | `d` = default, `k` = dark, `t` = transparent, `n` = none, `b` = shared bar |
 | Font size | `.t{size}` | `.tl`, `.txl` | Rating text size: `xs`, `s`, `l`, `xl` — `m` (default) emits no token, so cache keys from before the setting existed stay valid |
+| Letterboxd scale | `.lb10` | `.lb10` | The Letterboxd rating is shown out of 10; only present when enabled and the image has that badge |
 | Split (poster) | `.x1` | `.x1` | Poster badges split onto opposite sides; only present when enabled |
 | Poster fit | `.f{fit}` | `.fc`, `.fp`, `.fb` | `c` = cover, `p` = pad, `b` = blur — `native` (default) emits no token |
 | Edge inset (backdrop) | `.eh{n}` / `.ev{n}` | `.eh8`, `.ev3` | Backdrop ratings inset from the edge by `n`% — `eh` horizontal, `ev` vertical; only the position-relevant axis, only when non-zero |
@@ -171,7 +172,7 @@ Cache entries are checked for staleness based on the film's release date:
 - **Recent films**: `RATINGS_STALE_SECS` plus a quarter of the film's age. With the defaults that is about 3 days a week after release, 8.5 days after a month, 46 days after six months and 92 days just before a year
 - **Old films** (age > `RATINGS_MAX_AGE_SECS`): never stale (ratings are stable). An image keeps the ratings it was made with if it was made shortly before this age (from about nine months after release by default), or wasn't requested after it went stale
 
-When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. Request coalescing ensures concurrent requests for the same image share a single generation task.
+When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. If the title has other rating sources by then, the new image gets the cache key for its own badges, and the old file is left as it is. Request coalescing ensures concurrent requests for the same image share a single generation task.
 
 The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
 

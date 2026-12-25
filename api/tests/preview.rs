@@ -117,6 +117,33 @@ async fn preview_respects_ratings_exclude() {
 }
 
 #[tokio::test]
+async fn preview_shows_letterboxd_on_the_chosen_scale() {
+    let (app, _state) = common::setup_test_app().await;
+    let token = common::setup_admin(&app).await;
+
+    let fetch = |kind: &str, query: &str| {
+        let req = authed_get(&format!("/api/admin/preview/{kind}?ratings_limit=1&{query}"), &token);
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            res.into_body().collect().await.unwrap().to_bytes()
+        }
+    };
+    for kind in ["poster", "logo", "backdrop", "episode"] {
+        let default = fetch(kind, "ratings_order=lb").await;
+        assert_eq!(default, fetch(kind, "ratings_order=lb&letterboxd_ten_point=false").await, "{kind}");
+        assert_ne!(default, fetch(kind, "ratings_order=lb&letterboxd_ten_point=true").await, "{kind}");
+        // Without a Letterboxd badge there is nothing to change.
+        assert_eq!(
+            fetch(kind, "ratings_order=imdb").await,
+            fetch(kind, "ratings_order=imdb&letterboxd_ten_point=true").await,
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn preview_rejects_invalid_ratings_exclude() {
     let (app, _state) = common::setup_test_app().await;
     let token = common::setup_admin(&app).await;
