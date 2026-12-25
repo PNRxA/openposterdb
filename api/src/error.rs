@@ -40,6 +40,10 @@ pub enum AppError {
     #[error("a ratings provider failed, keeping the existing image")]
     RatingsIncomplete,
 
+    /// The service answered 429 and has to be left alone for a while.
+    #[error("{0} is rate limited, not asking it for now")]
+    RateLimited(&'static str),
+
     #[error("{0}")]
     Other(String),
 }

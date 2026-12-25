@@ -60,13 +60,14 @@ describe('LandingView', () => {
     expect(wrapper.text()).toContain('/{api_key}/imdb/poster-default/{imdb_id}.jpg')
   })
 
-  it('links to sign in, docs, terms, GitHub and the services used', () => {
+  it('links to sign in, docs, terms, privacy policy, GitHub and the services used', () => {
     const wrapper = mountView()
     const hrefs = wrapper.findAll('a').map((a) => a.attributes('href'))
-    for (const href of ['/login', '/docs', '/legal', '#host', 'https://github.com/PNRxA/openposterdb', 'https://www.omdbapi.com/apikey.aspx', 'https://fanart.tv/get-an-api-key/']) {
+    for (const href of ['/login', '/docs', '/legal', '/privacy', '#host', 'https://github.com/PNRxA/openposterdb', 'https://www.omdbapi.com/apikey.aspx', 'https://fanart.tv/get-an-api-key/']) {
       expect(hrefs).toContain(href)
     }
     expect(wrapper.text()).toContain('This product uses the TMDB API but is not endorsed or certified by TMDB.')
+    expect(wrapper.text()).toContain('OpenPosterDB uses Trakt but is not endorsed or certified by Trakt.')
     const disclaimer = wrapper.findAll('footer p').map((p) => p.text()).find((t) => t.includes('affiliated'))
     for (const name of ['MDBList', 'OMDb', 'Fanart.tv', 'RPDB', 'Simple Icons', 'IMDb', 'Rotten Tomatoes', 'Metacritic', 'Trakt', 'Letterboxd', 'MyAnimeList', 'Roger Ebert']) {
       expect(disclaimer).toContain(name)

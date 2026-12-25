@@ -407,12 +407,15 @@ async fn fetch_trakt_rating(
         Ok(None) => return None,
         Err(e) => {
             note_failure(failed, &e);
-            tracing::warn!(
-                tmdb_id = resolved.tmdb_id,
-                imdb_id = ?resolved.imdb_id,
-                media_type = ?resolved.media_type,
-                "trakt rating fetch failed: {e}"
-            );
+            // The start of the pause was logged, and this happens for every title.
+            if !matches!(e, AppError::RateLimited(_)) {
+                tracing::warn!(
+                    tmdb_id = resolved.tmdb_id,
+                    imdb_id = ?resolved.imdb_id,
+                    media_type = ?resolved.media_type,
+                    "trakt rating fetch failed: {e}"
+                );
+            }
             return None;
         }
     };
@@ -1189,6 +1192,47 @@ mod tests {
         assert_eq!(mdblist_lookup_for(&without_imdb), None);
     }
 
+    /// Trakt is asked once, but no title may pass for one without a Trakt rating.
+    /// Only a title that Trakt doesn't have (404) does.
+    #[tokio::test]
+    async fn titles_skipped_while_trakt_is_paused_are_incomplete() {
+        use axum::http::StatusCode;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new()
+            .route("/movie/{id}", axum::routing::get(|| async { axum::Json(serde_json::json!({"vote_average": 8.0})) }))
+            .route("/movies/{id}/ratings", axum::routing::get(move || async move {
+                match counter.fetch_add(1, Ordering::SeqCst) {
+                    0 => (StatusCode::NOT_FOUND, [("retry-after", "")]),
+                    _ => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "300")]),
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(axum::serve(listener, app).into_future());
+
+        let tmdb = TmdbClient::new("test".into(), reqwest::Client::new()).with_api_base(&base);
+        let trakt = TraktClient::new("test".into(), reqwest::Client::new()).with_api_base(&base);
+        let cache = moka::future::Cache::new(10);
+        for (tmdb_id, incomplete, expected_hits) in [(1, false, 1), (2, true, 2), (3, true, 2)] {
+            let resolved = ResolvedId {
+                imdb_id: Some(format!("tt{tmdb_id}")),
+                tmdb_id,
+                tvdb_id: None,
+                media_type: MediaType::Movie,
+                poster_path: None,
+                release_date: None,
+                episode: None,
+            };
+            let result = fetch_ratings(&resolved, &tmdb, None, None, Some(&trakt), &cache).await.unwrap();
+            assert_eq!(result.incomplete, incomplete, "{tmdb_id}");
+            assert_eq!(available_sources_string(&result.badges), "t", "{tmdb_id}");
+            assert_eq!(hits.load(Ordering::SeqCst), expected_hits, "{tmdb_id}");
+        }
+    }
 }
 
 /// Which MDBList endpoint to use for a resolved title.
