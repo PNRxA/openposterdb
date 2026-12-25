@@ -125,10 +125,10 @@ where
 }
 
 /// [`send_with_retry`] for a service whose 429 applies to all requests: it starts a
-/// pause of as long as `Retry-After` says. The request itself is only retried if the
-/// pause is over within the config's `max_delay`. Otherwise, and for any request made
-/// during a pause, the result is [`AppError::RateLimited`]. Requests that aren't sent
-/// aren't counted.
+/// pause of as long as `Retry-After` says. Before every attempt, a request waits for
+/// the pause to end if that takes no longer than the config's `max_delay`. Otherwise
+/// it isn't sent, and the result is [`AppError::RateLimited`], as it is if the last
+/// attempt is answered 429. Attempts that aren't sent aren't counted.
 pub async fn send_with_cooldown<F, Fut>(
     usage: &Usage,
     config: &RetryConfig,
@@ -153,8 +153,10 @@ where
     Fut: Future<Output = Result<Response, reqwest::Error>>,
 {
     for attempt in 0..=config.max_retries {
-        // Before a retry too: another request may have started a pause meanwhile.
-        if cooldown.is_some_and(|c| c.until().is_some()) {
+        // Wait for a pause started by this request's last attempt or by another request.
+        if let Some(cooldown) = cooldown
+            && !cooldown.wait(config.max_delay).await
+        {
             return Err(AppError::RateLimited(config.service_name));
         }
         usage.upstream_call(config.service_name);
@@ -184,7 +186,7 @@ where
                                     pause.as_secs(),
                                 );
                             }
-                            if is_last || !cooldown.wait(config.max_delay).await {
+                            if is_last {
                                 return Err(AppError::RateLimited(config.service_name));
                             }
                             continue;
@@ -625,7 +627,9 @@ mod tests {
         let (url, counter) = mock_server_with_headers(vec![(429, vec![("retry-after", "300")])]).await;
         let cooldown = Cooldown::default();
         assert_paused(send_to(&url, &cooldown).await);
-        assert_paused(send_to(&url, &cooldown.clone()).await);
+        // A zero timeout only passes if the result is there without any waiting.
+        let second = tokio::time::timeout(Duration::ZERO, send_to(&url, &cooldown.clone())).await;
+        assert_paused(second.expect("should fail at once"));
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert_eq!(secs_left(&cooldown), 300);
     }
@@ -634,12 +638,29 @@ mod tests {
     async fn requests_resume_after_the_pause() {
         let (url, counter) = mock_server(vec![200]).await;
         let cooldown = Cooldown::default();
+        let start = Instant::now();
         assert!(cooldown.start(Duration::from_millis(200)));
-        assert_paused(send_to(&url, &cooldown).await);
-        tokio::time::sleep(Duration::from_millis(210)).await;
         assert_eq!(send_to(&url, &cooldown).await.unwrap(), 200);
+        assert!(start.elapsed() >= Duration::from_millis(200));
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert!(cooldown.start(Duration::from_millis(1)), "a new pause");
+    }
+
+    #[tokio::test]
+    async fn request_started_during_a_short_pause_waits_for_its_end() {
+        let (url, counter) = mock_server_with_headers(vec![(429, vec![("retry-after", "1")])]).await;
+        let cooldown = Cooldown::default();
+        let second = async {
+            // Not `until()`, which would miss a pause that is already over.
+            while cooldown.until.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            send_to(&url, &cooldown).await
+        };
+        let (first, second) = tokio::join!(send_to(&url, &cooldown), second);
+        assert_eq!(first.unwrap(), 200);
+        assert_eq!(second.unwrap(), 200);
+        assert_eq!(counter.load(Ordering::SeqCst), 3, "one 429, then one success each");
     }
 
     #[tokio::test]

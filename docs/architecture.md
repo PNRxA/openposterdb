@@ -182,7 +182,7 @@ When a ratings provider fails (quota used up, server error, timeout), the badges
 - A background refresh stops before rendering. The image, its `image_meta` row and the `available_ratings` row stay as they are
 - A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
 - Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
-- When Trakt answers 429, no title is looked up there until the time in its `Retry-After` header has passed (a minute if it keeps answering 429 without one). Meanwhile Trakt counts as failed for all titles
+- When Trakt answers 429, no title is looked up there until the time in its `Retry-After` header has passed (a minute if it keeps answering 429 without one). A lookup waits if that is within two seconds. Otherwise it is skipped, and Trakt counts as failed for that title
 
 If the title itself can't be looked up because TMDB is failing, a request with an expired row is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
 

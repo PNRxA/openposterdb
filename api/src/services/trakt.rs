@@ -55,8 +55,9 @@ impl TraktClient {
 
     /// Fetch a ratings endpoint. Returns `Ok(None)` when Trakt responds 404
     /// (the title/episode simply isn't catalogued), which is an expected,
-    /// non-error outcome — only genuine failures surface as `Err`. That includes
-    /// `RateLimited`, without asking Trakt, while it wants to be left alone.
+    /// non-error outcome — only genuine failures surface as `Err`. While Trakt wants
+    /// to be left alone, this waits if that ends within two seconds, and otherwise
+    /// returns `RateLimited` without asking Trakt.
     async fn get_rating(&self, path: &str) -> Result<Option<TraktRatingsResponse>, AppError> {
         let url = format!("{}{path}", self.api_base);
         let resp = retry::send_with_cooldown(&self.http.usage, &TRAKT_RETRY, &self.cooldown, || {
