@@ -146,7 +146,7 @@ function badges(kind: ImageKind): FieldGroup {
         control: 'segmented',
         key: `${kind}_badge_background`,
         label: 'Badge background',
-        description: 'What sits behind each score. Bar puts one dark strip behind them all.',
+        description: 'Behind each score, or one bar for all.',
         options: BACKGROUNDS,
       },
     ],
