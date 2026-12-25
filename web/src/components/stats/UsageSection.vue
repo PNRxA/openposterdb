@@ -84,7 +84,7 @@ const note = computed(() => {
   if (!cdn.value) {
     return [
       start && `Counts go back to ${start}.`,
-      all?.fetched_at && !all.backfilling
+      all?.fetched_at && !all.backfilling && !all.error
         ? 'The CDN has not answered any requests from its cache yet. Check that ENABLE_CDN_REDIRECTS is on, and that Cloudflare has a cache rule for /c/ addresses.'
         : all && !all.error
           ? 'Requests that the CDN answers are not counted yet: the first figures from Cloudflare are being fetched.'
@@ -101,7 +101,7 @@ const note = computed(() => {
   return [
     "Only the CDN's part is approximate: Cloudflare samples its data.",
     fetched_at &&
-      `Last fetched: ${time(fetched_at)}${until ? `, with requests up to ${time(until)}, so the newest bar may lack some` : ''}.`,
+      `Last fetched: ${time(fetched_at)}${until ? `, with requests up to ${time(until)}. Those that the CDN answered later are not included yet` : ''}.`,
     tracking_since === null && 'The server itself has not counted any requests yet.',
     start && `The server's counts go back to ${start}.`,
     cdnStart && `The CDN's figures${rateStart === cdnStart ? ' and the hit rate' : ''} go back to ${cdnStart}.`,
@@ -124,13 +124,14 @@ const figures = computed(() => {
   const rate = { key: 'hit-rate', label: 'Hit rate' }
   const { totals: fromCdn, combined } = cdn.value ?? {}
   const about = fromCdn?.hits ? '≈ ' : ''
-  const alone = hitRate(totals)
   return [
     fromCdn
       ? {
           ...requests,
           value: about + n(fromCdn.hits + totals.requests),
-          detail: `${about}${n(fromCdn.hits)} answered by the CDN, ${n(totals.requests)} by the server`,
+          detail: bandwidth.value.length
+            ? `${about}${n(fromCdn.hits)} answered by the CDN, ${n(totals.requests)} by the server`
+            : 'By the server only, no CDN figures for this period',
         }
       : {
           ...requests,
@@ -138,8 +139,13 @@ const figures = computed(() => {
           detail: totals.redirects ? `${n(totals.redirects)} of them redirects` : undefined,
         },
     combined
-      ? { ...rate, value: combinedRate(combined), detail: `CDN and server together, server alone ${alone}` }
-      : { ...rate, value: alone, detail: cdn.value ? 'Server only, without CDN hits' : wording.value.hitRateDetail },
+      ? {
+          ...rate,
+          value: combinedRate(combined),
+          // Of the same hours, to compare like with like.
+          detail: `CDN and server together, server alone ${hitRate({ hits: combined.server_hits, renders: combined.renders })}`,
+        }
+      : { ...rate, value: hitRate(totals), detail: cdn.value ? 'Server only, without CDN hits' : wording.value.hitRateDetail },
     {
       key: 'renders',
       label: 'Renders',
@@ -230,7 +236,7 @@ const apiKeys = computed(
     </ListNotice>
     <template v-else-if="data.tracking_since === null && !cdn">
       <StaleNotice v-if="isError" :busy="isFetching" @retry="refetch()" />
-      <CdnProblem v-if="data.cdn?.error" :error="data.cdn.error" :has-figures="data.cdn.fetched_at !== null" />
+      <CdnProblem v-if="data.cdn?.error" :error="data.cdn.error" :has-figures="false" />
       <ListNotice title="No requests counted yet.">
         Counting has started. Figures appear here within a minute or so of the first image request.
       </ListNotice>
@@ -243,7 +249,7 @@ const apiKeys = computed(
       data-testid="usage"
     >
       <StaleNotice v-if="isError" :busy="isFetching" @retry="refetch()" />
-      <CdnProblem v-if="data.cdn?.error" :error="data.cdn.error" :has-figures="data.cdn.fetched_at !== null" />
+      <CdnProblem v-if="data.cdn?.error" :error="data.cdn.error" :has-figures="!!cdn" />
       <FigureRow :figures="figures" />
       <p class="mt-3 mb-6 max-w-[75ch] text-sm text-pretty text-muted-foreground" data-testid="usage-note">{{ note }}</p>
       <div class="grid gap-x-10 gap-y-7 lg:grid-cols-2 xl:grid-cols-3">
@@ -294,7 +300,7 @@ const apiKeys = computed(
           <BarList
             title="CDN bandwidth by image type"
             note="With their share of the CDN's bandwidth"
-            :items="kinds.bandwidth"
+            :items="bandwidth.length ? kinds.bandwidth : []"
             :color="FROM_CDN.color"
             empty-text="No data from the CDN in this period."
           />

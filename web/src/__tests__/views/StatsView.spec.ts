@@ -501,11 +501,11 @@ describe('StatsView', () => {
       await mountWith()
       expect(headings('h2')).toEqual(['Usage', 'Cache'])
       expect(figure('requests')).toBe('≈ 100,000≈ 98,766 answered by the CDN, 1,234 by the server')
-      expect(figure('hit-rate')).toBe('95%CDN and server together, server alone 90%')
+      expect(figure('hit-rate')).toBe('95%CDN and server together, server alone 50%')
       expect(figure('renders')).toBe('100Plus 7 in the background')
       expect(figure('errors')).toBe('3430 client, 4 server')
       expect(note()).toMatch(
-        /^Only the CDN's part is approximate: Cloudflare samples its data\. Last fetched: .+, with requests up to .+, so the newest bar may lack some\. The server answered 200 requests with a redirect .+ count as two\.$/,
+        /^Only the CDN's part is approximate: Cloudflare samples its data\. Last fetched: .+, with requests up to .+\. Those that the CDN answered later are not included yet\. The server answered 200 requests with a redirect .+ count as two\.$/,
       )
       expect(note()).not.toMatch(/go back|goes back|missing|not counted/)
       expect(panel('Requests by API key').text()).toContain('share of the requests that reached the server. Those')
@@ -586,6 +586,17 @@ describe('StatsView', () => {
       expect(panel('CDN bandwidth over time').text()).toContain('No data from the CDN in this period.')
     })
 
+    it('does not show a period that is yet to be fetched as zero', async () => {
+      const error: CdnStats['error'] = { kind: 'unauthorized', at: TODAY }
+      await mountWith({ ...NO_CDN, fetched_at: TODAY - 10 * DAY, since: TODAY - 60 * DAY, until: TODAY - 10 * DAY, error })
+      expect(figure('requests')).toBe('1,234By the server only, no CDN figures for this period')
+      expect(figure('hit-rate')).toBe('90%Server only, without CDN hits')
+      for (const title of ['CDN bandwidth over time', 'CDN bandwidth by image type']) {
+        expect(panel(title).text()).toContain('No data from the CDN in this period.')
+        expect(panel(title).text()).not.toContain('0 B')
+      }
+    })
+
     it('is shown before the server has counted anything', async () => {
       const buckets = usage().buckets.map(({ start }) => ({ start, ...counts() }))
       await mountWith({ combined: null }, { tracking_since: null, totals: counts(), buckets, by_kind: kindsOf(counts(), counts()) })
@@ -620,14 +631,17 @@ describe('StatsView', () => {
       expect(figure('requests')).toContain('≈ 100,000')
       wrapper.unmount()
 
-      await mountWith({ ...NO_CDN, error })
-      for (const part of [title, text, 'requests that the CDN answers are missing', unaffected]) expect(alert()).toContain(part)
-      expectServerOnly()
-      expect(note()).not.toContain('being fetched')
-      wrapper.unmount()
+      for (const fetched_at of [null, TODAY]) {
+        await mountWith({ ...NO_CDN, fetched_at, until: fetched_at, error })
+        for (const part of [title, text, 'requests that the CDN answers are missing', unaffected]) expect(alert()).toContain(part)
+        expectServerOnly()
+        expect(note()).toContain('Requests that a CDN answers never reach this server and are not counted.')
+        expect(note()).not.toMatch(/being fetched|ENABLE_CDN_REDIRECTS/)
+        wrapper.unmount()
+      }
 
-      await mountWith({ ...NO_CDN, error }, { tracking_since: null })
-      expect(alert()).toContain(title)
+      await mountWith({ ...NO_CDN, fetched_at: TODAY, until: TODAY, error }, { tracking_since: null })
+      for (const part of [title, 'requests that the CDN answers are missing']) expect(alert()).toContain(part)
       expect(wrapper.text()).toContain('No requests counted yet.')
     })
 

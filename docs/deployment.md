@@ -148,7 +148,7 @@ Good to know:
 If there is no message:
 
 - **Nothing about the CDN**, and a note that its requests are not counted: One of the variables is missing. The log then has a warning if the other one is set. Neither being set is normal and not logged as a warning
-- **The CDN has not answered any requests yet**: Check that `ENABLE_CDN_REDIRECTS` is on, that the domain is proxied by Cloudflare (orange cloud), and that clients use this domain. New requests take up to an hour and a quarter to appear
+- **The CDN has not answered any requests from its cache yet**: Check that `ENABLE_CDN_REDIRECTS` is on, that there is a [cache rule](#cloudflare-configuration) for `/c/`, that the domain is proxied by Cloudflare (orange cloud), and that clients use this domain. New requests take up to an hour and a quarter to appear
 - **Few requests from the CDN**: Check the [cache rule](#cloudflare-configuration) for `/c/`
 
 ### How the CDN flow works
