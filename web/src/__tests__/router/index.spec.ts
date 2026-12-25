@@ -43,6 +43,7 @@ function makeRouter() {
       { path: '/setup', name: 'setup', component: { template: '<div>Setup</div>' } },
       { path: '/docs', name: 'docs', component: { template: '<div>Docs</div>' } },
       { path: '/legal', name: 'legal', component: { template: '<div>Legal</div>' } },
+      { path: '/privacy', name: 'privacy', component: { template: '<div>Privacy</div>' } },
     ],
   })
   router.beforeEach(routeGuard)
@@ -180,6 +181,17 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('login')
   })
 
+  it('unauthenticated user visiting /privacy with disablePublicPages is redirected to login', async () => {
+    const router = makeRouter()
+    const auth = useAuthStore()
+    auth.disablePublicPages = true
+
+    await router.push('/privacy')
+    await router.isReady()
+
+    expect(router.currentRoute.value.name).toBe('login')
+  })
+
   it('unauthenticated user visiting / with disablePublicPages is redirected to login', async () => {
     const router = makeRouter()
     const auth = useAuthStore()
@@ -203,6 +215,18 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('docs')
   })
 
+  it('authenticated admin visiting /privacy with disablePublicPages can access it', async () => {
+    const router = makeRouter()
+    const auth = useAuthStore()
+    auth.token = 'valid-token'
+    auth.disablePublicPages = true
+
+    await router.push('/privacy')
+    await router.isReady()
+
+    expect(router.currentRoute.value.name).toBe('privacy')
+  })
+
   it('unauthenticated user visiting /docs without disablePublicPages can access it', async () => {
     const router = makeRouter()
 
@@ -210,6 +234,30 @@ describe('router', () => {
     await router.isReady()
 
     expect(router.currentRoute.value.name).toBe('docs')
+  })
+
+  it('unauthenticated user visiting /privacy without disablePublicPages can access it', async () => {
+    const router = makeRouter()
+
+    await router.push('/privacy')
+    await router.isReady()
+
+    expect(router.currentRoute.value.name).toBe('privacy')
+  })
+
+  it('visiting /privacy before setup redirects to setup', async () => {
+    const router = makeRouter()
+    const auth = useAuthStore()
+    auth.setupRequired = true
+
+    await router.push('/privacy')
+    await router.isReady()
+
+    expect(router.currentRoute.value.name).toBe('setup')
+  })
+
+  it('/privacy is a page of the app', () => {
+    expect(appRouter.resolve('/privacy').name).toBe('privacy')
   })
 })
 

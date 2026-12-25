@@ -7,7 +7,7 @@ export async function routeGuard(to: RouteLocationNormalized) {
   // Only check setup status when navigating to setup or login (avoids an API
   // call on every navigation). The result is cached in the auth store after the
   // first successful call.
-  if (to.name === 'setup' || to.name === 'login' || to.name === 'landing' || to.name === 'dashboard' || to.name === 'not-found' || to.name === 'docs' || to.name === 'legal') {
+  if (to.name === 'setup' || to.name === 'login' || to.name === 'landing' || to.name === 'dashboard' || to.name === 'not-found' || to.name === 'docs' || to.name === 'legal' || to.name === 'privacy') {
     try {
       const setupRequired = await auth.checkSetupRequired()
       if (setupRequired && to.name !== 'setup') {
@@ -24,7 +24,7 @@ export async function routeGuard(to: RouteLocationNormalized) {
 
   // Gate all public pages when DISABLE_PUBLIC_PAGES is set
   if (auth.disablePublicPages && !auth.isAuthenticated) {
-    const publicPages = ['landing', 'legal', 'docs', 'not-found']
+    const publicPages = ['landing', 'legal', 'privacy', 'docs', 'not-found']
     if (publicPages.includes(to.name as string)) {
       return { name: 'login' }
     }
@@ -162,6 +162,11 @@ const router = createRouter({
       path: '/legal',
       name: 'legal',
       component: () => import('@/views/LegalView.vue'),
+    },
+    {
+      path: '/privacy',
+      name: 'privacy',
+      component: () => import('@/views/PrivacyView.vue'),
     },
     {
       path: '/:pathMatch(.*)*',
