@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import SegmentedControl, { type SegmentedOption } from '@/components/SegmentedControl.vue'
 import { KINDS } from '@/components/images/kinds'
@@ -12,8 +12,8 @@ import ChartPanel from './ChartPanel.vue'
 import FigureRow from './FigureRow.vue'
 import PanelSkeleton from './PanelSkeleton.vue'
 import StaleNotice from './StaleNotice.vue'
-import { outcomeSeries, outcomeValues, type ChartPoint } from './chart'
-import { clock, dayAndClock, hitRate, longDay, percent, shortDay } from './format'
+import { bucketName, lateStart, outcomeSeries, outcomeValues, type ChartPoint } from './chart'
+import { hitRate, percent } from './format'
 import { serviceLabel } from './labels'
 import { wordingFor } from './wording'
 
@@ -46,7 +46,16 @@ const queryClient = useQueryClient()
 function refetch() {
   return queryClient.invalidateQueries({ queryKey: ['admin', 'usage-stats'] })
 }
-defineExpose({ refetch })
+/** Whether the server has figures from the CDN. The last answer holds while a range fails to load. */
+const cdnStats = ref(false)
+watch(
+  data,
+  (stats) => {
+    if (stats) cdnStats.value = !!stats.cdn_stats
+  },
+  { immediate: true },
+)
+defineExpose({ refetch, cdnStats })
 
 const wording = computed(() => wordingFor(data.value))
 const series = computed(() => outcomeSeries(wording.value.hits))
@@ -55,25 +64,14 @@ const hourly = computed(() => (data.value?.bucket_secs ?? 0) < 86400)
 
 const points = computed<ChartPoint[]>(() => {
   const { buckets = [], bucket_secs = 0 } = data.value ?? {}
-  return buckets.map((bucket, i) => {
-    const start = new Date(bucket.start * 1000)
-    const soFar = i === buckets.length - 1 ? ' (so far)' : ''
-    const end = new Date((bucket.start + bucket_secs) * 1000)
-    return {
-      label: hourly.value ? clock(start) : shortDay(start),
-      title: (hourly.value ? `${dayAndClock(start)} to ${clock(end)}` : longDay(start)) + soFar,
-      values: outcomeValues(bucket),
-    }
-  })
+  return buckets.map((bucket, i) => ({
+    ...bucketName(bucket.start, bucket_secs, i === buckets.length - 1),
+    values: outcomeValues(bucket),
+  }))
 })
 
 /** Set if the range begins before the oldest counts. */
-const countingSince = computed(() => {
-  const { tracking_since: since, buckets: [first] = [], bucket_secs = 0 } = data.value ?? {}
-  if (!since || !first || since < first.start + bucket_secs) return ''
-  const start = new Date(since * 1000)
-  return hourly.value ? dayAndClock(start) : longDay(start)
-})
+const countingSince = computed(() => (data.value ? lateStart(data.value.tracking_since, data.value) : ''))
 
 const figures = computed(() => {
   const totals = data.value?.totals
@@ -170,7 +168,7 @@ const apiKeys = computed(
       <FigureRow :figures="figures" />
       <p class="mt-3 mb-6 max-w-[75ch] text-sm text-pretty text-muted-foreground" data-testid="usage-note">
         <template v-if="countingSince">Counts go back to {{ countingSince }}. </template>
-        Requests that a CDN answers never reach this server and are not counted.
+        Requests that a CDN answers never reach this server and are not counted{{ cdnStats ? ' here: see CDN below.' : '.' }}
         <template v-if="data.totals.redirects">
           A redirect sends the client on to the image's own address. If that request gets here too, one view counts as two requests.
         </template>

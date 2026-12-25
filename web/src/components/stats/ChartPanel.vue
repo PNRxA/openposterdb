@@ -25,7 +25,11 @@ const props = defineProps<{
   rowDetails?: string[]
   /** Scale up to at least this, for charts that are read side by side. */
   max?: number
+  /** Text of a value, for units. The axis also passes its largest value. */
+  format?: (value: number, max?: number) => string
 }>()
+
+const text = (value: number) => (props.format ? props.format(value) : value.toLocaleString())
 
 const plotId = useId()
 const asTable = ref(false)
@@ -45,8 +49,8 @@ watch(() => props.points, () => (active.value = null))
 const readout = computed(() => {
   if (!point.value || !byKeyboard.value) return ''
   const { title, values } = point.value
-  const list = props.series.map((s, i) => `${s.label} ${values[i]!.toLocaleString()}`)
-  if (list.length > 1) list.unshift(`Total ${pointTotal(point.value).toLocaleString()}`)
+  const list = props.series.map((s, i) => `${s.label} ${text(values[i]!)}`)
+  if (list.length > 1) list.unshift(`Total ${text(pointTotal(point.value))}`)
   return `${title}: ${list.join(', ')}`
 })
 
@@ -125,8 +129,8 @@ const tooltipStyle = computed(() => {
         <tbody>
           <tr v-for="p in points" :key="p.title" class="border-t">
             <th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap">{{ p.title }}</th>
-            <td v-if="series.length > 1" class="py-1.5 pl-3 text-right font-[550]">{{ pointTotal(p).toLocaleString() }}</td>
-            <td v-for="(value, i) in p.values" :key="i" class="py-1.5 pl-3 text-right">{{ value.toLocaleString() }}</td>
+            <td v-if="series.length > 1" class="py-1.5 pl-3 text-right font-[550]">{{ text(pointTotal(p)) }}</td>
+            <td v-for="(value, i) in p.values" :key="i" class="py-1.5 pl-3 text-right">{{ text(value) }}</td>
           </tr>
         </tbody>
       </table>
@@ -159,6 +163,7 @@ const tooltipStyle = computed(() => {
           :active="active"
           :width="width"
           :max="max"
+          :format="format"
           :details="rowDetails"
           aria-hidden="true"
           @pick="pick"
@@ -176,11 +181,11 @@ const tooltipStyle = computed(() => {
           <p class="text-muted-foreground">{{ point.title }}</p>
           <dl class="grid grid-cols-[auto_1fr] gap-x-2.5 tabular-nums">
             <template v-if="series.length > 1">
-              <dd class="text-right font-[650]">{{ pointTotal(point).toLocaleString() }}</dd>
+              <dd class="text-right font-[650]">{{ text(pointTotal(point)) }}</dd>
               <dt>Total</dt>
             </template>
             <template v-for="(s, i) in series" :key="s.label">
-              <dd class="text-right font-[650]">{{ point.values[i]!.toLocaleString() }}</dd>
+              <dd class="text-right font-[650]">{{ text(point.values[i]!) }}</dd>
               <dt class="flex items-center gap-1.5 text-muted-foreground">
                 <span v-if="series.length > 1" class="h-0.5 w-2.5 forced-color-adjust-none" :style="{ background: s.color }" />
                 {{ s.label }}

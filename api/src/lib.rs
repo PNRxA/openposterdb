@@ -79,6 +79,8 @@ pub struct AppState {
     pub title_sweeps: Arc<cache::TitleSweeps>,
     /// Counts of requests and upstream calls that are not in the database yet.
     pub usage: Arc<services::usage::Usage>,
+    /// `None` unless access to Cloudflare's analytics is configured.
+    pub cdn_stats: Option<Arc<services::cdn_stats::CdnStats>>,
     /// Statistics about the cached images, which take a while to work out.
     pub cache_stats: moka::future::Cache<(), Arc<services::cache_stats::CacheStats>>,
 }
@@ -279,6 +281,18 @@ pub const SCHEMA_SQL: &[&str] = &[
         calls   INTEGER NOT NULL DEFAULT 0,
         errors  INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (hour, service)
+    ) WITHOUT ROWID",
+    // What Cloudflare counted for `/c/` addresses, written by `services::cdn_stats`. An
+    // hour that was fetched has a row for every kind, zeros included.
+    "CREATE TABLE IF NOT EXISTS usage_cdn (
+        hour       INTEGER NOT NULL,
+        kind       TEXT NOT NULL,
+        requests   INTEGER NOT NULL,
+        hits       INTEGER NOT NULL,
+        no_cache   INTEGER NOT NULL,
+        bytes      INTEGER NOT NULL,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (hour, kind)
     ) WITHOUT ROWID",
 ];
 

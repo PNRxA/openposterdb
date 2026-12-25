@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::services::cache_stats::{self, CacheStats};
+use crate::services::cdn_stats::CdnReport;
 use crate::services::usage::{self, UsageRange, UsageReport};
 use crate::AppState;
 
@@ -39,12 +40,47 @@ pub struct UsageQuery {
     pub range: Option<String>,
 }
 
+impl UsageQuery {
+    fn range(&self) -> Result<UsageRange, AppError> {
+        self.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)
+    }
+}
+
+#[derive(Serialize)]
+pub struct UsageStats {
+    /// Whether there are statistics of the CDN too, see [`cdn_stats`].
+    pub cdn_stats: bool,
+    #[serde(flatten)]
+    pub report: UsageReport,
+}
+
 /// Requests, renders and upstream calls as saved by the last flush.
 pub async fn usage_stats(
     State(state): State<Arc<AppState>>,
     Query(query): Query<UsageQuery>,
-) -> Result<Json<WithCacheMode<UsageReport>>, AppError> {
-    let range = query.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)?;
-    let stats = usage::report(&state.db, range, chrono::Utc::now().timestamp()).await?;
+) -> Result<Json<WithCacheMode<UsageStats>>, AppError> {
+    let report = usage::report(&state.db, query.range()?, chrono::Utc::now().timestamp()).await?;
+    let stats = UsageStats { cdn_stats: state.cdn_stats.is_some(), report };
     Ok(Json(WithCacheMode { external_cache_only: state.config.external_cache_only, stats }))
+}
+
+#[derive(Serialize)]
+pub struct CdnStatsResponse {
+    pub configured: bool,
+    /// Left out if not configured.
+    #[serde(flatten)]
+    pub report: Option<CdnReport>,
+}
+
+/// Requests that the CDN counted, as last fetched. Doesn't contact Cloudflare.
+pub async fn cdn_stats(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<UsageQuery>,
+) -> Result<Json<CdnStatsResponse>, AppError> {
+    let range = query.range()?;
+    let report = match &state.cdn_stats {
+        Some(cdn) => Some(cdn.report(&state.db, range, chrono::Utc::now().timestamp()).await?),
+        None => None,
+    };
+    Ok(Json(CdnStatsResponse { configured: report.is_some(), report }))
 }

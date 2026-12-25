@@ -10,6 +10,7 @@ const props = defineProps<{
   width: number
   /** Text after each total. */
   details?: string[]
+  format?: (value: number) => string
 }>()
 const emit = defineEmits<{ pick: [index: number]; anchor: [at: { x: number; y: number }] }>()
 
@@ -38,7 +39,7 @@ watch(
     >
       <div class="flex items-baseline gap-3 text-sm">
         <span class="mr-auto">{{ point.label }}</span>
-        <span class="font-[550] tabular-nums">{{ pointTotal(point).toLocaleString() }}</span>
+        <span class="font-[550] tabular-nums">{{ format ? format(pointTotal(point)) : pointTotal(point).toLocaleString() }}</span>
         <span v-if="details" class="min-w-24 text-right text-muted-foreground tabular-nums">{{ details[i] }}</span>
       </div>
       <div class="relative mt-1.5 h-2.5">

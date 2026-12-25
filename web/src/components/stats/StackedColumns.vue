@@ -10,18 +10,23 @@ const props = defineProps<{
   /** Of the whole chart in pixels; 0 while unknown. */
   width: number
   max?: number
+  format?: (value: number, max: number) => string
 }>()
 const emit = defineEmits<{ pick: [index: number]; anchor: [at: { x: number; y: number }] }>()
 
 const HEIGHT = 176
-/** Room for the values of the vertical axis. */
-const GUTTER = 44
 
 const ticks = computed(() => axisTicks(Math.max(props.max ?? 0, ...props.points.map(pointTotal))))
 const top = computed(() => ticks.value[ticks.value.length - 1]!)
 const scale = computed(() => HEIGHT / top.value)
 
-const band = computed(() => Math.max(0, props.width - GUTTER) / props.points.length)
+const tickText = (tick: number) => (props.format ?? axisLabel)(tick, top.value)
+/** Room for the values of the vertical axis. Those with a unit need more. */
+const gutter = computed(() =>
+  props.format ? Math.max(44, ...ticks.value.map((tick) => tickText(tick).length * 7 + 12)) : 44,
+)
+
+const band = computed(() => Math.max(0, props.width - gutter.value) / props.points.length)
 const columns = computed(() => props.points.map((point) => segments(point.values, scale.value)))
 
 /** Room to give each label of the horizontal axis. Clock times are long in some languages. */
@@ -46,7 +51,7 @@ const labels = computed(() => {
 watch(
   () => [props.active, props.width],
   () => {
-    if (props.active !== null) emit('anchor', { x: GUTTER + (props.active + 0.5) * band.value, y: 0 })
+    if (props.active !== null) emit('anchor', { x: gutter.value + (props.active + 0.5) * band.value, y: 0 })
   },
 )
 
@@ -67,12 +72,12 @@ function onPointer(event: PointerEvent) {
         class="absolute inset-x-0 flex items-center"
         :style="{ bottom: `${tick * scale}px` }"
       >
-        <span class="absolute right-full -mr-9 leading-none">{{ axisLabel(tick, top) }}</span>
-        <span class="ml-11 h-px flex-1" :class="tick ? 'bg-border' : 'bg-input'" />
+        <span class="absolute right-full leading-none whitespace-nowrap" :style="{ marginRight: `${8 - gutter}px` }">{{ tickText(tick) }}</span>
+        <span class="h-px flex-1" :class="tick ? 'bg-border' : 'bg-input'" :style="{ marginLeft: `${gutter}px` }" />
       </div>
       <div
         class="absolute inset-y-0 right-0 flex"
-        :style="{ left: `${GUTTER}px` }"
+        :style="{ left: `${gutter}px` }"
         data-testid="columns"
         @pointermove="onPointer"
         @pointerdown="onPointer"
@@ -94,7 +99,7 @@ function onPointer(event: PointerEvent) {
         </div>
       </div>
     </div>
-    <div class="relative mt-1.5 h-5" :style="{ marginLeft: `${GUTTER}px` }">
+    <div class="relative mt-1.5 h-5" :style="{ marginLeft: `${gutter}px` }">
       <span
         v-for="label in labels"
         :key="label.left"

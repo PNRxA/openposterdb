@@ -6,6 +6,7 @@ import type { UsageRange } from '@/lib/api'
 import PageHeader from '@/components/PageHeader.vue'
 import RefreshButton from '@/components/RefreshButton.vue'
 import CacheSection from '@/components/stats/CacheSection.vue'
+import CdnSection from '@/components/stats/CdnSection.vue'
 import UsageSection from '@/components/stats/UsageSection.vue'
 
 const DEFAULT_RANGE = '7d'
@@ -33,14 +34,17 @@ const range = computed({
 })
 
 const usage = useTemplateRef('usage')
+const cdn = useTemplateRef('cdn')
 const cache = useTemplateRef('cache')
 function refresh() {
   void usage.value?.refetch()
+  void cdn.value?.refetch()
   void cache.value?.refetch()
 }
 const usageRequests = useIsFetching({ queryKey: ['admin', 'usage-stats'] })
+const cdnRequests = useIsFetching({ queryKey: ['admin', 'cdn-stats'] })
 const cacheRequests = useIsFetching({ queryKey: ['admin', 'cache-stats'] })
-const fetching = computed(() => usageRequests.value + cacheRequests.value > 0)
+const fetching = computed(() => usageRequests.value + cdnRequests.value + cacheRequests.value > 0)
 </script>
 
 <template>
@@ -49,6 +53,7 @@ const fetching = computed(() => usageRequests.value + cacheRequests.value > 0)
       <template #actions><RefreshButton :fetching="fetching" @refresh="refresh" /></template>
     </PageHeader>
     <UsageSection ref="usage" v-model:range="range" />
+    <CdnSection v-if="usage?.cdnStats" ref="cdn" :range="range" class="mt-10" />
     <CacheSection ref="cache" class="mt-10" />
   </div>
 </template>

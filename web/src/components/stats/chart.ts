@@ -1,4 +1,5 @@
-import type { RequestCounts } from '@/lib/api'
+import type { CdnCounts, RequestCounts } from '@/lib/api'
+import { clock, dayAndClock, longDay, shortDay } from './format'
 
 export interface ChartSeries {
   label: string
@@ -29,6 +30,40 @@ const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
 export const outcomeSeries = (hits: string): ChartSeries[] =>
   OUTCOMES.map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
 export const outcomeValues = (counts: RequestCounts) => OUTCOMES.map(({ key }) => counts[key])
+
+/**
+ * Who answered a request at the CDN, in stacking order. What was sent on has
+ * another color than the server's renders, as it can be a hit there. Any two of
+ * these colors can be told apart, so the middle one may be zero.
+ */
+const CDN_OUTCOMES: (ChartSeries & { value: (counts: CdnCounts) => number })[] = [
+  { label: 'From the CDN', color: 'var(--chart-1)', value: (c) => c.hits },
+  { label: 'Sent on to the server', color: 'var(--chart-3)', value: sentOn },
+  { label: 'Answered by Cloudflare itself', color: 'var(--chart-2)', value: (c) => c.no_cache },
+]
+export function sentOn({ requests, hits, no_cache }: CdnCounts): number {
+  return requests - hits - no_cache
+}
+/** Most sites have none of the last kind, so it is left out unless there are any. */
+export const cdnOutcomes = (totals: CdnCounts) => (totals.no_cache ? CDN_OUTCOMES : CDN_OUTCOMES.slice(0, 2))
+
+/** What a bucket of an hour or a UTC day is called. */
+export function bucketName(start: number, secs: number, soFar: boolean): { label: string; title: string } {
+  const from = new Date(start * 1000)
+  const hourly = secs < 86400
+  const title = hourly ? `${dayAndClock(from)} to ${clock(new Date((start + secs) * 1000))}` : longDay(from)
+  return { label: hourly ? clock(from) : shortDay(from), title: soFar ? `${title} (so far)` : title }
+}
+
+/** When the counts begin, if that is after the first bucket. Otherwise empty. */
+export function lateStart(
+  since: number | null | undefined,
+  { buckets: [first], bucket_secs }: { buckets: { start: number }[]; bucket_secs: number },
+): string {
+  if (!since || !first || since < first.start + bucket_secs) return ''
+  const date = new Date(since * 1000)
+  return bucket_secs < 86400 ? dayAndClock(date) : longDay(date)
+}
 
 /**
  * Stacked segments in pixels, bottom or left one first. They never overlap or

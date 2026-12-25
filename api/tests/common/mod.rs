@@ -128,6 +128,8 @@ async fn _setup_test_app(cors_origin: Option<String>, secure_cookies: bool, enab
             cors_origin,
             fanart_api_key: if disable_fanart { None } else { Some("test".into()) },
             trakt_client_id: None,
+            cloudflare_zone_id: None,
+            cloudflare_analytics_token: None,
             enable_cdn_redirects,
             external_cache_only,
             free_key_enabled,
@@ -201,6 +203,7 @@ async fn _setup_test_app(cors_origin: Option<String>, secure_cookies: bool, enab
             .build(),
         title_sweeps: Default::default(),
         usage,
+        cdn_stats: None,
         cache_stats: moka::future::Cache::builder()
             .max_capacity(1)
             .time_to_live(openposterdb_api::CACHE_STATS_TTL)

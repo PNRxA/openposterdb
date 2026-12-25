@@ -1,4 +1,5 @@
 pub mod cache_stats;
+pub mod cdn_stats;
 pub mod db;
 pub mod fanart;
 pub mod image_download;

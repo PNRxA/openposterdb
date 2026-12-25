@@ -13,6 +13,19 @@ export function hitRate({ hits, renders }: { hits: number; renders: number }): s
   return percent(hits, hits + renders)
 }
 
+const BYTE_UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB']
+/** "12.3 GB", in the unit that suits `max`: the values of an axis share that of the largest. */
+export function bytes(value: number, max = value): string {
+  let unit = 0
+  let size = 1
+  // From 999.5 on, three digits would round to 1,000.
+  while (max / size >= 999.5 && unit < BYTE_UNITS.length - 1) {
+    size *= 1000
+    unit++
+  }
+  return `${(value / size).toLocaleString(undefined, { maximumSignificantDigits: 3 })} ${BYTE_UNITS[unit]}`
+}
+
 /** Whole, evenly spaced axis values from 0 to at least `max`. */
 export function axisTicks(max: number): number[] {
   const rough = Math.max(1, max / 4)
@@ -42,3 +55,6 @@ export const clock = (date: Date) => date.toLocaleTimeString(undefined, { hour: 
 /** Local date and time. */
 export const dayAndClock = (date: Date) =>
   `${date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}, ${clock(date)}`
+/** Local time of day, with the date unless it is today. */
+export const recent = (date: Date) =>
+  date.toDateString() === new Date().toDateString() ? clock(date) : dayAndClock(date)

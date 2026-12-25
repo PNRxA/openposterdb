@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test'
 const zero = { requests: 0, hits: 0, renders: 0, redirects: 0, client_errors: 0, server_errors: 0, background_renders: 0 }
 
 /** Made-up usage, as the test server may not have counted anything yet. */
-async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {}) {
+async function mockUsage(page: Page, mode: { external_cache_only?: boolean; cdn_stats?: boolean } = {}) {
   const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
   await page.route('**/api/admin/stats/usage?*', (route) => {
     const range = new URL(route.request().url()).searchParams.get('range')!
@@ -21,6 +21,35 @@ async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {
         by_kind: { poster: totals, logo: zero, backdrop: zero, episode: zero },
         upstream: [{ service: 'tmdb', calls: 200, errors: 10 }],
         api_keys: [{ id: 0, name: 'Free key', requests: 50 }],
+      },
+    })
+  })
+}
+
+/** Made-up figures from Cloudflare, fetched up to noon of the last day. */
+async function mockCdn(page: Page, changes: object = {}) {
+  const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
+  const none = { requests: 0, hits: 0, no_cache: 0, bytes: 0 }
+  await page.route('**/api/admin/stats/cdn?*', (route) => {
+    const range = new URL(route.request().url()).searchParams.get('range')!
+    const days = range === '30d' ? 30 : 7
+    const day = { requests: 1000, hits: 760, no_cache: 50, bytes: 120_000_000 }
+    const totals = Object.fromEntries(Object.entries(day).map(([key, value]) => [key, value * days]))
+    return route.fulfill({
+      json: {
+        configured: true,
+        range,
+        bucket_secs: 86400,
+        fetched_at: today + 12.25 * 3600,
+        error: null,
+        since: today - 60 * 86400,
+        until: today + 12 * 3600,
+        missing_hours: 0,
+        totals,
+        buckets: Array.from({ length: days }, (_, i) => ({ start: today - (days - 1 - i) * 86400, ...day })),
+        by_kind: { poster: totals, logo: none, backdrop: none, episode: none },
+        combined: { since: today - (days - 1) * 86400, cdn_hits: 760 * days, server_hits: 60 * days, renders: 20 * days },
+        ...changes,
       },
     })
   })
@@ -159,6 +188,63 @@ test.describe('stats', () => {
     await expect(page.getByTestId('generated-at')).toContainText('whether or not the CDN still has them')
     await expect(page.getByRole('heading', { name: 'First rendered' })).toBeVisible()
     await expect(page.getByText(/from cache|still in the cache/i)).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+  })
+
+  test('has no CDN section, and asks for no figures, unless the server has them', async ({ page }) => {
+    let asked = 0
+    page.on('request', (request) => {
+      if (request.url().includes('/stats/cdn')) asked++
+    })
+    await mockUsage(page, { cdn_stats: false })
+    await page.goto('/admin/stats')
+    await expect(page.getByTestId('figure-requests')).toContainText('700')
+    await expect(page.getByTestId('generated-at')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'CDN', level: 2 })).toHaveCount(0)
+    expect(asked).toBe(0)
+  })
+
+  test('shows CDN figures for the chosen range', async ({ page }) => {
+    await mockUsage(page, { cdn_stats: true })
+    await mockCdn(page)
+    await page.goto('/admin/stats')
+    const section = page.getByRole('region', { name: 'CDN', exact: true })
+    await expect(section.getByTestId('figure-cdn-requests')).toContainText('≈ 7,000')
+    await expect(section.getByTestId('figure-cdn-hit-rate')).toContainText('80%')
+    await expect(section.getByTestId('figure-cdn-bandwidth')).toContainText('≈ 840 MB')
+    await expect(section.getByTestId('figure-cdn-combined')).toContainText('97.6%')
+    await expect(page.getByTestId('figure-hit-rate')).toContainText('see CDN below')
+
+    const chart = section.getByRole('group', { name: 'Bandwidth over time' }).first()
+    await chart.getByTestId('plot').press('End')
+    await expect(chart.getByTestId('chart-tooltip')).toContainText('120 MB')
+
+    await page.getByRole('radio', { name: 'Last 30 days' }).click()
+    await expect(section.getByTestId('figure-cdn-requests')).toContainText('≈ 30,000')
+  })
+
+  test('explains why Cloudflare gave no figures', async ({ page }) => {
+    await mockUsage(page, { cdn_stats: true })
+    const error = { kind: 'unauthorized', at: Date.UTC(2026, 11, 24, 12) / 1000 }
+    await mockCdn(page, { error })
+    await page.goto('/admin/stats')
+    const alert = page.getByTestId('cdn-problem')
+    await expect(alert).toContainText('CLOUDFLARE_ANALYTICS_TOKEN')
+    await expect(page.getByTestId('figure-cdn-requests')).toContainText('≈ 7,000')
+
+    await mockCdn(page, { error, fetched_at: null, since: null, until: null, combined: null })
+    await page.reload()
+    await expect(alert).toContainText('There are no figures until it succeeds.')
+    await expect(page.getByTestId('figure-cdn-requests')).toHaveCount(0)
+  })
+
+  test('CDN section fits a phone', async ({ page }) => {
+    await mockUsage(page, { cdn_stats: true })
+    await mockCdn(page, { error: { kind: 'no_permission', at: Date.UTC(2026, 11, 24, 12) / 1000 }, missing_hours: 3 })
+    await page.setViewportSize({ width: 375, height: 800 })
+    await page.goto('/admin/stats')
+    await expect(page.getByTestId('figure-cdn-requests')).toContainText('≈ 7,000')
+    await expect(page.getByTestId('generated-at')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   })
 
