@@ -175,7 +175,7 @@ function readToken(parsed: ParsedCacheKey, token: string) {
   else if ((m = token.match(/^sh([rp])$/))) parsed.shape = m[1]!
   else if ((m = token.match(/^l([tio])$/))) parsed.labelStyle = m[1]!
   else if ((m = token.match(/^d([hvd])$/))) parsed.direction = m[1]!
-  else if ((m = token.match(/^bg([dktn])$/))) parsed.background = m[1]!
+  else if ((m = token.match(/^bg([dktnb])$/))) parsed.background = m[1]!
   else if ((m = token.match(/^b(xs|s|m|l|xl)$/))) parsed.badgeSize = m[1]!
   else if ((m = token.match(/^t(xs|s|l|xl)$/))) parsed.fontSize = m[1]!
   else if ((m = token.match(/^z(s|m|l|vl)$/))) parsed.imageSize = SIZE_BY_CODE[m[1]!]!

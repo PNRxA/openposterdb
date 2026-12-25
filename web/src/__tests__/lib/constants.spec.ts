@@ -126,8 +126,8 @@ describe('enum code → label maps', () => {
     expect(BADGE_SHAPE_LABELS).toEqual({ r: 'Rounded', p: 'Pill' })
   })
 
-  it('badge background maps the d/k/t/n codes', () => {
-    expect(BADGE_BACKGROUND_LABELS).toEqual({ d: 'Source colors', k: 'Dark', t: 'Transparent', n: 'None' })
+  it('badge background maps the d/k/t/n/b codes', () => {
+    expect(BADGE_BACKGROUND_LABELS).toEqual({ d: 'Source colors', k: 'Dark', t: 'Transparent', n: 'None', b: 'Shared bar' })
   })
 
   it('image source maps the t/f codes', () => {

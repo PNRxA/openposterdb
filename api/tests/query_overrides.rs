@@ -412,6 +412,20 @@ async fn poster_badge_shape_and_background_accepted() {
 }
 
 #[tokio::test]
+async fn poster_bar_background_accepted() {
+    let (app, _) = common::setup_test_app().await;
+    let api_key = create_api_key(&app).await;
+
+    let req = Request::builder()
+        .uri(format!("/{api_key}/imdb/poster-default/tt0000001.jpg?badge_background=b"))
+        .body(Body::empty())
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_ne!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn poster_split_and_fit_accepted() {
     let (app, _) = common::setup_test_app().await;
     let api_key = create_api_key(&app).await;

@@ -16,10 +16,11 @@ defineProps<{
     class="flex min-h-13 items-center justify-between gap-x-6 gap-y-2.5 py-3 not-first:border-t lg:py-1.75 wide:min-h-16"
     :class="{
       'max-md:flex-col max-md:items-start': stack === 'phone',
-      'max-lg:flex-col max-lg:items-stretch': stack === 'touch',
+      'max-lg:flex-col max-lg:items-stretch lg:flex-wrap': stack === 'touch',
     }"
   >
-    <div class="min-w-0">
+    <!-- A wide control goes on its own line where it would leave less than this basis. -->
+    <div class="min-w-0" :class="{ 'lg:flex-1 lg:basis-26': stack === 'touch' }">
       <component
         :is="group ? 'span' : 'label'"
         :id="`${id}-label`"

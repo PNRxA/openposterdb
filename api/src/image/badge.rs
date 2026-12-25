@@ -7,7 +7,7 @@ use crate::image::icons;
 use crate::services::db::{BadgeAppearance, BadgeBackground, BadgeShape, LabelStyle};
 use crate::services::ratings::{RatingBadge, RatingSource};
 
-const DARK_BG: Rgba<u8> = Rgba([0, 0, 0, 200]);
+pub(crate) const DARK_BG: Rgba<u8> = Rgba([0, 0, 0, 200]);
 /// Alpha used for the `Transparent` background so the artwork shows through.
 const TRANSPARENT_ALPHA: u8 = 120;
 /// Shadow colour drawn behind text/icons when there is no badge background.
@@ -19,9 +19,9 @@ fn with_alpha(c: Rgba<u8>, a: u8) -> Rgba<u8> {
 }
 
 /// Background fill colours for the (label, value) sections of a badge, or
-/// `None` when the badge should have no background (drawn directly on the
-/// image). The label section is source-coloured except for `Official` labels,
-/// which always sit on a dark chip.
+/// `None` when the badge should have no background of its own (drawn directly on
+/// the image, or on the bar the badges share). The label section is
+/// source-coloured except for `Official` labels, which always sit on a dark chip.
 fn section_colors(background: BadgeBackground, label_style: LabelStyle, source: &RatingSource) -> Option<(Rgba<u8>, Rgba<u8>)> {
     let base_label = match label_style {
         LabelStyle::Official => DARK_BG,
@@ -34,13 +34,13 @@ fn section_colors(background: BadgeBackground, label_style: LabelStyle, source: 
             with_alpha(base_label, TRANSPARENT_ALPHA),
             with_alpha(DARK_BG, TRANSPARENT_ALPHA),
         )),
-        BadgeBackground::None => None,
+        BadgeBackground::None | BadgeBackground::Bar => None,
     }
 }
 
 /// Drop-shadow offset (px) for text/icons drawn without a background, scaled to
-/// the badge dimension. Returns `None` when the badge has a background (no
-/// shadow needed).
+/// the badge dimension. Returns `None` when the badge has a background, its own
+/// or the shared bar (no shadow needed).
 fn shadow_offset(background: BadgeBackground, badge_dim: u32) -> Option<i32> {
     if background == BadgeBackground::None {
         Some(((badge_dim as f32 / 29.0).round() as i32).max(1))
@@ -56,6 +56,16 @@ fn corner_radius(shape: BadgeShape, short_axis: u32, base: u32) -> u32 {
         BadgeShape::Pill => short_axis / 2,
         BadgeShape::Rounded => base,
     }
+}
+
+/// A bar for badges to share, with the corners a badge of this shape has. A pill is
+/// rounded as for a bar of one row (`row_height`), however many rows there are, or
+/// its corners would cut into the first and last row.
+pub(crate) fn render_bar(width: u32, height: u32, row_height: u32, shape: BadgeShape, badge_scale: f32) -> RgbaImage {
+    let mut bar = RgbaImage::from_pixel(width, height, DARK_BG);
+    let radius = (BASE_BADGE_RADIUS as f32 * badge_scale).round() as u32;
+    round_corners(&mut bar, corner_radius(shape, row_height, radius));
+    bar
 }
 
 /// Build a same-size silhouette of `icon` filled with the shadow colour
@@ -709,11 +719,12 @@ mod tests {
     }
 
     const ALL_SHAPES: [BadgeShape; 2] = [BadgeShape::Rounded, BadgeShape::Pill];
-    const ALL_BACKGROUNDS: [BadgeBackground; 4] = [
+    const ALL_BACKGROUNDS: [BadgeBackground; 5] = [
         BadgeBackground::Default,
         BadgeBackground::Dark,
         BadgeBackground::Transparent,
         BadgeBackground::None,
+        BadgeBackground::Bar,
     ];
 
     #[test]
@@ -743,15 +754,17 @@ mod tests {
     }
 
     #[test]
-    fn none_background_is_transparent_but_draws_content() {
+    fn badges_without_their_own_background_only_draw_content() {
         let font = test_font();
         let badge = RatingBadge { source: RatingSource::Imdb, value: "8.5".to_string() };
-        let none = render_badge_appearance(&badge, &font, LabelStyle::Text,
-            BadgeAppearance { shape: BadgeShape::Rounded, background: BadgeBackground::None, ..Default::default() });
-        // A background pixel left of the label text is fully transparent.
-        assert_eq!(none.get_pixel(2, BASE_BADGE_HEIGHT / 2)[3], 0);
-        // But the badge still draws something (the label/value text).
-        assert!(none.pixels().any(|p| p[3] > 0), "none badge should still draw text");
+        for background in [BadgeBackground::None, BadgeBackground::Bar] {
+            let img = render_badge_appearance(&badge, &font, LabelStyle::Text,
+                BadgeAppearance { shape: BadgeShape::Rounded, background, ..Default::default() });
+            // A background pixel left of the label text is fully transparent.
+            assert_eq!(img.get_pixel(2, BASE_BADGE_HEIGHT / 2)[3], 0, "{background:?}");
+            // But the badge still draws something (the label/value text).
+            assert!(img.pixels().any(|p| p[3] > 0), "{background:?} badge should still draw text");
+        }
     }
 
     #[test]

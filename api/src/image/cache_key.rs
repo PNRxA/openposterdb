@@ -256,7 +256,7 @@ mod tests {
             ("badge_direction", &STYLES),
             ("badge_size", &SIZES),
             ("badge_shape", &["r", "p"]),
-            ("badge_background", &["d", "k", "t", "n"]),
+            ("badge_background", &["d", "k", "t", "n", "b"]),
             ("font_size", &SIZES),
             ("fit", &["native", "cover", "pad", "blur"]),
         ];

@@ -163,7 +163,7 @@ describe('UrlBuilder', () => {
     const field = wrapper.getComponent({ name: 'ImageOptionFields' }).props('opts').fields
       .find((f: { key: string }) => f.key === 'badge_background')
     const labels = [field.defaultLabel, ...field.options.map((o: { label: string }) => o.label)]
-    expect(labels).toEqual(['Default (Source colors)', 'Source colors', 'Dark', 'Transparent', 'None'])
+    expect(labels).toEqual(['Default (Source colors)', 'Source colors', 'Dark', 'Transparent', 'None', 'Shared bar'])
     expect(wrapper.get('#free-badge-background').text()).toBe('Default (Source colors)')
   })
 })
