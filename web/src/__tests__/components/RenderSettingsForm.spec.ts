@@ -73,7 +73,7 @@ function lastArg(call: unknown[]): unknown {
 
 /** The font size comes right before the Letterboxd scale. */
 function fontSizeArg(call: unknown[]): unknown {
-  return call.at(-2)
+  return call[call.length - 2]
 }
 
 type Props = InstanceType<typeof RenderSettingsForm>['$props']
@@ -431,7 +431,7 @@ describe('RenderSettingsForm', () => {
 
     await openTab(wrapper, 'Logo')
     await flushPromises()
-    expect(lastArg(fetchLogoPreview.mock.calls.at(-1)!)).toBe(true)
+    expect(lastArg(fetchLogoPreview.mock.lastCall!)).toBe(true)
   })
 
   // --- Per type ---
