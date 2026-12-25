@@ -22,6 +22,7 @@ describe('PrivacyView', () => {
       'Administrator Accounts',
       'Hosted Plex Provider',
       'Cookies and Browser Storage',
+      'Website Analytics',
       'Server Logs',
       'Third Parties',
       'How Long Data Is Kept',

@@ -85,6 +85,20 @@ import { REPO_URL } from "@/components/landing/server";
       </p>
     </LegalSection>
 
+    <LegalSection heading="Website Analytics">
+      <p>
+        We use Cloudflare Web Analytics to see how often openposterdb.com is
+        visited and how quickly its pages load. A small script records the page
+        visited, the page that linked to it, your country, browser, operating
+        system and device type, and page loading times.
+      </p>
+      <p>
+        It does not use cookies or browser storage. Cloudflare says it discards
+        your IP address and does not track individual visitors across sites. We
+        can see this data for up to six months.
+      </p>
+    </LegalSection>
+
     <LegalSection heading="Server Logs">
       <p>
         Hosting and network providers, including Cloudflare, may log details of
