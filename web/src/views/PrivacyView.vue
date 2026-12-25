@@ -65,7 +65,7 @@ import { REPO_URL } from "@/components/landing/server";
       </p>
       <p>
         The provider has no database. It may log title details for
-        troubleshooting, but it does not log your API key.
+        troubleshooting, but its own logs do not include your API key.
       </p>
     </LegalSection>
 
@@ -104,8 +104,9 @@ import { REPO_URL } from "@/components/landing/server";
         Hosting and network providers, including Cloudflare, may log details of
         requests, such as your IP address and the address requested, for
         security and troubleshooting. The address of an image usually includes
-        the title's ID and your API key. These providers set their own retention
-        periods.
+        the title's ID and your API key. Addresses used by the hosted Plex
+        provider include your API key too. These providers set their own
+        retention periods.
       </p>
     </LegalSection>
 
