@@ -172,7 +172,7 @@ Cache entries are checked for staleness based on the film's release date:
 - **Recent films**: `RATINGS_STALE_SECS` plus a quarter of the film's age. With the defaults that is about 3 days a week after release, 8.5 days after a month, 46 days after six months and 92 days just before a year
 - **Old films** (age > `RATINGS_MAX_AGE_SECS`): never stale (ratings are stable). An image keeps the ratings it was made with if it was made shortly before this age (from about nine months after release by default), or wasn't requested after it went stale
 
-When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. Request coalescing ensures concurrent requests for the same image share a single generation task.
+When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. If the title has other rating sources by then, the new image gets the cache key for its own badges, and the old file is left as it is. Request coalescing ensures concurrent requests for the same image share a single generation task.
 
 The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
 

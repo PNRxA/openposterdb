@@ -859,12 +859,12 @@ impl ImageRequest<'_> {
 
     /// The cached image, which is refreshed in the background if it is stale.
     async fn cached(&self, slot: &CacheSlot) -> Result<Option<MemCacheEntry>, AppError> {
-        let Self { id_type, id_value, settings, image_size, .. } = *self;
-        check_caches(self.state, &slot.key, &slot.path, |s, k, p| match self.kind {
-            cache::ImageType::Poster => trigger_background_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
-            cache::ImageType::Episode => trigger_episode_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
-            cache::ImageType::Logo => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Logo, image_size),
-            cache::ImageType::Backdrop => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Backdrop, image_size),
+        let Self { id_type, id_value, variant, settings, image_size, .. } = *self;
+        check_caches(self.state, &slot.key, &slot.path, |s, k, _p| match self.kind {
+            cache::ImageType::Poster => trigger_background_refresh(s, k, id_type, id_value, variant, settings, image_size),
+            cache::ImageType::Episode => trigger_episode_refresh(s, k, id_type, id_value, variant, settings, image_size),
+            cache::ImageType::Logo => trigger_logo_backdrop_refresh(s, k, id_type, id_value, variant, settings, LogoBackdropKind::Logo, image_size),
+            cache::ImageType::Backdrop => trigger_logo_backdrop_refresh(s, k, id_type, id_value, variant, settings, LogoBackdropKind::Backdrop, image_size),
         })
         .await
     }
@@ -1475,18 +1475,20 @@ async fn try_fanart_path(
 }
 
 /// Spawn a background refresh task. The `generate` future produces
-/// `(image_bytes, release_date, image_type, cross_id_info)` on success.
-/// `cross_id` optionally provides (id_type, cache_suffix) for cross-ID cache writes.
+/// `(image_bytes, release_date, image_type, cross_id_info, slot)` on success.
+///
+/// `cache_key` is that of the stale image. The new one is stored in `slot`, which
+/// is for the badges it shows: those can differ from the stale image's, and a key
+/// that doesn't name the Letterboxd badge doesn't tell its scale either.
 /// On an error the cached image stays as it is, and a later request tries again.
 fn spawn_background_refresh<F>(
     state: &AppState,
     cache_key: &str,
-    cache_path: &std::path::Path,
-    cross_id: Option<(IdType, String)>,
+    id_type: IdType,
     generate: F,
 )
 where
-    F: std::future::Future<Output = Result<(Vec<u8>, Option<String>, cache::ImageType, CrossIdInfo), AppError>>
+    F: std::future::Future<Output = Result<(Vec<u8>, Option<String>, cache::ImageType, CrossIdInfo, CacheSlot), AppError>>
         + Send
         + 'static,
 {
@@ -1495,28 +1497,25 @@ where
     }
     state.refresh_locks.insert(cache_key.to_string(), ());
     let state = state.clone();
-    let cache_path = cache_path.to_path_buf();
     let cache_key = cache_key.to_string();
     tokio::spawn(async move {
         tracing::info!(key = %cache_key, "background refresh started");
         match generate.await {
-            Ok((bytes, rd, image_type, cross_ids)) => {
+            Ok((bytes, rd, image_type, cross_ids, slot)) => {
                 state.usage.record(image_type, Outcome::BackgroundRender, None);
                 let bytes = Bytes::from(bytes);
                 if !state.config.external_cache_only {
-                    if let Err(e) = state.title_sweeps.write(&cache_path, bytes.clone()).await {
+                    if let Err(e) = state.title_sweeps.write(&slot.path, bytes.clone()).await {
                         tracing::error!(error = %e, "failed to write cache");
                     }
                 }
                 if let Err(e) =
-                    cache::upsert_meta_db(&state.db, &cache_key, rd.as_deref(), image_type).await
+                    cache::upsert_meta_db(&state.db, &slot.key, rd.as_deref(), image_type).await
                 {
                     tracing::error!(error = %e, "failed to write meta to db");
                 }
-                if let Some((id_type, suffix)) = cross_id {
-                    spawn_cross_id_cache(&state, cross_ids, id_type, suffix, image_type, bytes.clone());
-                }
-                insert_rendered(&state, cache_key.clone(), bytes, rd.as_deref()).await;
+                spawn_cross_id_cache(&state, cross_ids, id_type, slot.suffix.to_string(), image_type, bytes.clone());
+                insert_rendered(&state, slot.key, bytes, rd.as_deref()).await;
             }
             // The failure itself was logged, and until the provider is asked again
             // this happens at every staleness check of every image it affects.
@@ -1534,18 +1533,17 @@ where
 fn trigger_background_refresh(
     state: &AppState,
     cache_key: &str,
-    cache_path: &std::path::Path,
     id_type: IdType,
     id_value: &str,
-    cache_suffix: &str,
+    variant: &str,
     settings: &RenderSettings,
     image_size: Option<ImageSize>,
 ) {
     let state2 = state.clone();
     let id_value = id_value.to_string();
     let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
+    let variant = variant.to_string();
+    spawn_background_refresh(state, cache_key, id_type, async move {
         let skip_ratings = settings.ratings_limit == 0;
         let (resolved, ratings_result, cross_ids) =
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
@@ -1556,19 +1554,23 @@ fn trigger_background_refresh(
             }
         }
         let badges = ratings::badges_to_show(ratings_result.badges, &settings, settings.ratings_limit);
+        let slot = ImageRequest {
+            state: &state2, kind: cache::ImageType::Poster, id_type, id_value: &id_value, variant: &variant,
+            settings: &settings, ratings_limit: settings.ratings_limit, image_size,
+        }
+        .slot(&ratings::badges_cache_suffix(&badges))?;
         let (bytes, rd, _tier, cross_ids) =
             generate_poster_with_source(&state2, &resolved, badges, &cross_ids, &settings, image_size, FanartInput::Try).await?;
-        Ok((bytes, rd, cache::ImageType::Poster, cross_ids))
+        Ok((bytes, rd, cache::ImageType::Poster, cross_ids, slot))
     });
 }
 
 fn trigger_logo_backdrop_refresh(
     state: &AppState,
     cache_key: &str,
-    cache_path: &std::path::Path,
     id_type: IdType,
     id_value: &str,
-    cache_suffix: &str,
+    variant: &str,
     settings: &RenderSettings,
     lb_kind: LogoBackdropKind,
     image_size: Option<ImageSize>,
@@ -1576,8 +1578,8 @@ fn trigger_logo_backdrop_refresh(
     let state2 = state.clone();
     let id_value = id_value.to_string();
     let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
+    let variant = variant.to_string();
+    spawn_background_refresh(state, cache_key, id_type, async move {
         let type_ratings_limit = match lb_kind {
             LogoBackdropKind::Logo => settings.logo_ratings_limit,
             LogoBackdropKind::Backdrop => settings.backdrop_ratings_limit,
@@ -1592,8 +1594,13 @@ fn trigger_logo_backdrop_refresh(
             }
         }
         let badges = ratings::badges_to_show(ratings_result.badges, &settings, type_ratings_limit);
+        let slot = ImageRequest {
+            state: &state2, kind: lb_kind.into(), id_type, id_value: &id_value, variant: &variant,
+            settings: &settings, ratings_limit: type_ratings_limit, image_size,
+        }
+        .slot(&ratings::badges_cache_suffix(&badges))?;
         let (bytes, _) = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value, true).await?;
-        Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids))
+        Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids, slot))
     });
 }
 
@@ -1754,18 +1761,17 @@ async fn generate_episode(
 fn trigger_episode_refresh(
     state: &AppState,
     cache_key: &str,
-    cache_path: &std::path::Path,
     id_type: IdType,
     id_value: &str,
-    cache_suffix: &str,
+    variant: &str,
     settings: &RenderSettings,
     image_size: Option<ImageSize>,
 ) {
     let state2 = state.clone();
     let id_value = id_value.to_string();
     let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
+    let variant = variant.to_string();
+    spawn_background_refresh(state, cache_key, id_type, async move {
         let skip_ratings = settings.episode_ratings_limit == 0;
         let (resolved, ratings_result, cross_ids) =
             resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Episode, skip_ratings).await?;
@@ -1776,9 +1782,14 @@ fn trigger_episode_refresh(
             }
         }
         let badges = ratings::badges_to_show(ratings_result.badges, &settings, settings.episode_ratings_limit);
+        let slot = ImageRequest {
+            state: &state2, kind: cache::ImageType::Episode, id_type, id_value: &id_value, variant: &variant,
+            settings: &settings, ratings_limit: settings.episode_ratings_limit, image_size,
+        }
+        .slot(&ratings::badges_cache_suffix(&badges))?;
         let bytes = generate_episode(&state2, &resolved, badges, &settings, image_size).await?;
 
-        Ok((bytes, cross_ids.release_date.clone(), cache::ImageType::Episode, cross_ids))
+        Ok((bytes, cross_ids.release_date.clone(), cache::ImageType::Episode, cross_ids, slot))
     });
 }
 

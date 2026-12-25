@@ -335,6 +335,50 @@ async fn title_missing_from_mdblist_is_not_a_failure() {
     assert_eq!(s.stored_ratings("poster").await.unwrap().0, "t");
 }
 
+/// A title gets its first Letterboxd rating. The key of the stale image is the same
+/// for both Letterboxd scales, so the new image must not be stored under it, nor
+/// under that key for the title's other IDs.
+#[tokio::test]
+async fn refresh_with_other_badges_is_cached_under_those_badges() {
+    // By default an episode shows a single badge.
+    let (five, ten) = ("ratings_limit=3", "ratings_limit=3&letterboxd_ten_point=true");
+    for kind in KINDS {
+        let s = Server::start(false).await;
+        s.set_ratings(true, false).await;
+        s.get(kind, five).await;
+        s.make_stale(kind);
+        s.age_stored_ratings(kind, 100).await;
+        let old_key = s.files(kind).into_keys().next().unwrap();
+
+        let badge = |source, value: &str| RatingBadge { source, value: value.into() };
+        let badges = vec![
+            badge(RatingSource::Imdb, "9.5"),
+            badge(RatingSource::Tmdb, "84%"),
+            badge(RatingSource::Letterboxd, "3.6"),
+        ];
+        let result = RatingsResult { badges, imdb_id: Some("tt0903747".into()), ..Default::default() };
+        for key in ["1396/tv", "1396/episode/S1E1"] {
+            s.state.ratings_cache.insert(key.into(), result.clone()).await;
+        }
+        assert_eq!(s.get(kind, ten).await, OLD, "{kind}");
+
+        let mut files = s.files(kind);
+        assert!(files.remove(&old_key).as_deref() == Some(OLD), "{kind}: new image under the old key");
+        assert_eq!(files.len(), 2, "{kind}, with the copy for the IMDb ID: {:?}", files.keys());
+        assert!(files.keys().any(|k| k.starts_with("imdb/tt0903747")), "{kind}: {:?}", files.keys());
+        for key in files.keys() {
+            assert!(key.contains(".lb10"), "{kind}: {key}");
+            assert!(s.image_rows().await.contains_key(key), "{kind}: {key}");
+        }
+
+        // The next requests get the new image, each with its own scale.
+        let ten_point = s.get(kind, ten).await;
+        assert!(files.values().all(|f| *f == ten_point), "{kind}");
+        let five_point = s.get(kind, five).await;
+        assert!(five_point != OLD && five_point != ten_point, "{kind}");
+    }
+}
+
 /// A provider that always fails must not block refreshes of images that never
 /// had its badges.
 #[tokio::test]
