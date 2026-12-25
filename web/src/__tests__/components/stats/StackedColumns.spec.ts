@@ -19,6 +19,16 @@ function labels(width: number, count: number, text: string) {
 }
 
 describe('StackedColumns', () => {
+  it('makes room for values with a unit', () => {
+    const point = { label: 'Dec 24', title: 'Dec 24', values: [1] }
+    const at = (format?: (value: number) => string) => {
+      const props = { points: [point], series: [{ label: 'Bandwidth', color: 'red' }], active: null, width: 300, format }
+      return parseFloat(mount(StackedColumns, { props }).get<HTMLElement>('[data-testid="columns"]').element.style.left)
+    }
+    expect(at()).toBe(GUTTER)
+    expect(at((value) => `${value}.25 GB`)).toBeGreaterThan(GUTTER)
+  })
+
   it.each(['10:00 AM', '10:00 a.m.', 'Dec 24'])('keeps labels like %s apart and in the plot at any width', (text) => {
     const wrong: string[] = []
     for (const count of [7, 24, 30, 90]) {

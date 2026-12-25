@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watch } from 'vue'
-import { pointTotal, segments, type ChartPoint, type ChartSeries } from './chart'
+import { barLength, pointTotal, segments, type ChartPoint, type ChartSeries } from './chart'
 
 const props = defineProps<{
   points: ChartPoint[]
@@ -10,11 +10,17 @@ const props = defineProps<{
   width: number
   /** Text after each total. */
   details?: string[]
+  format?: (value: number) => string
 }>()
 const emit = defineEmits<{ pick: [index: number]; anchor: [at: { x: number; y: number }] }>()
 
-const scale = computed(() => props.width / Math.max(1, ...props.points.map(pointTotal)))
+const scale = computed(() => props.width / Math.max(1, ...props.points.map(barLength)))
 const rows = computed(() => props.points.map((point) => segments(point.values, scale.value)))
+
+function totalText(point: ChartPoint) {
+  const total = pointTotal(point, props.series)
+  return props.format ? props.format(total) : total.toLocaleString()
+}
 
 const list = useTemplateRef('list')
 watch(
@@ -38,7 +44,7 @@ watch(
     >
       <div class="flex items-baseline gap-3 text-sm">
         <span class="mr-auto">{{ point.label }}</span>
-        <span class="font-[550] tabular-nums">{{ pointTotal(point).toLocaleString() }}</span>
+        <span class="font-[550] tabular-nums">{{ totalText(point) }}</span>
         <span v-if="details" class="min-w-24 text-right text-muted-foreground tabular-nums">{{ details[i] }}</span>
       </div>
       <div class="relative mt-1.5 h-2.5">

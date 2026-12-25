@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::services::cache_stats::{self, CacheStats};
+use crate::services::cdn_stats::CdnReport;
 use crate::services::usage::{self, UsageRange, UsageReport};
 use crate::AppState;
 
@@ -39,12 +40,27 @@ pub struct UsageQuery {
     pub range: Option<String>,
 }
 
-/// Requests, renders and upstream calls as saved by the last flush.
+#[derive(Serialize)]
+pub struct UsageStats {
+    #[serde(flatten)]
+    pub report: UsageReport,
+    /// What the CDN answered, as last fetched. `None` if that is not configured.
+    pub cdn: Option<CdnReport>,
+}
+
+/// Requests, renders and upstream calls as saved by the last flush. Doesn't contact the CDN.
 pub async fn usage_stats(
     State(state): State<Arc<AppState>>,
     Query(query): Query<UsageQuery>,
-) -> Result<Json<WithCacheMode<UsageReport>>, AppError> {
+) -> Result<Json<WithCacheMode<UsageStats>>, AppError> {
     let range = query.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)?;
-    let stats = usage::report(&state.db, range, chrono::Utc::now().timestamp()).await?;
+    // The same time for both, so that they have the same buckets.
+    let now = chrono::Utc::now().timestamp();
+    let report = usage::report(&state.db, range, now).await?;
+    let cdn = match &state.cdn_stats {
+        Some(cdn) => Some(cdn.report(&state.db, range, now).await?),
+        None => None,
+    };
+    let stats = UsageStats { report, cdn };
     Ok(Json(WithCacheMode { external_cache_only: state.config.external_cache_only, stats }))
 }

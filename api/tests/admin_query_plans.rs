@@ -9,7 +9,9 @@ use std::sync::Mutex;
 use openposterdb_api::cache::{title_file_match, ImageType};
 use openposterdb_api::id::IdType;
 use openposterdb_api::services::cache_stats;
+use openposterdb_api::services::cdn_stats::CdnStats;
 use openposterdb_api::services::db::{self, ImageMetaFilter, ImageMetaSort, ImageSize, SortOrder};
+use openposterdb_api::services::usage::UsageRange;
 use sea_orm::prelude::async_trait::async_trait;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, ExecResult, QueryResult, Statement};
 
@@ -146,6 +148,25 @@ async fn cache_stats_read_indexes_in_pages() {
             "SEARCH image_meta USING COVERING INDEX"
         };
         assert!(plan.starts_with(expected), "{plan}");
+    }
+}
+
+/// Only the summary of everything fetched reads the whole table, which is small.
+#[tokio::test]
+async fn cdn_stats_read_their_range() {
+    let (_app, state) = common::setup_test_app().await;
+    let insert = "INSERT INTO usage_cdn VALUES (0, 'p', 1, 1, 1), (3600, 'p', 1, 1, 1); \
+                  INSERT INTO usage_images (hour, kind, hits) VALUES (0, 'p', 1), (3600, 'p', 1)";
+    state.db.execute_unprepared(insert).await.unwrap();
+    let recorder = Recorder::new(&state.db);
+    let stats = CdnStats::new("zone".into(), "token".into(), reqwest::Client::new());
+    let report = stats.report(&recorder, UsageRange::Day, 7200).await.unwrap();
+    assert!(report.combined.is_some());
+    let (summaries, others): (Vec<_>, Vec<_>) = recorder.plans().await.into_iter().partition(|p| p == "SCAN usage_cdn");
+    assert_eq!((summaries.len(), others.len()), (1, 3));
+    for plan in others {
+        assert!(plan.contains("SEARCH usage_cdn USING PRIMARY KEY (hour>? AND hour<?)"), "{plan}");
+        assert!(!plan.contains("SCAN usage_"), "{plan}");
     }
 }
 

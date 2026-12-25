@@ -61,6 +61,15 @@ Invalid or out-of-range values are logged and replaced by the default. A fanart.
 | `ENABLE_CDN_REDIRECTS` | `false` | Enable content-addressed CDN redirects (see [Deployment](deployment.md#cloudflare)) |
 | `EXTERNAL_CACHE_ONLY` | `false` | Skip image file writes to disk; rely on a CDN for caching. SQLite metadata is still written. The admin pages then load images from the CDN, and have the server render those it lacks. Browsing the image lists can thus use your TMDB and ratings API quotas (see [Architecture](architecture.md#external-cache-only)) |
 
+## CDN statistics
+
+Optional. Adds the image requests that Cloudflare answered from its cache to the usage figures on the **Stats** page. Set both variables or neither: with only one, the server logs a warning and leaves the statistics off. See [Deployment](deployment.md#cdn-statistics) for how to get the values.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLOUDFLARE_ZONE_ID` | — | ID of the Cloudflare zone (domain) that OpenPosterDB is served from |
+| `CLOUDFLARE_ANALYTICS_TOKEN` | — | Cloudflare API token with only the permission **Zone > Analytics > Read** for that zone |
+
 ## Logging
 
 | Variable | Default | Description |

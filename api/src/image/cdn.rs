@@ -14,7 +14,7 @@ use crate::services::db::{self, ImageSize, RenderSettings};
 use crate::AppState;
 
 /// URL path segment of each image type.
-fn route_segment(kind: ImageType) -> &'static str {
+pub(crate) fn route_segment(kind: ImageType) -> &'static str {
     match kind {
         ImageType::Poster => "poster-default",
         ImageType::Logo => "logo-default",

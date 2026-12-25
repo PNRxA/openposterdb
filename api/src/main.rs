@@ -10,6 +10,7 @@ use openposterdb_api::cache::MemCacheEntry;
 use openposterdb_api::config::Config;
 use openposterdb_api::handlers;
 use openposterdb_api::image::cdn;
+use openposterdb_api::services::cdn_stats::CdnStats;
 use openposterdb_api::services::db;
 use openposterdb_api::services::fanart::FanartClient;
 use openposterdb_api::services::image_download::ImageDownloadLimits;
@@ -76,6 +77,8 @@ async fn main() {
         .as_ref()
         .map(|key| TraktClient::new(key.clone(), http.clone()));
 
+    let cdn_stats = CdnStats::from_config(&config, http.http.clone()).map(Arc::new);
+
     // Load JWT secret
     let jwt_secret = db::load_secret_from_env("JWT_SECRET");
     let secure_cookies = std::env::var("COOKIE_SECURE")
@@ -98,6 +101,7 @@ async fn main() {
         secure_cookies,
         cdn_redirects = config.enable_cdn_redirects,
         external_cache_only = config.external_cache_only,
+        cdn_stats = cdn_stats.is_some(),
         free_key_enabled = ?config.free_key_enabled,
         "server configuration"
     );
@@ -365,6 +369,7 @@ async fn main() {
         available_ratings_cache,
         title_sweeps: Default::default(),
         usage,
+        cdn_stats,
         cache_stats: moka::future::Cache::builder()
             .max_capacity(1)
             .time_to_live(openposterdb_api::CACHE_STATS_TTL)
@@ -418,6 +423,12 @@ async fn main() {
                 }
             }
         });
+    }
+
+    // Fetch what the CDN counted, now and every hour
+    if let Some(cdn_stats) = state.cdn_stats.clone() {
+        let db = state.db.clone();
+        tokio::spawn(async move { cdn_stats.keep_current(&db).await });
     }
 
     // Remove stored CDN settings that nothing needs any more

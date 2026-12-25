@@ -78,6 +78,7 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -93,9 +94,11 @@
    tint, tint-soft  selected control / selected row
    control          outline of checkboxes and switches
    input            edge of fields and outline buttons (border = hairlines)
-   chart-1 to 5     series colors. Their order keeps neighbors apart for color-blind
-                    readers, on this background: stack them in it, and check again
-                    before changing either. */
+   chart-1 to 6     series colors. The order of 1 to 5 keeps neighbors apart for
+                    color-blind readers, on this background: stack them in it, and
+                    check again before changing either. 3 can go last too, though
+                    in dark mode 5 and 3 only just differ and need the gap between
+                    them. 6 stands apart from each of them, and can go next to any. */
 :root {
   --radius: 0.375rem;
   --background: #ffffff;
@@ -127,6 +130,7 @@
   --chart-3: #00a08a;
   --chart-4: #8d5fd3;
   --chart-5: #c8322b;
+  --chart-6: #0199fe;
   --sidebar: #f5f6f8;
   --sidebar-foreground: #3a3f48;
   --sidebar-primary: #1f45d8;
@@ -167,6 +171,7 @@
   --chart-3: #00a888;
   --chart-4: #a07be8;
   --chart-5: #eb6263;
+  --chart-6: #1d6995;
   --sidebar: #1b1e24;
   --sidebar-foreground: #d3d6dc;
   --sidebar-primary: #8ea6ff;

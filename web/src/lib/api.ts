@@ -173,6 +173,52 @@ export interface UsageStats {
   upstream: { service: string; calls: number; errors: number }[]
   /** The 20 busiest. The free key has ID 0. */
   api_keys: { id: number; name: string; requests: number }[]
+  /** Everything else here is only what reached the server. Null without access to Cloudflare's figures, absent on older servers. */
+  cdn?: CdnStats | null
+}
+
+/** What the CDN answered from its cache, so that it never reached the server. Estimates, as Cloudflare samples its data. */
+export interface CdnCounts {
+  hits: number
+  bytes: number
+}
+
+export type CdnErrorKind =
+  | 'unauthorized'
+  | 'no_permission'
+  | 'zone_not_found'
+  | 'unavailable'
+  | 'rate_limited'
+  | 'unreachable'
+  | 'unexpected'
+
+/** Images that nobody had to render, and those that the server did. */
+export interface CombinedCounts {
+  cdn_hits: number
+  server_hits: number
+  renders: number
+}
+
+/** The CDN's part of `UsageStats`, which the server fetches from Cloudflare. All times are Unix seconds. */
+export interface CdnStats {
+  /** Null until the first figures are in. */
+  fetched_at: number | null
+  /** Why the last attempt failed. */
+  error: { kind: CdnErrorKind; at: number } | null
+  /** The newest day is in, and older hours are still being fetched. */
+  backfilling: boolean
+  /** The oldest hour with hits, in any range. */
+  since: number | null
+  /** End of the newest hour that was fetched. */
+  until: number | null
+  /** Hours of the range that were never fetched, between `since` and `until`. */
+  missing_hours: number
+  totals: CdnCounts
+  /** The same ones as in `UsageStats`. */
+  buckets: (CdnCounts & { start: number })[]
+  by_kind: Record<ImageKind, CdnCounts>
+  /** Over the hours that both Cloudflare and this server have counted, from `since` on. Null without any. */
+  combined: (CombinedCounts & { since: number; by_kind: Record<ImageKind, CombinedCounts> }) | null
 }
 
 /** One item of `GET /api/keys`. */

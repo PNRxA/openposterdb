@@ -17,6 +17,9 @@ pub struct Config {
     pub cors_origin: Option<String>,
     pub fanart_api_key: Option<String>,
     pub trakt_client_id: Option<String>,
+    /// The CDN statistics need both this and the token.
+    pub cloudflare_zone_id: Option<String>,
+    pub cloudflare_analytics_token: Option<String>,
     pub enable_cdn_redirects: bool,
     pub external_cache_only: bool,
     pub free_key_enabled: Option<bool>,
@@ -48,6 +51,8 @@ impl std::fmt::Debug for Config {
             .field("cors_origin", &self.cors_origin)
             .field("fanart_api_key", &self.fanart_api_key.as_ref().map(|_| "[REDACTED]"))
             .field("trakt_client_id", &self.trakt_client_id.as_ref().map(|_| "[REDACTED]"))
+            .field("cloudflare_zone_id", &self.cloudflare_zone_id)
+            .field("cloudflare_analytics_token", &self.cloudflare_analytics_token.as_ref().map(|_| "[REDACTED]"))
             .field("enable_cdn_redirects", &self.enable_cdn_redirects)
             .field("external_cache_only", &self.external_cache_only)
             .field("free_key_enabled", &self.free_key_enabled)
@@ -150,6 +155,8 @@ impl Config {
             cors_origin: env::var("CORS_ORIGIN").ok(),
             fanart_api_key: optional_secret("FANART_API_KEY"),
             trakt_client_id: optional_secret("TRAKT_CLIENT_ID"),
+            cloudflare_zone_id: optional_secret("CLOUDFLARE_ZONE_ID"),
+            cloudflare_analytics_token: optional_secret("CLOUDFLARE_ANALYTICS_TOKEN"),
             enable_cdn_redirects: env::var("ENABLE_CDN_REDIRECTS")
                 .map(|v| v == "true" || v == "1")
                 .unwrap_or(false),
@@ -207,6 +214,8 @@ mod tests {
             "CORS_ORIGIN",
             "FANART_API_KEY",
             "TRAKT_CLIENT_ID",
+            "CLOUDFLARE_ZONE_ID",
+            "CLOUDFLARE_ANALYTICS_TOKEN",
             "ENABLE_CDN_REDIRECTS",
             "EXTERNAL_CACHE_ONLY",
             "FREE_KEY_ENABLED",
@@ -271,6 +280,24 @@ mod tests {
         assert_eq!(cfg.omdb_api_key.as_deref(), Some("omdb_test"), "value is trimmed");
         assert!(cfg.mdblist_api_key.is_none(), "empty key treated as absent");
         assert!(cfg.trakt_client_id.is_none(), "whitespace-only key treated as absent");
+    }
+
+    #[test]
+    #[serial]
+    fn test_cloudflare_variables() {
+        unsafe { clear_config_env() };
+        unsafe { env::set_var("TMDB_API_KEY", "tmdb_test") };
+        unsafe { env::set_var("OMDB_API_KEY", "omdb_test") };
+        let cfg = Config::from_env();
+        assert!(cfg.cloudflare_zone_id.is_none() && cfg.cloudflare_analytics_token.is_none());
+
+        unsafe { env::set_var("CLOUDFLARE_ZONE_ID", " zone\r") };
+        unsafe { env::set_var("CLOUDFLARE_ANALYTICS_TOKEN", "cf_token_test ") };
+        let cfg = Config::from_env();
+        assert_eq!(cfg.cloudflare_zone_id.as_deref(), Some("zone"));
+        assert_eq!(cfg.cloudflare_analytics_token.as_deref(), Some("cf_token_test"));
+        assert!(!format!("{cfg:?}").contains("cf_token_test"));
+        unsafe { clear_config_env() };
     }
 
     #[test]

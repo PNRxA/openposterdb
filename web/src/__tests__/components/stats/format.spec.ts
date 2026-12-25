@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { segments } from '@/components/stats/chart'
-import { axisLabel, axisTicks, hitRate, longDay, percent, shortDay } from '@/components/stats/format'
+import { bucketName, lateStart, segments } from '@/components/stats/chart'
+import { axisLabel, axisTicks, bytes, clock, dayAndClock, hitRate, longDay, percent, recent, shortDay } from '@/components/stats/format'
 import { badgeStyleLabel, languageLabel, ratingSourceLabel, serviceLabel, sizeLabel } from '@/components/stats/labels'
 
 describe('percent', () => {
@@ -37,6 +37,56 @@ describe('axis', () => {
   it('shortens large values only', () => {
     expect(axisLabel(5000, 7500)).toBe('5,000')
     expect(axisLabel(5000, 10_000)).toBe('5K')
+  })
+})
+
+describe('bytes', () => {
+  it.each([
+    [0, '0 B'],
+    [999, '999 B'],
+    [1000, '1 kB'],
+    [12_345_678, '12.3 MB'],
+    [999_499_999, '999 MB'],
+    [999_500_000, '1 GB'],
+    [4_560_000_000_000, '4.56 TB'],
+    [2e18, '2,000 PB'],
+  ])('writes %i as %s', (value, text) => {
+    expect(bytes(value)).toBe(text)
+  })
+
+  it('has one unit and even steps on an axis', () => {
+    const labels = (max: number) => {
+      const ticks = axisTicks(max)
+      return ticks.map((tick) => bytes(tick, ticks[ticks.length - 1]))
+    }
+    expect(labels(8.3e9)).toEqual(['0 GB', '2.5 GB', '5 GB', '7.5 GB', '10 GB'])
+    expect(labels(9e8)).toEqual(['0 GB', '0.25 GB', '0.5 GB', '0.75 GB', '1 GB'])
+    expect(labels(7e8)).toEqual(['0 MB', '200 MB', '400 MB', '600 MB', '800 MB'])
+  })
+})
+
+describe('times', () => {
+  it('have the date unless it is today', () => {
+    const now = new Date()
+    expect(recent(now)).toBe(clock(now))
+    const before = new Date(now.getTime() - 86400_000 * 2)
+    expect(recent(before)).toBe(dayAndClock(before))
+  })
+
+  it('names buckets', () => {
+    const day = Date.UTC(2026, 11, 24) / 1000
+    expect(bucketName(day, 86400, true)).toEqual({ label: 'Dec 24', title: 'Thu, Dec 24, 2026 (so far)' })
+    const start = new Date(day * 1000)
+    const end = new Date((day + 3600) * 1000)
+    expect(bucketName(day, 3600, false)).toEqual({ label: clock(start), title: `${dayAndClock(start)} to ${clock(end)}` })
+  })
+
+  it('says when counts begin only if they miss a whole bucket', () => {
+    const range = { buckets: [{ start: 86400 }], bucket_secs: 86400 }
+    expect(lateStart(null, range)).toBe('')
+    expect(lateStart(86400 * 2 - 1, range)).toBe('')
+    expect(lateStart(86400 * 2, range)).toBe('Sat, Jan 3, 1970')
+    expect(lateStart(86400 * 2, { buckets: [], bucket_secs: 86400 })).toBe('')
   })
 })
 

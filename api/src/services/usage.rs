@@ -17,8 +17,8 @@ use serde::Serialize;
 use crate::cache::ImageType;
 use crate::error::AppError;
 
-const HOUR: i64 = 3600;
-const DAY: i64 = 86_400;
+pub(super) const HOUR: i64 = 3600;
+pub(super) const DAY: i64 = 86_400;
 
 /// How long counts are kept. The longest range starts later than this.
 pub const RETENTION_SECS: i64 = 90 * DAY;
@@ -99,7 +99,7 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn hour_of(time: i64) -> i64 {
+pub(super) fn hour_of(time: i64) -> i64 {
     time - time.rem_euclid(HOUR)
 }
 
@@ -208,14 +208,14 @@ async fn add_to_table<'a>(
     Ok(())
 }
 
-fn sql_with(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
+pub(super) fn sql_with(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Sqlite, sql, values)
 }
 
 /// Delete counts from before the retention period. Returns the number of rows.
 pub async fn delete_expired(db: &impl ConnectionTrait, now: i64) -> Result<u64, AppError> {
     let mut deleted = 0;
-    for table in ["usage_images", "usage_api_keys", "usage_upstream"] {
+    for table in ["usage_images", "usage_api_keys", "usage_upstream", "usage_cdn"] {
         let sql = format!("DELETE FROM {table} WHERE hour < ?");
         deleted += db.execute(sql_with(&sql, [(now - RETENTION_SECS).into()])).await?.rows_affected();
     }
@@ -271,7 +271,7 @@ impl UsageRange {
     }
 
     /// Length and number of the buckets.
-    fn buckets(self) -> (i64, usize) {
+    pub(super) fn buckets(self) -> (i64, usize) {
         match self {
             Self::Day => (HOUR, 24),
             Self::Week => (DAY, 7),
@@ -327,7 +327,7 @@ pub struct ApiKeyUsage {
     pub requests: i64,
 }
 
-/// Body of `GET /api/admin/stats/usage`.
+/// Body of `GET /api/admin/stats/usage`, but for what the CDN counted.
 #[derive(Debug, Serialize)]
 pub struct UsageReport {
     pub range: &'static str,

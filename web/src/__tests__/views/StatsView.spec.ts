@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { CacheStats, RequestCounts, UsageRange, UsageStats } from '@/lib/api'
+import type { CacheStats, CdnStats, RequestCounts, UsageRange, UsageStats } from '@/lib/api'
 import StatsView from '@/views/StatsView.vue'
 
 const mockAdminApi = vi.hoisted(() => ({ getUsageStats: vi.fn(), getCacheStats: vi.fn() }))
@@ -57,6 +57,38 @@ function cache(changes: Partial<CacheStats> = {}): CacheStats {
     api_keys: { active_7d: 1, active_30d: 0, idle: 0, never_used: 2 },
     ...changes,
   }
+}
+
+const NO_HITS = { hits: 0, bytes: 0 }
+const kindsOf = <T>(poster: T, other: T) => ({ poster, logo: other, backdrop: other, episode: other })
+
+/** To go with `usage()`. The newest figures are from noon today. */
+function cdn(changes: Partial<CdnStats> = {}): CdnStats {
+  const totals = { hits: 98_766, bytes: 12_345_678_900 }
+  const combined = { cdn_hits: 9000, server_hits: 500, renders: 500 }
+  return {
+    fetched_at: TODAY + 12.25 * 3600,
+    error: null,
+    backfilling: false,
+    since: TODAY - 60 * DAY,
+    until: TODAY + 12 * 3600,
+    missing_hours: 0,
+    totals,
+    buckets: Array.from({ length: 7 }, (_, i) => ({ start: TODAY - (6 - i) * DAY, ...(i === 6 ? totals : NO_HITS) })),
+    by_kind: kindsOf(totals, NO_HITS),
+    combined: { ...combined, since: TODAY - 6 * DAY, by_kind: kindsOf(combined, { cdn_hits: 0, server_hits: 0, renders: 0 }) },
+    ...changes,
+  }
+}
+/** Nothing fetched yet. */
+const NO_CDN: Partial<CdnStats> = {
+  fetched_at: null,
+  since: null,
+  until: null,
+  combined: null,
+  totals: NO_HITS,
+  buckets: Array.from({ length: 7 }, (_, i) => ({ start: TODAY - (6 - i) * DAY, ...NO_HITS })),
+  by_kind: kindsOf(NO_HITS, NO_HITS),
 }
 
 const EMPTY_CACHE: Partial<CacheStats> = {
@@ -432,6 +464,290 @@ describe('StatsView', () => {
       mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ external_cache_only: true })))
       await mountView()
       expect(shown()).toContain('Images on record per title')
+    })
+  })
+
+  describe('CDN', () => {
+    const mountWith = async (changes: Partial<CdnStats> = {}, others: Partial<UsageStats> = {}) => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { ...others, cdn: cdn(changes) })))
+      await mountView()
+    }
+    const note = () => wrapper.get('[data-testid="usage-note"]').text()
+    const legend = () => panel('Requests over time').findAll('[aria-label="Legend"] li').map((li) => li.text())
+    const headings = (level: string) => wrapper.findAll(level).map((h) => h.text())
+    const LEFT_OUT = "200 redirects to the images' own addresses are not in the total."
+    const kindRows = () => panel('Requests by image type').findAll('li').map((li) => li.text())
+    /** What the tooltip, screen readers and the table say about today, in "Requests over time". */
+    const readings = async () => {
+      const chart = panel('Requests over time')
+      await chart.get('[data-testid="plot"]').trigger('keydown', { key: 'End' })
+      const tooltip = chart.get('[data-testid="chart-tooltip"]')
+      const names = tooltip.findAll('dt').map((dt) => dt.text())
+      const values = tooltip.findAll('dd').map((dd) => dd.text())
+      const readout = chart.get('[aria-live]').text()
+      await chart.get('button').trigger('click')
+      return {
+        tooltip: names.map((name, i) => `${name} ${values[i]}`),
+        readout: readout.slice(readout.indexOf(': ') + 2),
+        head: chart.findAll('thead th').map((th) => th.text()),
+        table: chart.findAll('tbody tr')[6]!.findAll('td').map((td) => td.text()),
+      }
+    }
+    /** With access to Cloudflare, but no hits: the server's figures, with redirects apart. */
+    const expectServerOnly = async () => {
+      expect(figure('requests')).toBe('1,034')
+      expect(figure('hit-rate')).toBe('90%Images served from cache')
+      expect(figure('renders')).toBe('100Plus 7 in the background')
+      expect(figure('errors')).toBe('3430 client, 4 server')
+      expect(legend()).toEqual(['From cache', 'Rendered', 'Client errors', 'Server errors', 'Redirects (not in total)'])
+      expect(kindRows()).toContain('Posters1,03490% hit rate')
+      expect(headings('h3').join()).not.toContain('CDN')
+      expect(panel('Requests by API key').text()).toContain('all requests that reached the server, redirects included.')
+      expect(items('Requests by API key')[0]).toBe('Free key 90 7.3%')
+      expect(note()).toContain(LEFT_OUT)
+      expect(note()).not.toContain('counts as two')
+      const parts = ['Total 1,034', 'From cache 900', 'Rendered 100', 'Client errors 30', 'Server errors 4', 'Redirects (not in total) 200']
+      const { tooltip, readout, table } = await readings()
+      expect(tooltip).toEqual(parts)
+      expect(readout).toBe(parts.join(', '))
+      expect(table).toEqual(['1,034', '900', '100', '30', '4', '200'])
+    }
+
+    it.each([[undefined], [null]])('changes nothing when cdn is %s', async (cdn) => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { cdn })))
+      await mountView()
+      expect(figure('requests')).toBe('1,234200 of them redirects')
+      expect(figure('hit-rate')).toBe('90%Images served from cache')
+      expect(legend()).toEqual(['From cache', 'Rendered', 'Redirects', 'Client errors', 'Server errors'])
+      expect(headings('h3').join()).not.toContain('CDN')
+      expect(panel('Requests by API key').text()).toContain('With their share of all requests.')
+      expect(wrapper.text()).not.toContain('not in')
+      const parts = ['Total 1,234', 'From cache 900', 'Rendered 100', 'Redirects 200', 'Client errors 30', 'Server errors 4']
+      const { tooltip, readout, table } = await readings()
+      expect(tooltip).toEqual(parts)
+      expect(readout).toBe(parts.join(', '))
+      expect(table).toEqual(['1,234', '900', '100', '200', '30', '4'])
+      expect(note()).toBe(
+        'Requests that a CDN answers never reach this server and are not counted. ' +
+          "A redirect sends the client on to the image's own address. If that request gets here too, one view counts as two requests.",
+      )
+      expect(panel('Requests by image type').findAll('li').map((li) => li.text()).join()).toContain('1,23490% hit rate')
+      expect(headings('h2')).toEqual(['Usage', 'Cache'])
+      expect(wrapper.html()).not.toContain('chart-6')
+    })
+
+    it('adds what the CDN answered to the figures of the server', async () => {
+      await mountWith()
+      expect(headings('h2')).toEqual(['Usage', 'Cache'])
+      expect(figure('requests')).toBe('≈ 99,800≈ 98,766 answered by the CDN, 1,034 by the server')
+      expect(figure('hit-rate')).toBe('95%CDN and server together, server alone 50%')
+      expect(figure('renders')).toBe('100Plus 7 in the background')
+      expect(figure('errors')).toBe('3430 client, 4 server')
+      expect(note()).toMatch(
+        /^Only the CDN's part is approximate: Cloudflare samples its data\. Last fetched: .+, with requests up to .+\. Those that the CDN answered later are not included yet\. 200 redirects to the images' own addresses are not in the total\.$/,
+      )
+      expect(note()).not.toMatch(/go back|goes back|missing|not counted/)
+      expect(panel('Requests by API key').text()).toContain('share of all requests that reached the server, redirects included. Those')
+      expect(items('Requests by API key')[0]).toBe('Free key 90 7.3%')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('mentions redirects that are not in the total only if there are any', async () => {
+      await mountWith({}, { totals: counts({ hits: 5 }) })
+      expect(note()).not.toContain('redirect')
+      expect(figure('requests')).toContain('5 by the server')
+      wrapper.unmount()
+      await mountWith({}, { totals: counts({ hits: 5, redirects: 1 }) })
+      expect(note()).toContain("1 redirect to an image's own address is not in the total.")
+      expect(figure('requests')).toContain('5 by the server')
+    })
+
+    it('draws a chart of nothing but redirects', async () => {
+      const totals = counts({ redirects: 40 })
+      const buckets = usage().buckets.map(({ start }, i) => ({ start, ...(i === 6 ? totals : counts()) }))
+      await mountWith(NO_CDN, { totals, buckets, by_kind: kindsOf(totals, counts()) })
+      expect(figure('requests')).toBe('0')
+      expect(wrapper.text()).not.toContain('No requests in this period.')
+      expect(kindRows()).toContain('Posters0— hit rate')
+      expect(panel('Requests over time').findAll('[data-testid="segment"]')).toHaveLength(1)
+      expect((await readings()).table).toEqual(['0', '0', '0', '0', '0', '40'])
+    })
+
+    it('stacks the CDN first and redirects last, outside the total', async () => {
+      await mountWith()
+      const chart = panel('Requests over time')
+      expect(legend()).toEqual(['From the CDN', 'From cache', 'Rendered', 'Client errors', 'Server errors', 'Redirects (not in total)'])
+      const legendLabels = legend()
+      const colors = chart.findAll<HTMLElement>('[aria-label="Legend"] li span').map((s) => s.element.style.background)
+      expect(colors).toEqual([6, 1, 2, 4, 5, 3].map((n) => `var(--chart-${n})`))
+      // The bar is as long as its values, not as the total: the segments and the gaps between them fill it.
+      const drawn = chart.findAll<HTMLElement>('[data-testid="segment"]').map((s) => s.element.style)
+      expect(drawn.map((s) => s.background)).toEqual(colors)
+      const top = parseFloat(drawn[5]!.bottom) + parseFloat(drawn[5]!.height)
+      // The axis goes up to 100,000, or 176 pixels.
+      expect(top).toBeCloseTo(176, 5)
+
+      const { tooltip, readout, head, table } = await readings()
+      const parts = [
+        'Total 99,800', 'From the CDN 98,766', 'From cache 900', 'Rendered 100', 'Client errors 30', 'Server errors 4', 'Redirects (not in total) 200',
+      ]
+      expect(tooltip).toEqual(parts)
+      expect(readout).toBe(parts.join(', '))
+      expect(head).toEqual(['Day', 'Total', ...legendLabels])
+      expect(table).toEqual(['99,800', '98,766', '900', '100', '30', '4', '200'])
+
+      const kinds = panel('Requests by image type')
+      expect(kinds.findAll('[aria-label="Legend"] li')).toHaveLength(6)
+      expect(kinds.text()).toContain('99,80095% hit rate')
+      expect(kinds.text()).toContain('0— hit rate')
+    })
+
+    it('has the bandwidth of the CDN, with units', async () => {
+      await mountWith()
+      const bandwidth = panel('CDN bandwidth over time')
+      await bandwidth.get('[data-testid="plot"]').trigger('keydown', { key: 'End' })
+      expect(bandwidth.get('[data-testid="chart-tooltip"]').text()).toMatch(/\(so far\)12.3 GB ?Bandwidth/)
+      expect(bandwidth.get('[aria-live]').text()).toContain('Bandwidth 12.3 GB')
+      expect(bandwidth.text()).toContain('15 GB')
+      await bandwidth.get('button').trigger('click')
+      expect(bandwidth.findAll('tbody tr')[6]!.findAll('td').map((td) => td.text())).toEqual(['12.3 GB'])
+      expect(items('CDN bandwidth by image type')).toEqual(['Posters 12.3 GB 100%', 'Logos 0 B 0%', 'Backdrops 0 B 0%', 'Episodes 0 B 0%'])
+    })
+
+    it('does not show the bandwidth of hours that are yet to be fetched as zero', async () => {
+      const starts = Array.from({ length: 24 }, (_, i) => TODAY - (10 - i) * 3600)
+      await mountWith(
+        { buckets: starts.map((start) => ({ start, hits: 1, bytes: 1000 })) },
+        { bucket_secs: 3600, buckets: starts.map((start) => ({ start, ...counts({ hits: 1 }) })) },
+      )
+      const rows = async (title: string) => {
+        await panel(title).get('button').trigger('click')
+        return panel(title).findAll('tbody tr').length
+      }
+      expect(await rows('Requests over time')).toBe(24)
+      // 10 hours of yesterday, and today's until noon.
+      expect(await rows('CDN bandwidth over time')).toBe(22)
+      expect(panel('CDN bandwidth over time').text()).not.toContain('so far')
+    })
+
+    it('says where the figures begin, and what is missing', async () => {
+      const combined = cdn().combined!
+      await mountWith({ since: TODAY - 3 * DAY, missing_hours: 3, combined: { ...combined, since: TODAY - DAY } })
+      expect(note()).toContain("The CDN's figures go back to Mon, Dec 21, 2026. The hit rate goes back to Wed, Dec 23, 2026.")
+      expect(note()).toContain("3 hours of the CDN's figures are missing and count as 0.")
+      wrapper.unmount()
+
+      await mountWith(
+        { since: TODAY - DAY, missing_hours: 1, combined: { ...combined, since: TODAY - DAY } },
+        { tracking_since: TODAY - 2 * DAY },
+      )
+      expect(note()).toContain("The server's counts go back to Tue, Dec 22, 2026.")
+      expect(note()).toContain("The CDN's figures and the hit rate go back to Wed, Dec 23, 2026.")
+      expect(note()).toContain("1 hour of the CDN's figures is missing and counts as 0.")
+    })
+
+    it('has the hit rate of the server without hours that both have counted', async () => {
+      await mountWith({ combined: null })
+      expect(figure('hit-rate')).toBe('90%Server only, without CDN hits')
+      expect(panel('Requests by image type').text()).toContain('99,80090% server hit rate')
+    })
+
+    it('is exact in a period without requests at the CDN', async () => {
+      await mountWith({ ...NO_CDN, fetched_at: TODAY, since: TODAY - 60 * DAY, until: TODAY })
+      expect(figure('requests')).toBe('1,0340 answered by the CDN, 1,034 by the server')
+      expect(panel('CDN bandwidth over time').text()).toContain('No data from the CDN in this period.')
+    })
+
+    it('does not show a period that is yet to be fetched as zero', async () => {
+      const error: CdnStats['error'] = { kind: 'unauthorized', at: TODAY }
+      await mountWith({ ...NO_CDN, fetched_at: TODAY - 10 * DAY, since: TODAY - 60 * DAY, until: TODAY - 10 * DAY, error })
+      expect(figure('requests')).toBe('1,034By the server only, no CDN figures for this period')
+      expect(figure('hit-rate')).toBe('90%Server only, without CDN hits')
+      for (const title of ['CDN bandwidth over time', 'CDN bandwidth by image type']) {
+        expect(panel(title).text()).toContain('No data from the CDN in this period.')
+        expect(panel(title).text()).not.toContain('0 B')
+      }
+    })
+
+    it('is shown before the server has counted anything', async () => {
+      const buckets = usage().buckets.map(({ start }) => ({ start, ...counts() }))
+      await mountWith({ combined: null }, { tracking_since: null, totals: counts(), buckets, by_kind: kindsOf(counts(), counts()) })
+      expect(figure('requests')).toBe('≈ 98,766≈ 98,766 answered by the CDN, 0 by the server')
+      expect(figure('hit-rate')).toContain('—')
+      expect(note()).toContain('The server itself has not counted any requests yet.')
+      expect(wrapper.text()).not.toContain('No requests counted yet.')
+    })
+
+    it('hints at the setting while the CDN has answered nothing', async () => {
+      await mountWith({ ...NO_CDN, fetched_at: TODAY, until: TODAY })
+      await expectServerOnly()
+      expect(note()).toContain('ENABLE_CDN_REDIRECTS')
+      expect(note()).not.toContain('not counted')
+    })
+
+    it.each([
+      ['unauthorized', 'refused the API token', 'CLOUDFLARE_ANALYTICS_TOKEN'],
+      ['no_permission', "may not read this zone's analytics", 'Analytics Read'],
+      ['zone_not_found', 'could not find the zone', 'Check CLOUDFLARE_ZONE_ID'],
+      ['unavailable', 'does not offer CDN figures', 'plan'],
+      ['rate_limited', 'limiting requests', 'pass by itself'],
+      ['unreachable', 'Could not reach Cloudflare', 'api.cloudflare.com'],
+      ['unexpected', 'unexpected answer', "server's log"],
+      ['from_a_newer_server', 'unexpected answer', "server's log"],
+    ])('explains the error %s and keeps the figures', async (kind, title, text) => {
+      const error = { kind, at: TODAY } as CdnStats['error']
+      const alert = () => wrapper.get('[role="alert"]').text()
+      const unaffected = "Images and the server's own counts are not affected."
+      await mountWith({ error })
+      for (const part of [title, text, 'may be out of date or incomplete', unaffected]) expect(alert()).toContain(part)
+      expect(figure('requests')).toBe('≈ 99,800≈ 98,766 answered by the CDN, 1,034 by the server')
+      wrapper.unmount()
+
+      for (const fetched_at of [null, TODAY]) {
+        await mountWith({ ...NO_CDN, fetched_at, until: fetched_at, error })
+        for (const part of [title, text, 'requests that the CDN answers are missing', unaffected]) expect(alert()).toContain(part)
+        await expectServerOnly()
+        expect(note()).toContain('Requests that a CDN answers never reach this server and are not counted.')
+        expect(note()).not.toMatch(/being fetched|ENABLE_CDN_REDIRECTS/)
+        wrapper.unmount()
+      }
+
+      await mountWith({ ...NO_CDN, fetched_at: TODAY, until: TODAY, error }, { tracking_since: null })
+      for (const part of [title, 'requests that the CDN answers are missing']) expect(alert()).toContain(part)
+      expect(wrapper.text()).toContain('No requests counted yet.')
+    })
+
+    describe('asking again by itself', () => {
+      const error: CdnStats['error'] = { kind: 'unreachable', at: TODAY }
+      beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }))
+      afterEach(() => vi.useRealTimers())
+
+      it.each([
+        ['until the first figures are in', 30, NO_CDN, 'the first figures from Cloudflare are being fetched.'],
+        ['while older figures are fetched', 60, { backfilling: true }, 'Older CDN figures are still being fetched.'],
+        ['after an error without figures', 60, { ...NO_CDN, error }, 'Could not reach Cloudflare.'],
+      ])('happens %s, every %i seconds', async (_, seconds, changes, text) => {
+        await mountWith(changes)
+        expect(wrapper.text()).toContain(text)
+        expect(figure('requests')).toContain('1,034')
+        vi.advanceTimersByTime(seconds * 1000 - 1)
+        expect(mockAdminApi.getUsageStats).toHaveBeenCalledTimes(1)
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { cdn: cdn() })))
+        vi.advanceTimersByTime(1)
+        await flushPromises()
+        expect(figure('requests')).toContain('≈ 99,800')
+        expect(wrapper.text()).not.toContain(text)
+        vi.advanceTimersByTime(300_000)
+        await flushPromises()
+        expect(mockAdminApi.getUsageStats).toHaveBeenCalledTimes(2)
+      })
+
+      it('does not happen after an error with figures', async () => {
+        await mountWith({ error })
+        vi.advanceTimersByTime(300_000)
+        await flushPromises()
+        expect(mockAdminApi.getUsageStats).toHaveBeenCalledTimes(1)
+      })
     })
   })
 

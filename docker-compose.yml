@@ -37,6 +37,10 @@ services:
       ENABLE_CDN_REDIRECTS: ${ENABLE_CDN_REDIRECTS:-false}
       EXTERNAL_CACHE_ONLY: ${EXTERNAL_CACHE_ONLY:-false}
       DISABLE_PUBLIC_PAGES: ${DISABLE_PUBLIC_PAGES:-false}
+
+      # Optional — adds the requests that Cloudflare's CDN answered to the admin stats page (needs both)
+      CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
+      CLOUDFLARE_ANALYTICS_TOKEN: ${CLOUDFLARE_ANALYTICS_TOKEN:-}
     volumes:
       - openposterdb-data:/data
     restart: unless-stopped

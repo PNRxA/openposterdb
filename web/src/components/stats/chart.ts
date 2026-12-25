@@ -1,9 +1,12 @@
 import type { RequestCounts } from '@/lib/api'
+import { clock, dayAndClock, longDay, shortDay } from './format'
 
 export interface ChartSeries {
   label: string
   /** CSS color. */
   color: string
+  /** Drawn, but left out of every total. Goes last, so that the rest of the bar is the total. */
+  notInTotal?: boolean
 }
 
 export interface ChartPoint {
@@ -15,7 +18,11 @@ export interface ChartPoint {
   values: number[]
 }
 
-export const pointTotal = (point: ChartPoint) => point.values.reduce((sum, value) => sum + value, 0)
+/** The length of the whole bar. */
+export const barLength = (point: ChartPoint) => point.values.reduce((sum, value) => sum + value, 0)
+/** The total to show. */
+export const pointTotal = (point: ChartPoint, series: ChartSeries[]) =>
+  point.values.reduce((sum, value, i) => (series[i]!.notInTotal ? sum : sum + value), 0)
 
 /** How a request can end, in stacking order. */
 const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
@@ -25,10 +32,45 @@ const OUTCOMES: (ChartSeries & { key: keyof RequestCounts })[] = [
   { key: 'client_errors', label: 'Client errors', color: 'var(--chart-4)' },
   { key: 'server_errors', label: 'Server errors', color: 'var(--chart-5)' },
 ]
+/** For totals without redirects. */
+const REDIRECTS_APART: typeof OUTCOMES = [
+  ...OUTCOMES.filter(({ key }) => key !== 'redirects'),
+  ...OUTCOMES.filter(({ key }) => key === 'redirects').map((redirects) => ({
+    ...redirects,
+    label: 'Redirects (not in total)',
+    notInTotal: true,
+  })),
+]
+const outcomes = (redirectsApart: boolean) => (redirectsApart ? REDIRECTS_APART : OUTCOMES)
 /** What hits are called depends on where the server keeps its images. */
-export const outcomeSeries = (hits: string): ChartSeries[] =>
-  OUTCOMES.map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
-export const outcomeValues = (counts: RequestCounts) => OUTCOMES.map(({ key }) => counts[key])
+export const outcomeSeries = (hits: string, redirectsApart: boolean): ChartSeries[] =>
+  outcomes(redirectsApart).map((outcome) => (outcome.key === 'hits' ? { ...outcome, label: hits } : outcome))
+export const outcomeValues = (counts: RequestCounts, redirectsApart: boolean) =>
+  outcomes(redirectsApart).map(({ key }) => counts[key])
+
+/**
+ * Goes before the outcomes, at the bottom of the stack. Its color can be told
+ * apart from each of theirs, as any of them may be zero.
+ */
+export const FROM_CDN: ChartSeries = { label: 'From the CDN', color: 'var(--chart-6)' }
+
+/** What a bucket of an hour or a UTC day is called. */
+export function bucketName(start: number, secs: number, soFar: boolean): { label: string; title: string } {
+  const from = new Date(start * 1000)
+  const hourly = secs < 86400
+  const title = hourly ? `${dayAndClock(from)} to ${clock(new Date((start + secs) * 1000))}` : longDay(from)
+  return { label: hourly ? clock(from) : shortDay(from), title: soFar ? `${title} (so far)` : title }
+}
+
+/** When the counts begin, if that is after the first bucket. Otherwise empty. */
+export function lateStart(
+  since: number | null | undefined,
+  { buckets: [first], bucket_secs }: { buckets: { start: number }[]; bucket_secs: number },
+): string {
+  if (!since || !first || since < first.start + bucket_secs) return ''
+  const date = new Date(since * 1000)
+  return bucket_secs < 86400 ? dayAndClock(date) : longDay(date)
+}
 
 /**
  * Stacked segments in pixels, bottom or left one first. They never overlap or

@@ -273,7 +273,7 @@ The ratings themselves are fetched again either way. Clear the index too if it l
 
 ## Statistics
 
-The admin pages show two kinds of statistics: the usage history, which is counted as it happens, and figures about the images that are cached now. The endpoints are described in the [API reference](api.md#stats).
+The admin pages show the usage history, which is counted as it happens, and figures about the images that are cached now. The usage history can include the requests that Cloudflare's CDN answered. The endpoints are described in the [API reference](api.md#stats).
 
 ### Usage history
 
@@ -285,7 +285,8 @@ The server counts image requests by how they were answered (from the cache, rend
 | `usage_api_keys` | API key (`0` is the free key) | Requests |
 | `usage_upstream` | service | Calls, and how many of them failed |
 
-- **Requests served by a CDN never reach the server and are not counted.** Behind a CDN the figures show the load on the server, not what visitors requested. A redirect to a `/c/` address and the request it leads to count separately
+- **Requests served by a CDN never reach the server, so it can't count them.** Behind a CDN its counts show the load on the server, not what visitors requested. The rest can be [fetched from Cloudflare](#cdn-requests)
+- A redirect to a `/c/` address and the request it leads to count separately, also if the CDN answers the second one. With the CDN statistics set up, the **Stats** page leaves redirects out of [its totals](#cdn-requests)
 - **The history starts when you upgrade** to a version that has it. Nothing earlier can be reconstructed
 - No titles, IP addresses or other details of a request are recorded. A request without a valid key only adds to the totals, and so does one refused before its key was looked up (e.g. by the rate limiter, or for an invalid `imageSize`). `/c/` requests have no key
 - A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image counts as a cache hit, and the refresh it starts as a background render once the new image is made
@@ -294,6 +295,49 @@ The server counts image requests by how they were answered (from the cache, rend
 - Clearing the cache keeps the history. Deleting an API key removes it from the list of keys, but its requests stay in the totals
 
 Counting only touches memory. The counts are added to the database once a minute, in one short transaction, and again on shutdown: when the signal arrives, and once the last requests are done. A crash loses up to a minute. If saving fails, the counts are kept and saved the next time. Rows older than 90 days are deleted at startup and every 6 hours.
+
+### CDN requests
+
+With [`CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_ANALYTICS_TOKEN`](deployment.md#cdn-statistics) set, the server fetches from Cloudflare's GraphQL Analytics API (`httpRequestsAdaptiveGroups`) how many requests for `/c/` addresses its cache answered. The **Stats** page adds them to the server's own counts. Without the variables, Cloudflare is never contacted.
+
+**Only what the server can't see comes from Cloudflare**: requests with the cache status `hit`, `stale` or `updating`, for which the visitor got the cached copy without waiting for the server, and the bytes sent for them. What Cloudflare says about any others is ignored. They either reached the server, which has counted them exactly, or Cloudflare answered them itself, e.g. because it blocked them.
+
+The table `usage_cdn` has a row per hour and image type, with the number of hits and bytes. Every fetched hour has a row for all four types, even if there were no hits. So an hour without rows was never fetched, rather than quiet. Fetching an hour again replaces its rows. Rows are deleted after 90 days, with the rest of the history.
+
+**Fetching** happens in a background task, never while a request waits for it. The admin page only reads the table.
+
+- It runs at startup and then hourly, at 15 minutes past, which gives Cloudflare time to complete the counts of the last hour. After a failure it runs again in 10 minutes
+- Each run first asks Cloudflare for the zone's limits: how far back it has data, and how much time one query may cover
+- The last 24 hours are always fetched again and replaced, as Cloudflare still changes recent counts
+- Then follow older hours that are missing, newest first: those from before the first run (the backfill), and gaps from when the server was off. Hours that were last fetched less than a day after they began are fetched again too. It goes back as far as Cloudflare does, up to 90 days
+- A query covers up to 24 hours. There is a pause of 6 seconds between queries, to stay below Cloudflare's rate limit. Backfilling 90 days thus takes about 10 minutes
+- Each window is saved as it arrives, and is kept if a later one fails
+
+**The total** on the page is the CDN's hits plus the requests that reached the server, without its redirects. Otherwise an image that is requested by its original address and then delivered by the CDN would count as two: the server's redirect and the CDN's hit.
+
+- Redirects are left out as soon as both variables are set, even if there are no figures from Cloudflare yet or fetching them fails. Without the variables they are part of the total
+- The charts still show redirects, at the end of each bar and marked as not in the total
+- The share of each API key is still of all requests that reached the server, redirects included, as most requests with a key are answered with one
+- The API returns the server's counts unchanged: `requests` always includes `redirects`
+
+**The combined hit rate** is the share of delivered images that nobody had to wait for a render of:
+
+```
+(CDN hits + server hits) / (CDN hits + server hits + server renders)
+```
+
+- Redirects and errors on the server are left out, as in the server's own hit rate
+- Only hours that both sides know are used. They have to be fetched from Cloudflare, not be older than the first hour with CDN hits, and be later than the first hour that the server counted. In that first hour the server usually began counting partway, so the CDN would have too large a share. The rate can therefore start later than the other figures
+
+**The CDN's part is approximate**, and so are the total and the combined rate. The server's own counts stay exact.
+
+- Cloudflare samples its data. Its counts are estimates scaled up from the sample, so small numbers are the least exact
+- With `updating`, Cloudflare also asks the server for a new image in the background. The server counts that request too
+- Error answers that Cloudflare has cached count as hits when they are served again
+- A request around a full hour can fall into a different hour on each side
+- The hits of all instances of OpenPosterDB in the zone are added together, but the rest is only of this server. With several instances, the total and the combined rate describe neither one of them nor all
+
+**Privacy:** The original image addresses contain API keys. The queries therefore filter on patterns of `/c/` addresses only (such as `/c/%/poster-default/%`), one per image type. They never ask for the path itself, so Cloudflare sends back nothing but counts by hour and cache status, and no path is logged or stored. The token is never logged or returned by the API. The API only gives the kind of an error; Cloudflare's message goes to the log.
 
 ### Cached images
 
