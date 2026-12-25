@@ -31,7 +31,7 @@ function makeDefaults(overrides: Partial<FreeKeyDefaults> = {}): FreeKeyDefaults
     episode_blur: false, poster_fit: 'native',
     poster_badge_shape: 'r', logo_badge_shape: 'r', backdrop_badge_shape: 'r', episode_badge_shape: 'r',
     poster_badge_background: 'd', logo_badge_background: 'd', backdrop_badge_background: 'd', episode_badge_background: 'd',
-    poster_font_size: 'm', logo_font_size: 'm', backdrop_font_size: 'm', episode_font_size: 'm',
+    poster_font_size: 'm', logo_font_size: 'm', backdrop_font_size: 'm', episode_font_size: 'm', letterboxd_ten_point: false,
     ...overrides,
   }
 }

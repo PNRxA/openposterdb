@@ -506,6 +506,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "duplicate column",
     ),
     (
+        "ALTER TABLE api_key_settings ADD COLUMN letterboxd_ten_point INTEGER NOT NULL DEFAULT 0",
+        "duplicate column",
+    ),
+    (
         // No foreign key, or every delete from `cdn_settings` would search the whole
         // table for references, and no index, which would take reading all of it to
         // build. It can hold millions of rows.

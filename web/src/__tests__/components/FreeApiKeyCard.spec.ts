@@ -51,6 +51,7 @@ function makeDefaults(overrides: Partial<FreeKeyDefaults> = {}): FreeKeyDefaults
     logo_font_size: 'm',
     backdrop_font_size: 'm',
     episode_font_size: 'm',
+    letterboxd_ten_point: false,
     poster_badge_shape: 'r',
     logo_badge_shape: 'r',
     backdrop_badge_shape: 'r',
@@ -564,6 +565,19 @@ describe('FreeApiKeyCard', () => {
       await setSelectById(wrapper, 'free-font-size', 'l')
       expect(findCurlCode(wrapper)!.text()).toContain('font_size=l')
     }
+  })
+
+  it('sends the Letterboxd scale once chosen, but not for episodes', async () => {
+    const wrapper = mountCard(true, makeDefaults({ letterboxd_ten_point: true }))
+    expect(wrapper.text()).toContain('Letterboxd out of 10Default (Yes)')
+    expect(findCurlCode(wrapper)!.text()).not.toContain('letterboxd_ten_point=')
+
+    await setSelectById(wrapper, 'free-letterboxd-ten-point', 'false')
+    expect(findCurlCode(wrapper)!.text()).toContain('letterboxd_ten_point=false')
+    await setSelectById(wrapper, 'free-image-type', 'logo')
+    expect(findCurlCode(wrapper)!.text()).toContain('letterboxd_ten_point=false')
+    await setSelectById(wrapper, 'free-image-type', 'episode')
+    expect(findCurlCode(wrapper)!.text()).not.toContain('letterboxd_ten_point=')
   })
 
   it('annotates the font size default per image type', async () => {

@@ -15,7 +15,7 @@ use crate::image::generate;
 use crate::services::db::{BadgeAppearance, BadgeDirection, BadgePosition, BadgeSize, BadgeStyle, ImageSize, LabelStyle, RenderSettings};
 use crate::services::fanart::{FanartClient, FanartImages, FanartPoster, PosterMatch};
 use crate::services::lang::lang_base;
-use crate::services::ratings;
+use crate::services::ratings::{self, RatingSource};
 use crate::services::usage::Outcome;
 use crate::AppState;
 
@@ -211,6 +211,9 @@ pub fn settings_cache_suffix(
     settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix)
 }
 
+/// Cache key token of an image that shows its Letterboxd rating out of 10.
+pub const LETTERBOXD_TEN_POINT_SUFFIX: &str = ".lb10";
+
 /// Build the cache suffix string using a pre-computed ratings suffix.
 ///
 /// This variant accepts the `@xyz` ratings portion directly (e.g. from
@@ -269,11 +272,16 @@ pub fn settings_cache_suffix_with_ratings(
         logo_font_size: _,
         backdrop_font_size: _,
         episode_font_size: _,
+        letterboxd_ten_point: _,
     } = settings;
 
     let resolved_size = resolve_image_size(image_size);
     let is_suffix = resolved_size.cache_suffix();
     let rs = ratings_suffix;
+    // Letterboxd out of 10. Only tokenized when it is on and the image has that
+    // badge, so all other images keep their cache keys.
+    let has_letterboxd = rs.contains(RatingSource::Letterboxd.cache_char());
+    let lb = if settings.letterboxd_ten_point && has_letterboxd { LETTERBOXD_TEN_POINT_SUFFIX } else { "" };
 
     match kind {
         cache::ImageType::Poster => {
@@ -299,7 +307,7 @@ pub fn settings_cache_suffix_with_ratings(
             // Shape/background sit immediately after badge size (before the
             // optional split token) so the v003 cache-key migration can insert
             // their defaults with a single uniform rule across all image types.
-            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{split}{fit}{is_suffix}")
+            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{lb}{split}{fit}{is_suffix}")
         }
         cache::ImageType::Logo => {
             let bs = badge_style_cache_suffix(settings.logo_badge_style.for_shape(settings.logo_badge_shape).as_str());
@@ -308,7 +316,7 @@ pub fn settings_cache_suffix_with_ratings(
             let shp = badge_shape_cache_suffix(settings.logo_badge_shape.as_str());
             let bgd = badge_background_cache_suffix(settings.logo_badge_background.as_str());
             let fs = settings.logo_font_size.cache_suffix();
-            format!("{rs}{bs}{ls}{bsz}{shp}{bgd}{fs}{is_suffix}")
+            format!("{rs}{bs}{ls}{bsz}{shp}{bgd}{fs}{lb}{is_suffix}")
         }
         cache::ImageType::Backdrop => {
             let ps = position_cache_suffix(settings.backdrop_position.as_str());
@@ -322,7 +330,7 @@ pub fn settings_cache_suffix_with_ratings(
             // present when non-zero, so default backdrop keys are unchanged.
             let ei = edge_inset_cache_suffix(settings.backdrop_position, settings.backdrop_edge_inset_x, settings.backdrop_edge_inset_y);
             let fs = settings.backdrop_font_size.cache_suffix();
-            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{ei}{is_suffix}")
+            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{lb}{ei}{is_suffix}")
         }
         cache::ImageType::Episode => {
             let ps = position_cache_suffix(settings.episode_position.as_str());
@@ -334,7 +342,7 @@ pub fn settings_cache_suffix_with_ratings(
             let bgd = badge_background_cache_suffix(settings.episode_badge_background.as_str());
             let blur = if settings.episode_blur { ".blur" } else { "" };
             let fs = settings.episode_font_size.cache_suffix();
-            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{blur}{is_suffix}")
+            format!("{rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{lb}{blur}{is_suffix}")
         }
     }
 }
@@ -369,6 +377,12 @@ pub fn settings_hash(settings: &RenderSettings, kind: cache::ImageType, image_si
     hasher.update(settings.lang.as_bytes());
     hasher.update(b"\0");
     hasher.update(if settings.textless { b"1" } else { b"0" });
+    // Like `ratings_exclude`, the predicted suffix misses this if Letterboxd sits
+    // beyond the limit. Left out when off, so that existing CDN URLs stay the same.
+    if settings.letterboxd_ten_point {
+        hasher.update(b"\0");
+        hasher.update(LETTERBOXD_TEN_POINT_SUFFIX.as_bytes());
+    }
 
     let hash = hasher.finalize();
     format!(
@@ -1029,7 +1043,7 @@ pub async fn handle_inner(
 
     // TMDB path (default, or fanart fallback)
     let settings = &settings;
-    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
+    let badges = ratings::badges_to_show(ratings_result.badges, settings, settings.ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
     let slot = request.slot(&ratings_suffix)?;
@@ -1358,7 +1372,7 @@ async fn try_fanart_path(
     settings: &RenderSettings,
     image_size: Option<ImageSize>,
 ) -> Result<FanartPath, AppError> {
-    let badges = ratings::apply_rating_preferences(ratings_result.badges.clone(), &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
+    let badges = ratings::badges_to_show(ratings_result.badges.clone(), settings, settings.ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
     // Compute settings suffix once for all fanart variants
     let suffix = settings_cache_suffix_with_ratings(settings, cache::ImageType::Poster, image_size, &ratings_suffix);
@@ -1541,7 +1555,7 @@ fn trigger_background_refresh(
                 return Err(AppError::RatingsIncomplete);
             }
         }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
+        let badges = ratings::badges_to_show(ratings_result.badges, &settings, settings.ratings_limit);
         let (bytes, rd, _tier, cross_ids) =
             generate_poster_with_source(&state2, &resolved, badges, &cross_ids, &settings, image_size, FanartInput::Try).await?;
         Ok((bytes, rd, cache::ImageType::Poster, cross_ids))
@@ -1577,7 +1591,7 @@ fn trigger_logo_backdrop_refresh(
                 return Err(AppError::RatingsIncomplete);
             }
         }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
+        let badges = ratings::badges_to_show(ratings_result.badges, &settings, type_ratings_limit);
         let (bytes, _) = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value, true).await?;
         Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids))
     });
@@ -1761,7 +1775,7 @@ fn trigger_episode_refresh(
                 return Err(AppError::RatingsIncomplete);
             }
         }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
+        let badges = ratings::badges_to_show(ratings_result.badges, &settings, settings.episode_ratings_limit);
         let bytes = generate_episode(&state2, &resolved, badges, &settings, image_size).await?;
 
         Ok((bytes, cross_ids.release_date.clone(), cache::ImageType::Episode, cross_ids))
@@ -2200,7 +2214,7 @@ pub async fn render_from_key(
     };
     let (resolved, ratings_result, cross_ids) =
         resolve_with_ratings(state, id_type, title_id, preference, ratings_limit == 0).await?;
-    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, ratings_limit);
+    let badges = ratings::badges_to_show(ratings_result.badges, &settings, ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
     let (bytes, variant, fanart_failed) = match kind {
@@ -2590,7 +2604,7 @@ pub async fn handle_episode_inner(
         return Ok(Served { release_date: cross_ids.release_date, ..served });
     }
 
-    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
+    let badges = ratings::badges_to_show(ratings_result.badges, &settings, settings.episode_ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
     let slot = request.slot(&ratings_suffix)?;
 
@@ -2745,7 +2759,7 @@ pub async fn handle_logo_backdrop_inner(
         return Ok(Served { release_date: cross_ids.release_date, ..served });
     }
 
-    let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
+    let badges = ratings::badges_to_show(ratings_result.badges, settings, type_ratings_limit);
     let ratings_suffix = ratings::badges_cache_suffix(&badges);
 
     let slot = request.slot(&ratings_suffix)?;
@@ -3119,6 +3133,35 @@ mod tests {
             settings_hash(&a, cache::ImageType::Poster, None),
             settings_hash(&b, cache::ImageType::Poster, None)
         );
+    }
+
+    #[test]
+    fn letterboxd_scale_changes_only_images_with_that_badge() {
+        let off = RenderSettings::default();
+        let on = RenderSettings { letterboxd_ten_point: true, ..RenderSettings::default() };
+        for kind in cache::ImageType::ALL {
+            let suffix = |s: &RenderSettings, sources: &str| settings_cache_suffix_with_ratings(s, kind, None, sources);
+            assert!(!suffix(&off, "@il").contains(LETTERBOXD_TEN_POINT_SUFFIX), "{kind:?}");
+            assert!(suffix(&on, "@il").contains(".bgd.lb10."), "{kind:?}: {}", suffix(&on, "@il"));
+            assert_eq!(suffix(&on, "@ir"), suffix(&off, "@ir"), "{kind:?}");
+            assert_eq!(suffix(&on, "@"), suffix(&off, "@"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn settings_hash_differs_by_letterboxd_scale() {
+        let hash = |s: &RenderSettings| settings_hash(s, cache::ImageType::Poster, None);
+        let off = RenderSettings::default();
+        // From before the setting existed: images that a CDN has keep their address.
+        assert_eq!(hash(&off), "8bdb1768dd1b3132ada6de21029b5409");
+        let on = RenderSettings { letterboxd_ten_point: true, ..RenderSettings::default() };
+        assert_ne!(hash(&on), hash(&off));
+
+        // Beyond the limit, Letterboxd still shows for titles without the others.
+        let off = RenderSettings { ratings_order: "imdb,rt,lb".into(), ratings_limit: 1, ..off };
+        let on = RenderSettings { letterboxd_ten_point: true, ..off.clone() };
+        assert_eq!(settings_cache_suffix(&on, cache::ImageType::Poster, None), settings_cache_suffix(&off, cache::ImageType::Poster, None));
+        assert_ne!(hash(&on), hash(&off));
     }
 
     #[test]

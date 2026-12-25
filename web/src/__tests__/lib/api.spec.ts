@@ -305,6 +305,21 @@ describe('api', () => {
     expect(urls[4]).not.toContain('font_size')
   })
 
+  it('adminApi preview fetchers send letterboxd_ten_point only when on', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await adminApi.previewPoster(3, 'lb', 'bc', 'h', 'o', 'd', 'm', '', false, 'r', 'd', 'native', 'm', true)
+    await adminApi.previewLogo(3, 'lb', 'v', 'o', 'm', '', 'r', 'd', 'm', true)
+    await adminApi.previewBackdrop(3, 'lb', 'v', 'o', 'm', 'tr', 'd', '', 'r', 'd', 0, 0, 'm', true)
+    await adminApi.previewEpisode(3, 'lb', 'v', 'o', 'l', 'tr', 'v', false, '', 'r', 'd', 'm', true)
+    await adminApi.previewPoster(3, 'lb', 'bc', 'h', 'o', 'd', 'm', '', false, 'r', 'd', 'native', 'm', false)
+
+    const sent = fetchMock.mock.calls.map((c) => (c[0] as string).includes('letterboxd_ten_point=true'))
+    expect(sent).toEqual([true, true, true, true, false])
+    expect(fetchMock.mock.calls[4]![0]).not.toContain('letterboxd_ten_point')
+  })
+
   it('adminApi.previewPoster includes position when provided', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)

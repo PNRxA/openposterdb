@@ -66,6 +66,7 @@ const DEFAULTS: SaveSettingsPayload = {
   logo_font_size: 'm',
   backdrop_font_size: 'm',
   episode_font_size: 'm',
+  letterboxd_ten_point: false,
 }
 
 /**
@@ -98,13 +99,13 @@ export function ratingsLimit(kind: ImageKind, s: SaveSettingsPayload): number {
 /** Positional arguments of each preview call, in the order of the API client. */
 export const PREVIEW_ARGS = {
   poster: (s: SaveSettingsPayload) =>
-    [s.ratings_limit, s.ratings_order, s.poster_position, s.poster_badge_style, s.poster_label_style, s.poster_badge_direction, s.poster_badge_size, s.ratings_exclude, s.poster_badge_split, s.poster_badge_shape, s.poster_badge_background, s.poster_fit, s.poster_font_size] as const,
+    [s.ratings_limit, s.ratings_order, s.poster_position, s.poster_badge_style, s.poster_label_style, s.poster_badge_direction, s.poster_badge_size, s.ratings_exclude, s.poster_badge_split, s.poster_badge_shape, s.poster_badge_background, s.poster_fit, s.poster_font_size, s.letterboxd_ten_point] as const,
   logo: (s: SaveSettingsPayload) =>
-    [s.logo_ratings_limit, s.ratings_order, s.logo_badge_style, s.logo_label_style, s.logo_badge_size, s.ratings_exclude, s.logo_badge_shape, s.logo_badge_background, s.logo_font_size] as const,
+    [s.logo_ratings_limit, s.ratings_order, s.logo_badge_style, s.logo_label_style, s.logo_badge_size, s.ratings_exclude, s.logo_badge_shape, s.logo_badge_background, s.logo_font_size, s.letterboxd_ten_point] as const,
   backdrop: (s: SaveSettingsPayload) =>
-    [s.backdrop_ratings_limit, s.ratings_order, s.backdrop_badge_style, s.backdrop_label_style, s.backdrop_badge_size, s.backdrop_position, s.backdrop_badge_direction, s.ratings_exclude, s.backdrop_badge_shape, s.backdrop_badge_background, s.backdrop_edge_inset_x, s.backdrop_edge_inset_y, s.backdrop_font_size] as const,
+    [s.backdrop_ratings_limit, s.ratings_order, s.backdrop_badge_style, s.backdrop_label_style, s.backdrop_badge_size, s.backdrop_position, s.backdrop_badge_direction, s.ratings_exclude, s.backdrop_badge_shape, s.backdrop_badge_background, s.backdrop_edge_inset_x, s.backdrop_edge_inset_y, s.backdrop_font_size, s.letterboxd_ten_point] as const,
   episode: (s: SaveSettingsPayload) =>
-    [s.episode_ratings_limit, s.ratings_order, s.episode_badge_style, s.episode_label_style, s.episode_badge_size, s.episode_position, s.episode_badge_direction, s.episode_blur, s.ratings_exclude, s.episode_badge_shape, s.episode_badge_background, s.episode_font_size] as const,
+    [s.episode_ratings_limit, s.ratings_order, s.episode_badge_style, s.episode_label_style, s.episode_badge_size, s.episode_position, s.episode_badge_direction, s.episode_blur, s.ratings_exclude, s.episode_badge_shape, s.episode_badge_background, s.episode_font_size, s.letterboxd_ten_point] as const,
 }
 
 export type PreviewFetcher<K extends ImageKind> = (

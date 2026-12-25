@@ -1754,6 +1754,19 @@ mod tests {
         let settings = parse_global_render_settings(&globals);
         assert_eq!(settings.poster_fit, PosterFit::Pad);
     }
+
+    #[test]
+    fn letterboxd_scale_is_off_unless_stored() {
+        assert!(!RenderSettings::default().letterboxd_ten_point);
+        for (value, expected) in [("true", true), ("false", false)] {
+            let globals = HashMap::from([("letterboxd_ten_point".to_string(), value.to_string())]);
+            assert_eq!(parse_global_render_settings(&globals).letterboxd_ten_point, expected);
+        }
+        let globals = HashMap::from([("lang".to_string(), "de".to_string())]);
+        assert!(!parse_global_render_settings(&globals).letterboxd_ten_point);
+        // Settings that were stored for the CDN before the setting existed.
+        assert!(!parse_cdn_settings("{}").unwrap().letterboxd_ten_point);
+    }
 }
 
 // --- Admin user CRUD ---
@@ -2866,6 +2879,7 @@ pub struct UpsertApiKeySettings<'a> {
     pub logo_font_size: &'a str,
     pub backdrop_font_size: &'a str,
     pub episode_font_size: &'a str,
+    pub letterboxd_ten_point: bool,
 }
 
 pub async fn upsert_api_key_settings(
@@ -2918,6 +2932,7 @@ pub async fn upsert_api_key_settings(
         logo_font_size: Set(params.logo_font_size.to_string()),
         backdrop_font_size: Set(params.backdrop_font_size.to_string()),
         episode_font_size: Set(params.episode_font_size.to_string()),
+        letterboxd_ten_point: Set(params.letterboxd_ten_point),
     };
     api_key_settings::Entity::insert(model)
         .on_conflict(
@@ -2967,6 +2982,7 @@ pub async fn upsert_api_key_settings(
                     api_key_settings::Column::LogoFontSize,
                     api_key_settings::Column::BackdropFontSize,
                     api_key_settings::Column::EpisodeFontSize,
+                    api_key_settings::Column::LetterboxdTenPoint,
                 ])
                 .to_owned(),
         )
@@ -3046,6 +3062,8 @@ pub struct RenderSettings {
     pub logo_font_size: FontSize,
     pub backdrop_font_size: FontSize,
     pub episode_font_size: FontSize,
+    /// Show Letterboxd's 0–5 rating on a 0–10 scale, on every image type.
+    pub letterboxd_ten_point: bool,
 }
 
 impl RenderSettings {
@@ -3126,6 +3144,7 @@ impl Default for RenderSettings {
             logo_font_size: default_font_size(),
             backdrop_font_size: default_font_size(),
             episode_font_size: default_font_size(),
+            letterboxd_ten_point: false,
         }
     }
 }
@@ -3218,6 +3237,10 @@ pub fn parse_global_render_settings(globals: &HashMap<String, String>) -> Render
         logo_font_size: global_or(globals, "logo_font_size", FontSize::parse, defaults.logo_font_size),
         backdrop_font_size: global_or(globals, "backdrop_font_size", FontSize::parse, defaults.backdrop_font_size),
         episode_font_size: global_or(globals, "episode_font_size", FontSize::parse, defaults.episode_font_size),
+        letterboxd_ten_point: globals
+            .get("letterboxd_ten_point")
+            .map(|v| v == "true")
+            .unwrap_or(defaults.letterboxd_ten_point),
     }
 }
 
@@ -3268,6 +3291,7 @@ fn parse_api_key_render_settings(s: &api_key_settings::Model) -> RenderSettings 
         logo_font_size: parse_setting_or_default(&s.logo_font_size, "logo_font_size", FontSize::parse, default_font_size()),
         backdrop_font_size: parse_setting_or_default(&s.backdrop_font_size, "backdrop_font_size", FontSize::parse, default_font_size()),
         episode_font_size: parse_setting_or_default(&s.episode_font_size, "episode_font_size", FontSize::parse, default_font_size()),
+        letterboxd_ten_point: s.letterboxd_ten_point,
     }
 }
 

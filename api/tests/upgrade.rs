@@ -514,11 +514,11 @@ async fn v003_skips_filesystem_when_external_cache_only() {
 
 // --- schema migrations ---
 
-/// An `api_key_settings` row created before the font-size columns existed gets
-/// the default (`m`) for every image type once the migrations run, and running
+/// An `api_key_settings` row created before the font-size and Letterboxd columns
+/// existed gets their defaults (`m`, off) once the migrations run, and running
 /// the migrations again (every startup) is a no-op.
 #[tokio::test]
-async fn font_size_columns_backfill_existing_rows_with_default() {
+async fn new_columns_backfill_existing_rows_with_default() {
     let sqlite_opts = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(":memory:")
         .create_if_missing(true)
@@ -551,7 +551,7 @@ async fn font_size_columns_backfill_existing_rows_with_default() {
     let row = db
         .query_one(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Sqlite,
-            "SELECT poster_font_size, logo_font_size, backdrop_font_size, episode_font_size FROM api_key_settings WHERE api_key_id = 1",
+            "SELECT poster_font_size, logo_font_size, backdrop_font_size, episode_font_size, letterboxd_ten_point FROM api_key_settings WHERE api_key_id = 1",
         ))
         .await
         .unwrap()
@@ -560,6 +560,7 @@ async fn font_size_columns_backfill_existing_rows_with_default() {
         let v: String = row.try_get("", col).unwrap();
         assert_eq!(v, "m", "{col} should default to 'm'");
     }
+    assert!(!row.try_get::<bool>("", "letterboxd_ten_point").unwrap());
 }
 
 /// A database created when `idx_available_ratings_updated_at` still existed

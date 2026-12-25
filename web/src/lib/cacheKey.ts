@@ -52,6 +52,8 @@ export interface ParsedCacheKey {
   shape: string | null
   background: string | null
   fontSize: string | null
+  /** The Letterboxd rating is shown out of 10. */
+  letterboxdTenPoint: boolean
   imageSize: ImageSize | null
   edgeInsetX: number
   edgeInsetY: number
@@ -146,6 +148,7 @@ export function parseCacheKey(cacheKey: string): ParsedCacheKey {
     shape: null,
     background: null,
     fontSize: null,
+    letterboxdTenPoint: false,
     imageSize: null,
     edgeInsetX: 0,
     edgeInsetY: 0,
@@ -170,6 +173,7 @@ function readToken(parsed: ParsedCacheKey, token: string) {
   let m: RegExpMatchArray | null
   if (token === 'blur') parsed.blur = true
   else if (token === 'x1') parsed.split = true
+  else if (token === 'lb10') parsed.letterboxdTenPoint = true
   else if ((m = token.match(/^p(bc|tc|tl|tr|bl|br|l|r)$/))) parsed.position = m[1]!
   else if ((m = token.match(/^s([hvd])$/))) parsed.badgeStyle = m[1]!
   else if ((m = token.match(/^sh([rp])$/))) parsed.shape = m[1]!
@@ -226,6 +230,7 @@ export function describeCacheKey(key: ParsedCacheKey): { summary: string; detail
     key.split && 'split',
     background && (background === 'none' ? 'no background' : `${background} background`),
     font && `${font} text`,
+    key.letterboxdTenPoint && 'Letterboxd out of 10',
     key.fit && POSTER_FIT_LABELS[key.fit]?.replace(/^./, (c) => c.toLowerCase()),
     key.blur && 'spoiler blur',
   ])

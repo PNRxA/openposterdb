@@ -56,6 +56,7 @@ const defaultSettings: RenderSettings = {
   logo_font_size: 'm',
   backdrop_font_size: 'm',
   episode_font_size: 'm',
+  letterboxd_ten_point: false,
 }
 
 function makeFetchPreview() {
@@ -65,9 +66,14 @@ function makeFetchPreview() {
   })
 }
 
-/** The last positional argument of a mock call (the font size for preview fetchers). */
+/** The last positional argument of a mock call (the Letterboxd scale for preview fetchers). */
 function lastArg(call: unknown[]): unknown {
   return call[call.length - 1]
+}
+
+/** The font size comes right before the Letterboxd scale. */
+function fontSizeArg(call: unknown[]): unknown {
+  return call.at(-2)
 }
 
 type Props = InstanceType<typeof RenderSettingsForm>['$props']
@@ -160,7 +166,7 @@ describe('RenderSettingsForm', () => {
     await flushPromises()
 
     expect(wrapper.find('img[alt="Poster preview"]').attributes('src')).toContain('blob:')
-    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(3, 'mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert', 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
+    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(3, 'mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert', 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm', false)
   })
 
   it('calls fetchPreview with correct params for custom settings', async () => {
@@ -168,7 +174,7 @@ describe('RenderSettingsForm', () => {
     mountForm({ ratings_limit: 5, ratings_order: 'imdb,rt,tmdb', poster_position: 'l', poster_badge_direction: 'v' }, { fetchPreview })
     await flushPromises()
 
-    expect(fetchPreview).toHaveBeenCalledWith(5, expect.stringMatching(/^imdb,rt,tmdb,/), 'l', 'h', 'i', 'v', 'm', '', false, 'r', 'd', 'native', 'm')
+    expect(fetchPreview).toHaveBeenCalledWith(5, expect.stringMatching(/^imdb,rt,tmdb,/), 'l', 'h', 'i', 'v', 'm', '', false, 'r', 'd', 'native', 'm', false)
   })
 
   it('refreshes the preview once, after a pause in the edits', async () => {
@@ -186,7 +192,7 @@ describe('RenderSettingsForm', () => {
 
     vi.advanceTimersByTime(200)
     await flushPromises()
-    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(5, expect.any(String), 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm')
+    expect(fetchPreview).toHaveBeenCalledExactlyOnceWith(5, expect.any(String), 'bc', 'h', 'i', 'd', 'm', '', false, 'r', 'd', 'native', 'm', false)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview-1')
   })
 
@@ -284,7 +290,7 @@ describe('RenderSettingsForm', () => {
       { tab, [fetcher]: fetch },
     )
     await flushPromises()
-    expect(lastArg(fetch.mock.calls[0]!)).toBe(size)
+    expect(fontSizeArg(fetch.mock.calls[0]!)).toBe(size)
   })
 
   it('passes the logo settings to fetchLogoPreview', async () => {
@@ -305,6 +311,7 @@ describe('RenderSettingsForm', () => {
       's', // logo_badge_shape
       'n', // logo_badge_background
       'm', // logo_font_size
+      false, // letterboxd_ten_point
     )
   })
 
@@ -327,6 +334,7 @@ describe('RenderSettingsForm', () => {
       12, // backdrop_edge_inset_x
       7, // backdrop_edge_inset_y
       'm', // backdrop_font_size
+      false, // letterboxd_ten_point
     )
   })
 
@@ -348,6 +356,7 @@ describe('RenderSettingsForm', () => {
       'r', // episode_badge_shape
       'd', // episode_badge_background
       'm', // episode_font_size
+      false, // letterboxd_ten_point
     )
   })
 
@@ -408,6 +417,23 @@ describe('RenderSettingsForm', () => {
     expect(wrapper.text()).toContain('IMDb, position 1 of 10')
   })
 
+  it('saves the Letterboxd scale and previews it for every type', async () => {
+    const fetchPreview = makeFetchPreview()
+    const fetchLogoPreview = makeFetchPreview()
+    const wrapper = mountForm({}, { fetchPreview, fetchLogoPreview })
+    await flushPromises()
+    expect(isOn(wrapper, 'letterboxd-ten-point')).toBe(false)
+    expect(lastArg(fetchPreview.mock.calls[0]!)).toBe(false)
+
+    await byId(wrapper, 'letterboxd-ten-point').trigger('click')
+    await flushPromises()
+    expect(wrapper.props('saveSettings')).toHaveBeenCalledExactlyOnceWith({ letterboxd_ten_point: true })
+
+    await openTab(wrapper, 'Logo')
+    await flushPromises()
+    expect(lastArg(fetchLogoPreview.mock.calls.at(-1)!)).toBe(true)
+  })
+
   // --- Per type ---
 
   it.each<[SettingsTab, string[]]>([
@@ -465,7 +491,7 @@ describe('RenderSettingsForm', () => {
     const fetchPreview = makeFetchPreview()
     const wrapper = mountForm({}, { settings: legacy as RenderSettings, fetchPreview, tab: 'poster' })
     await flushPromises()
-    expect(lastArg(fetchPreview.mock.calls[0]!)).toBe('m')
+    expect(fontSizeArg(fetchPreview.mock.calls[0]!)).toBe('m')
 
     await byId(wrapper, 'textless').trigger('click')
     await flushPromises()

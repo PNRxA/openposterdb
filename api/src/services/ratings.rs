@@ -1,5 +1,6 @@
 use crate::error::AppError;
 use crate::id::{MediaType, ResolvedId};
+use crate::services::db::RenderSettings;
 use crate::services::mdblist::{MdblistClient, MdblistResponse};
 use crate::services::omdb::OmdbClient;
 use crate::services::tmdb::TmdbClient;
@@ -625,6 +626,20 @@ pub fn ratings_cache_suffix(order: &str, exclude: &str, limit: i32) -> String {
     format!("@{chars}")
 }
 
+/// The badges to put on an image with these settings: which ones, in which order,
+/// and on which scale. `limit` is the ratings limit of the image's kind.
+pub fn badges_to_show(badges: Vec<RatingBadge>, settings: &RenderSettings, limit: i32) -> Vec<RatingBadge> {
+    let mut badges = apply_rating_preferences(badges, &settings.ratings_order, &settings.ratings_exclude, limit);
+    if settings.letterboxd_ten_point {
+        for badge in badges.iter_mut().filter(|b| b.source == RatingSource::Letterboxd) {
+            if let Ok(stars) = badge.value.parse::<f64>() {
+                badge.value = format!("{:.1}", stars * 2.0);
+            }
+        }
+    }
+    badges
+}
+
 /// Reorder and/or limit rating badges based on user preferences.
 ///
 /// - If `order` is non-empty, badges are reordered to match the specified order.
@@ -633,7 +648,7 @@ pub fn ratings_cache_suffix(order: &str, exclude: &str, limit: i32) -> String {
 ///   ordering and limiting.
 /// - If `limit` is 0, an empty list is returned (no ratings).
 /// - If `limit` > 0, the result is truncated to that many badges.
-pub fn apply_rating_preferences(badges: Vec<RatingBadge>, order: &str, exclude: &str, limit: i32) -> Vec<RatingBadge> {
+fn apply_rating_preferences(badges: Vec<RatingBadge>, order: &str, exclude: &str, limit: i32) -> Vec<RatingBadge> {
     let sources: Vec<RatingSource> = badges.iter().map(|b| b.source).collect();
     let ordered_sources = order_and_limit(sources, order, exclude, limit);
 
@@ -908,6 +923,28 @@ mod tests {
     fn ratings_cache_suffix_invalid_sources_ignored() {
         let suffix = ratings_cache_suffix("imdb,bogus,rt,fake", "", 3);
         assert_eq!(suffix, "@irm");
+    }
+
+    #[test]
+    fn letterboxd_is_shown_out_of_ten_only_when_asked() {
+        let badges = |lb: &str| {
+            vec![
+                RatingBadge { source: RatingSource::Imdb, value: "3.6".into() },
+                RatingBadge { source: RatingSource::Letterboxd, value: lb.into() },
+                RatingBadge { source: RatingSource::Ebert, value: "3.5".into() },
+            ]
+        };
+        let shown = |settings: &RenderSettings, lb: &str| -> Vec<String> {
+            badges_to_show(badges(lb), settings, 3).into_iter().map(|b| b.value).collect()
+        };
+        let off = RenderSettings::default();
+        let on = RenderSettings { letterboxd_ten_point: true, ..RenderSettings::default() };
+        assert_eq!(shown(&off, "3.6"), ["3.6", "3.6", "3.5"]);
+        // Only Letterboxd changes. Ebert has stars too, but out of four.
+        assert_eq!(shown(&on, "3.6"), ["3.6", "7.2", "3.5"]);
+        for (stars, ten) in [("0.5", "1.0"), ("4.0", "8.0"), ("4.7", "9.4"), ("5.0", "10.0"), ("N/A", "N/A")] {
+            assert_eq!(shown(&on, stars)[1], ten);
+        }
     }
 
     #[test]

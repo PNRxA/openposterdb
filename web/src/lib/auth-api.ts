@@ -50,6 +50,7 @@ export interface FreeKeyDefaults {
   logo_font_size: string
   backdrop_font_size: string
   episode_font_size: string
+  letterboxd_ten_point: boolean
 }
 
 export const authApi = {

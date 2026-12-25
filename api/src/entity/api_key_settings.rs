@@ -55,6 +55,8 @@ pub struct Model {
     pub logo_font_size: String,
     pub backdrop_font_size: String,
     pub episode_font_size: String,
+    /// Show Letterboxd's 0–5 rating on a 0–10 scale, on every image type.
+    pub letterboxd_ten_point: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
