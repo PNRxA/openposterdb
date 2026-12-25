@@ -70,6 +70,7 @@ function cdn(range: UsageRange = '7d', changes: Partial<CdnStats> = {}): CdnStat
     bucket_secs: DAY,
     fetched_at: TODAY + 12.25 * 3600,
     error: null,
+    backfilling: false,
     since: TODAY - 60 * DAY,
     until: TODAY + 12 * 3600,
     missing_hours: 0,
@@ -651,21 +652,37 @@ describe('StatsView', () => {
       expect(figure('cdn-requests')).toContain('123,456')
     })
 
-    it('asks every 30 seconds until the first figures are in', async () => {
-      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
-      try {
-        await mountWith({ fetched_at: null, since: null, until: null, combined: null, totals: cdnCounts() })
-        expect(section().text()).toContain('The first figures are being fetched.')
+    describe('asking again by itself', () => {
+      const none = { fetched_at: null, since: null, until: null, combined: null, totals: cdnCounts() }
+      const error: CdnStats['error'] = { kind: 'unreachable', at: TODAY }
+      beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }))
+      afterEach(() => vi.useRealTimers())
+
+      it.each([
+        ['until the first figures are in', 30, none, 'The first figures are being fetched.'],
+        ['while older figures are fetched', 30, { backfilling: true }, 'Older figures are still being fetched.'],
+        ['after an error without figures', 60, { ...none, error }, 'There are no figures until it succeeds.'],
+      ])('happens %s, every %i seconds', async (_, seconds, changes, text) => {
+        await mountWith(changes)
+        expect(section().text()).toContain(text)
+        vi.advanceTimersByTime(seconds * 1000 - 1)
+        expect(mockAdminApi.getCdnStats).toHaveBeenCalledTimes(1)
         mockAdminApi.getCdnStats.mockResolvedValue(ok(cdn()))
-        vi.advanceTimersByTime(30_000)
+        vi.advanceTimersByTime(1)
         await flushPromises()
         expect(figure('cdn-requests')).toContain('123,456')
+        expect(section().text()).not.toContain(text)
         vi.advanceTimersByTime(300_000)
         await flushPromises()
         expect(mockAdminApi.getCdnStats).toHaveBeenCalledTimes(2)
-      } finally {
-        vi.useRealTimers()
-      }
+      })
+
+      it('does not happen after an error with figures', async () => {
+        await mountWith({ error })
+        vi.advanceTimersByTime(300_000)
+        await flushPromises()
+        expect(mockAdminApi.getCdnStats).toHaveBeenCalledTimes(1)
+      })
     })
   })
 

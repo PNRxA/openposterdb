@@ -28,9 +28,13 @@ const { data, isPending, isError, isFetching, isPlaceholderData } = useQuery<Cdn
   },
   // The last range stays up until the next one is in.
   placeholderData: keepPreviousData,
-  // The first figures are on their way.
-  refetchInterval: ({ state: { data } }) =>
-    data?.configured && data.fetched_at === null && !data.error ? 30_000 : false,
+  refetchInterval: ({ state: { data } }) => {
+    if (!data?.configured) return false
+    // More figures are on their way.
+    if (data.backfilling) return 30_000
+    if (data.fetched_at !== null) return false
+    return data.error ? 60_000 : 30_000
+  },
 })
 
 const queryClient = useQueryClient()
@@ -133,12 +137,13 @@ const kinds = computed(() => {
 
 const note = computed(() => {
   if (!stats.value?.fetched_at) return ''
-  const { fetched_at, since, until, missing_hours, totals } = stats.value
+  const { fetched_at, backfilling, since, until, missing_hours, totals } = stats.value
   const start = lateStart(since, stats.value)
   return [
     "Approximate, because Cloudflare samples its data, and separate from the server's exact counts under Usage.",
     `Last fetched: ${time(fetched_at)}${until ? `, with requests up to ${time(until)}` : ''}.`,
     start && `Figures go back to ${start}.`,
+    backfilling && 'Older figures are still being fetched.',
     missing_hours &&
       `${missing_hours.toLocaleString()} ${missing_hours === 1 ? 'hour is' : 'hours are'} missing from this period.`,
     totals.no_cache &&

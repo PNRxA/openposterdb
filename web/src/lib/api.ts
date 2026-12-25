@@ -206,6 +206,8 @@ export interface CdnStats {
   fetched_at: number | null
   /** Why the last attempt failed. */
   error: { kind: CdnErrorKind; at: number } | null
+  /** The newest day is in, and older hours are still being fetched. */
+  backfilling?: boolean
   /** The oldest hour with requests, in any range. */
   since: number | null
   /** End of the newest hour that was fetched. */

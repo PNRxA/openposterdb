@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::AddAssign;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -105,6 +106,8 @@ pub struct CdnStats {
     pause: Duration,
     /// Of the last run, `None` if that succeeded.
     last_error: Mutex<Option<LastError>>,
+    /// The last day is saved, and a run goes on with older hours.
+    backfilling: AtomicBool,
 }
 
 impl CdnStats {
@@ -116,6 +119,7 @@ impl CdnStats {
             endpoint: ENDPOINT.into(),
             pause: PAUSE,
             last_error: Mutex::default(),
+            backfilling: AtomicBool::new(false),
         }
     }
 
@@ -160,6 +164,7 @@ impl CdnStats {
         });
         *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) =
             result.err().map(|kind| LastError { kind, at: now });
+        self.backfilling.store(false, Ordering::SeqCst);
         result
     }
 
@@ -192,7 +197,13 @@ impl CdnStats {
                 tokio::time::sleep(self.pause).await;
             }
             match self.fetch(start, end, max_rows).await {
-                Ok(counts) => save(db, start, end, &counts, now).await?,
+                Ok(counts) => {
+                    // Before the last day is saved, so that nobody sees it without this.
+                    if windows.get(i + 1).is_some_and(|&(_, end)| end <= recent) {
+                        self.backfilling.store(true, Ordering::SeqCst);
+                    }
+                    save(db, start, end, &counts, now).await?;
+                }
                 // The rest is older still.
                 Err(e) if e.too_old && end <= recent => {
                     tracing::info!(before = end, error = %self.loggable(&e), "older CDN statistics are out of reach");
@@ -474,6 +485,8 @@ pub struct CdnReport {
     /// When counts were last saved.
     pub fetched_at: Option<i64>,
     pub error: Option<LastError>,
+    /// Older hours are still being fetched.
+    pub backfilling: bool,
     /// The oldest hour with requests, whatever the range.
     pub since: Option<i64>,
     /// End of the newest hour fetched.
@@ -490,6 +503,8 @@ pub struct CdnReport {
 impl CdnStats {
     /// What was saved, in the same buckets as the usage report.
     pub async fn report(&self, db: &impl ConnectionTrait, range: UsageRange, now: i64) -> Result<CdnReport, AppError> {
+        // Read before the counts: once it is false, they are complete.
+        let backfilling = self.backfilling.load(Ordering::SeqCst);
         let (bucket_secs, bucket_count) = range.buckets();
         let end = now - now.rem_euclid(bucket_secs) + bucket_secs;
         let start = end - bucket_secs * bucket_count as i64;
@@ -539,7 +554,18 @@ impl CdnStats {
         let error = *self.last_error.lock().unwrap_or_else(PoisonError::into_inner);
         let range = range.as_str();
         Ok(CdnReport {
-            range, bucket_secs, fetched_at, error, since, until, missing_hours, totals, buckets, by_kind, combined,
+            range,
+            bucket_secs,
+            fetched_at,
+            error,
+            backfilling,
+            since,
+            until,
+            missing_hours,
+            totals,
+            buckets,
+            by_kind,
+            combined,
         })
     }
 }

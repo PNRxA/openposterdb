@@ -42,6 +42,7 @@ async function mockCdn(page: Page, changes: object = {}) {
         bucket_secs: 86400,
         fetched_at: today + 12.25 * 3600,
         error: null,
+        backfilling: false,
         since: today - 60 * 86400,
         until: today + 12 * 3600,
         missing_hours: 0,

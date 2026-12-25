@@ -20,6 +20,7 @@ use openposterdb_api::services::usage::{self, Outcome, UsageRange};
 use openposterdb_api::{build_app, AppState};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 const HOUR: i64 = 3600;
@@ -114,6 +115,8 @@ fn limits(max_duration: i64, not_older_than: i64) -> Option<Value> {
 
 struct Cloudflare {
     mock: Arc<Mutex<Mock>>,
+    /// Every request takes a permit for its answer.
+    permits: Arc<Semaphore>,
     stats: Arc<CdnStats>,
     state: Arc<AppState>,
 }
@@ -129,9 +132,11 @@ async fn cloudflare() -> Cloudflare {
         requests: vec![],
         headers: vec![],
     }));
+    let permits = Arc::new(Semaphore::new(1000));
     let handler = {
-        let mock = mock.clone();
+        let (mock, permits) = (mock.clone(), permits.clone());
         move |headers: HeaderMap, Json(request): Json<Value>| async move {
+            permits.acquire().await.unwrap().forget();
             let (status, body) = mock.lock().unwrap().handle(headers, request);
             (StatusCode::from_u16(status).unwrap(), Json(body))
         }
@@ -141,7 +146,7 @@ async fn cloudflare() -> Cloudflare {
     let endpoint = format!("http://{}/graphql", listener.local_addr().unwrap());
     tokio::spawn(axum::serve(listener, app).into_future());
     let (_app, state) = common::setup_test_app().await;
-    Cloudflare { mock, stats: Arc::new(client(&endpoint)), state }
+    Cloudflare { mock, permits, stats: Arc::new(client(&endpoint)), state }
 }
 
 fn client(endpoint: &str) -> CdnStats {
@@ -280,6 +285,39 @@ async fn the_first_run_goes_back_as_far_as_cloudflare_does() {
     assert_eq!(usage::delete_expired(cf.db(), NOW).await.unwrap(), 0, "fetched in vain");
     // Then there is only the last day to fetch.
     assert_eq!(cf.run_windows().await, [(24, 0)]);
+}
+
+#[tokio::test]
+async fn backfilling_shows_until_the_run_ends() {
+    let unreachable = (503, json!(null));
+    let too_old = (200, errors("cannot request data older than 12w6d, but it is", "quota"));
+    for (older, result) in [
+        (None, Ok(())),
+        (Some(unreachable), Err(ErrorKind::Unreachable)),
+        (Some(too_old), Ok(())),
+    ] {
+        let cf = cloudflare().await;
+        cf.mock().fail = Box::new(move |request| older.clone().filter(|_| request == 2));
+        cf.permits.forget_permits(1000);
+        let (stats, db) = (cf.stats.clone(), cf.db().clone());
+        let run = tokio::spawn(async move { stats.run(&db, NOW).await });
+        assert!(!cf.report(UsageRange::Day).await.backfilling);
+
+        // The limits and the last day.
+        cf.permits.add_permits(2);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while cf.saved_hours().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(cf.report(UsageRange::Day).await.backfilling);
+
+        cf.permits.add_permits(1);
+        assert_eq!(run.await.unwrap(), result);
+        assert!(!cf.report(UsageRange::Day).await.backfilling);
+    }
 }
 
 #[tokio::test]
@@ -643,7 +681,7 @@ async fn endpoint_shows_what_was_saved_without_asking_cloudflare() {
             body,
             json!({
                 "configured": true, "range": range, "bucket_secs": bucket_secs, "fetched_at": null, "error": null,
-                "since": null, "until": null, "missing_hours": 0, "totals": zeros,
+                "backfilling": false, "since": null, "until": null, "missing_hours": 0, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros}, "combined": null
             })
         );
