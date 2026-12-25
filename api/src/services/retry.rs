@@ -1,9 +1,11 @@
 use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rand::Rng;
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 use crate::error::AppError;
 use crate::services::usage::Usage;
@@ -62,6 +64,51 @@ pub(crate) fn is_transient(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
+/// How long to leave a service alone if it keeps answering 429 without saying when
+/// to come back.
+const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
+
+/// Longest pause a service can ask for, so that no value overflows an `Instant`.
+const MAX_PAUSE_SECS: u64 = 365 * 86_400;
+
+/// A pause of all requests to a service after a 429, shared by all clones.
+#[derive(Clone, Default)]
+pub struct Cooldown {
+    until: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Cooldown {
+    /// When the pause ends, if there is one now.
+    fn until(&self) -> Option<Instant> {
+        let until = *self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        until.filter(|&until| until > Instant::now())
+    }
+
+    /// Pause for at least this long. Never shortens a pause. Returns whether there
+    /// was none before.
+    fn start(&self, pause: Duration) -> bool {
+        let now = Instant::now();
+        let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_new = until.is_none_or(|until| until <= now);
+        *until = (*until).max(Some(now + pause));
+        is_new
+    }
+
+    /// Wait until the pause is over. Returns `false` without waiting for the rest of
+    /// it if that would take longer than `max_wait` in total.
+    async fn wait(&self, max_wait: Duration) -> bool {
+        let give_up = Instant::now() + max_wait;
+        // Another 429 may extend the pause in the meantime.
+        while let Some(until) = self.until() {
+            if until > give_up {
+                return false;
+            }
+            tokio::time::sleep(add_jitter(until - Instant::now())).await;
+        }
+        true
+    }
+}
+
 /// Send an HTTP request with retry logic for transient failures.
 ///
 /// The closure must rebuild and send the request each time (since `RequestBuilder`
@@ -74,7 +121,42 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<Response, reqwest::Error>>,
 {
+    send(usage, config, None, request_fn).await
+}
+
+/// [`send_with_retry`] for a service whose 429 applies to all requests: it starts a
+/// pause of as long as `Retry-After` says. The request itself is only retried if the
+/// pause is over within the config's `max_delay`. Otherwise, and for any request made
+/// during a pause, the result is [`AppError::RateLimited`]. Requests that aren't sent
+/// aren't counted.
+pub async fn send_with_cooldown<F, Fut>(
+    usage: &Usage,
+    config: &RetryConfig,
+    cooldown: &Cooldown,
+    request_fn: F,
+) -> Result<Response, AppError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<Response, reqwest::Error>>,
+{
+    send(usage, config, Some(cooldown), request_fn).await
+}
+
+async fn send<F, Fut>(
+    usage: &Usage,
+    config: &RetryConfig,
+    cooldown: Option<&Cooldown>,
+    request_fn: F,
+) -> Result<Response, AppError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<Response, reqwest::Error>>,
+{
     for attempt in 0..=config.max_retries {
+        // Before a retry too: another request may have started a pause meanwhile.
+        if cooldown.is_some_and(|c| c.until().is_some()) {
+            return Err(AppError::RateLimited(config.service_name));
+        }
         usage.upstream_call(config.service_name);
         let result = request_fn().await;
         let is_error = result.as_ref().map_or(true, |resp| {
@@ -89,6 +171,26 @@ where
                 let status = resp.status();
 
                 if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    if let Some(cooldown) = cooldown {
+                        let is_last = attempt == config.max_retries;
+                        // Without a usable `Retry-After`, back off and retry first.
+                        if let Some(pause) = retry_after(&resp).or(is_last.then_some(DEFAULT_PAUSE)) {
+                            if cooldown.start(pause) {
+                                tracing::warn!(
+                                    service = config.service_name,
+                                    retry_after = ?resp.headers().get(reqwest::header::RETRY_AFTER),
+                                    x_ratelimit = ?resp.headers().get("x-ratelimit"),
+                                    "{status}, pausing all requests for {}s",
+                                    pause.as_secs(),
+                                );
+                            }
+                            if is_last || !cooldown.wait(config.max_delay).await {
+                                return Err(AppError::RateLimited(config.service_name));
+                            }
+                            continue;
+                        }
+                    }
+
                     if attempt == config.max_retries {
                         tracing::warn!(
                             service = config.service_name,
@@ -176,17 +278,28 @@ pub async fn read_json<T: DeserializeOwned>(usage: &Usage, config: &RetryConfig,
     Ok(result?)
 }
 
+/// The `Retry-After` header, if it is a number of seconds.
+fn retry_after_secs(resp: &Response) -> Option<u64> {
+    resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse().ok()
+}
+
+/// How long `Retry-After` asks to wait, in seconds or as a date. `None` if that is
+/// no time at all.
+fn retry_after(resp: &Response) -> Option<Duration> {
+    let secs = retry_after_secs(resp).or_else(|| {
+        let date = resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+        let date = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?;
+        u64::try_from(date.timestamp() - chrono::Utc::now().timestamp()).ok()
+    })?;
+    (secs > 0).then(|| Duration::from_secs(secs.min(MAX_PAUSE_SECS)))
+}
+
 /// Parse `Retry-After` header as seconds, falling back to exponential backoff.
 pub(crate) fn retry_after_delay(resp: &Response, config: &RetryConfig, attempt: u32) -> Duration {
-    if let Some(val) = resp.headers().get(reqwest::header::RETRY_AFTER) {
-        if let Ok(s) = val.to_str() {
-            if let Ok(secs) = s.trim().parse::<u64>() {
-                let capped = Duration::from_secs(secs).min(config.max_delay);
-                return add_jitter(capped);
-            }
-        }
+    match retry_after_secs(resp) {
+        Some(secs) => add_jitter(Duration::from_secs(secs).min(config.max_delay)),
+        None => backoff_delay(config, attempt),
     }
-    backoff_delay(config, attempt)
 }
 
 /// Exponential backoff: `min(base_delay * 2^attempt, max_delay)` + jitter.
@@ -480,5 +593,136 @@ mod tests {
         let resp = send_with_retry(&Usage::default(), &FAST, || client.get(&url).send()).await.unwrap();
         assert_eq!(resp.status(), 500);
         assert_eq!(counter.load(Ordering::SeqCst), 3);
+    }
+
+    // --- Cooldown ---
+
+    /// Like Trakt's: one retry, for which it may wait two seconds.
+    const PAUSING: RetryConfig = RetryConfig {
+        max_retries: 1,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_secs(2),
+        service_name: "test",
+    };
+
+    async fn send_to(url: &str, cooldown: &Cooldown) -> Result<StatusCode, AppError> {
+        let client = reqwest::Client::new();
+        let resp = send_with_cooldown(&Usage::default(), &PAUSING, cooldown, || client.get(url).send()).await?;
+        Ok(resp.status())
+    }
+
+    fn assert_paused(result: Result<StatusCode, AppError>) {
+        assert!(matches!(result, Err(AppError::RateLimited("test"))), "{result:?}");
+    }
+
+    /// Seconds left of the pause, rounded up.
+    fn secs_left(cooldown: &Cooldown) -> u64 {
+        cooldown.until().map_or(0, |until| (until - Instant::now()).as_secs() + 1)
+    }
+
+    #[tokio::test]
+    async fn long_retry_after_pauses_without_a_retry() {
+        let (url, counter) = mock_server_with_headers(vec![(429, vec![("retry-after", "300")])]).await;
+        let cooldown = Cooldown::default();
+        assert_paused(send_to(&url, &cooldown).await);
+        assert_paused(send_to(&url, &cooldown.clone()).await);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert_eq!(secs_left(&cooldown), 300);
+    }
+
+    #[tokio::test]
+    async fn requests_resume_after_the_pause() {
+        let (url, counter) = mock_server(vec![200]).await;
+        let cooldown = Cooldown::default();
+        assert!(cooldown.start(Duration::from_millis(200)));
+        assert_paused(send_to(&url, &cooldown).await);
+        tokio::time::sleep(Duration::from_millis(210)).await;
+        assert_eq!(send_to(&url, &cooldown).await.unwrap(), 200);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert!(cooldown.start(Duration::from_millis(1)), "a new pause");
+    }
+
+    #[tokio::test]
+    async fn short_retry_after_is_waited_for_once() {
+        let short = || (429, vec![("retry-after", "1")]);
+        let (url, counter) = mock_server_with_headers(vec![short(), (200, vec![]), short(), short()]).await;
+        let cooldown = Cooldown::default();
+        let start = Instant::now();
+        assert_eq!(send_to(&url, &cooldown).await.unwrap(), 200);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        assert_paused(send_to(&url, &cooldown).await);
+        assert_eq!(counter.load(Ordering::SeqCst), 4);
+        assert_eq!(secs_left(&cooldown), 1);
+    }
+
+    #[tokio::test]
+    async fn unusable_retry_after_backs_off_then_pauses() {
+        for header in [None, Some("soon"), Some("0"), Some("Sun, 06 Nov 1994 08:49:37 GMT")] {
+            let headers = || header.map(|value| ("retry-after", value)).into_iter().collect::<Vec<_>>();
+            let (url, counter) = mock_server_with_headers(vec![
+                (429, headers()),
+                (200, vec![]),
+                (429, headers()),
+                (429, headers()),
+            ])
+            .await;
+            let cooldown = Cooldown::default();
+            assert_eq!(send_to(&url, &cooldown).await.unwrap(), 200, "{header:?}");
+            assert_eq!(secs_left(&cooldown), 0, "{header:?}");
+            assert_paused(send_to(&url, &cooldown).await);
+            assert_paused(send_to(&url, &cooldown).await);
+            assert_eq!(counter.load(Ordering::SeqCst), 4, "{header:?}");
+            assert_eq!(secs_left(&cooldown), DEFAULT_PAUSE.as_secs(), "{header:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_after_may_be_a_date_or_huge() {
+        let date = (chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc2822();
+        let year = MAX_PAUSE_SECS;
+        for (header, expected) in [(date.leak() as &'static str, 290..=300), ("18446744073709551615", year..=year)] {
+            let (url, counter) = mock_server_with_headers(vec![(429, vec![("retry-after", header)])]).await;
+            let cooldown = Cooldown::default();
+            assert_paused(send_to(&url, &cooldown).await);
+            assert_eq!(counter.load(Ordering::SeqCst), 1, "{header}");
+            assert!(expected.contains(&secs_left(&cooldown)), "{header}: {}", secs_left(&cooldown));
+        }
+    }
+
+    /// As when several requests under way are answered 429 in turn.
+    #[tokio::test]
+    async fn shorter_429_does_not_shorten_the_pause() {
+        let cooldown = Cooldown::default();
+        assert!(cooldown.start(Duration::from_secs(300)));
+        assert!(!cooldown.start(Duration::from_secs(1)), "no new pause, so no new warning");
+        assert_eq!(secs_left(&cooldown), 300);
+        assert!(!cooldown.start(Duration::from_secs(600)));
+        assert_eq!(secs_left(&cooldown), 600);
+    }
+
+    /// A request waits to retry, for whatever reason, when another one is told to
+    /// stay away for long.
+    #[tokio::test]
+    async fn waiting_retry_respects_a_pause_started_meanwhile() {
+        const SLOW: RetryConfig = RetryConfig { base_delay: Duration::from_millis(500), ..PAUSING };
+        for first in [(503, vec![]), (429, vec![]), (429, vec![("retry-after", "1")])] {
+            let (url, counter) = mock_server_with_headers(vec![first.clone()]).await;
+            let cooldown = Cooldown::default();
+            let client = reqwest::Client::new();
+            let usage = Usage::default();
+            let request = send_with_cooldown(&usage, &SLOW, &cooldown, || client.get(&url).send());
+            let other = async {
+                while counter.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                cooldown.start(Duration::from_secs(300));
+            };
+            let (result, ()) = tokio::join!(request, other);
+            assert_paused(result.map(|resp| resp.status()));
+            assert_eq!(counter.load(Ordering::SeqCst), 1, "{first:?}");
+        }
     }
 }

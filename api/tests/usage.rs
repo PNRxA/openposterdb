@@ -8,16 +8,20 @@
 mod common;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use openposterdb_api::cache::{self, ImageType};
+use openposterdb_api::error::AppError;
 use openposterdb_api::id::{MediaType, ResolvedId};
 use openposterdb_api::services::db::{self, ImageSize};
 use openposterdb_api::services::image_download::ImageDownloadLimits;
 use openposterdb_api::services::tmdb::TmdbClient;
+use openposterdb_api::services::trakt::TraktClient;
 use openposterdb_api::services::usage::{self, CountedClient, Outcome, Usage, UsageRange, FREE_KEY_ID};
 use openposterdb_api::{build_app, AppState, SCHEMA_SQL};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, SqlxSqliteConnector, Statement, TransactionTrait};
@@ -491,6 +495,37 @@ async fn every_attempt_counts_as_an_upstream_call() {
     let client = tmdb(&s.state, "http://127.0.0.1:1");
     assert!(client.get::<Value>("/x", &[]).await.is_err());
     assert_eq!(s.report().await["upstream"], json!([{"service": "tmdb", "calls": 9, "errors": 6}]));
+}
+
+/// Trakt says how long to stay away. Lookups until then send nothing, whichever
+/// clone of the client they use, and so count as nothing.
+#[tokio::test]
+async fn a_lookup_skipped_while_trakt_is_paused_does_not_count() {
+    let s = server(false).await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let app = axum::Router::new().fallback(move || async move {
+        match counter.fetch_add(1, Ordering::SeqCst) {
+            0 => StatusCode::NOT_FOUND.into_response(),
+            _ => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "300")]).into_response(),
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(axum::serve(listener, app).into_future());
+
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = TraktClient::new("test".into(), CountedClient { http, usage: s.state.usage.clone() })
+        .with_api_base(&base);
+    assert!(client.get_movie_rating("tt1").await.unwrap().is_none(), "a 404 is no failure");
+    assert_eq!(s.report().await["upstream"], json!([{"service": "trakt", "calls": 1, "errors": 0}]));
+
+    let clone = client.clone();
+    assert!(matches!(client.get_movie_rating("tt2").await, Err(AppError::RateLimited("trakt"))));
+    assert!(matches!(clone.get_show_rating("tt3").await, Err(AppError::RateLimited("trakt"))));
+    assert!(matches!(clone.get_episode_rating("tt3", 1, 1).await, Err(AppError::RateLimited("trakt"))));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(s.report().await["upstream"], json!([{"service": "trakt", "calls": 2, "errors": 1}]));
 }
 
 #[tokio::test]

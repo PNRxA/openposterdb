@@ -182,6 +182,7 @@ When a ratings provider fails (quota used up, server error, timeout), the badges
 - A background refresh stops before rendering. The image, its `image_meta` row and the `available_ratings` row stay as they are
 - A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
 - Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
+- When Trakt answers 429, no title is looked up there until the time in its `Retry-After` header has passed (a minute if it keeps answering 429 without one). Meanwhile Trakt counts as failed for all titles
 
 If the title itself can't be looked up because TMDB is failing, a request with an expired row is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
 
@@ -289,7 +290,7 @@ The server counts image requests by how they were answered (from the cache, rend
 - No titles, IP addresses or other details of a request are recorded. A request without a valid key only adds to the totals, and so does one refused before its key was looked up (e.g. by the rate limiter, or for an invalid `imageSize`). `/c/` requests have no key
 - A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image counts as a cache hit, and the refresh it starts as a background render once the new image is made
 - A request that the client cancels before it is answered is not counted
-- What admins do in the admin pages (previews, fetching, making an image again) is not counted as requests or renders, but the upstream calls it takes are. The exception is fetching an image that is cached but stale: the refresh this starts counts as a background render. Every attempt counts as a call, retries included
+- What admins do in the admin pages (previews, fetching, making an image again) is not counted as requests or renders, but the upstream calls it takes are. The exception is fetching an image that is cached but stale: the refresh this starts counts as a background render. Every attempt counts as a call, retries included, but not a lookup that is skipped while Trakt is paused
 - Clearing the cache keeps the history. Deleting an API key removes it from the list of keys, but its requests stay in the totals
 
 Counting only touches memory. The counts are added to the database once a minute, in one short transaction, and again on shutdown: when the signal arrives, and once the last requests are done. A crash loses up to a minute. If saving fails, the counts are kept and saved the next time. Rows older than 90 days are deleted at startup and every 6 hours.
