@@ -94,6 +94,12 @@ const router = createRouter({
           meta: { title: 'Dashboard' },
         },
         {
+          path: 'stats',
+          name: 'stats',
+          component: () => import('@/views/StatsView.vue'),
+          meta: { title: 'Stats' },
+        },
+        {
           path: 'posters',
           name: 'posters',
           component: () => import('@/views/PostersView.vue'),

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { routeGuard, scrollBehavior } from '@/router/index'
+import appRouter, { routeGuard, scrollBehavior } from '@/router/index'
 
 vi.stubGlobal('sessionStorage', {
   getItem: vi.fn(() => null),
@@ -25,6 +25,7 @@ function makeRouter() {
         meta: { requiresAuth: true },
         children: [
           { path: '', name: 'dashboard', component: { template: '<div>Dashboard</div>' } },
+          { path: 'stats', name: 'stats', component: { template: '<div>Stats</div>' } },
           { path: 'posters', name: 'posters', component: { template: '<div>Posters</div>' } },
           { path: 'logos', name: 'logos', component: { template: '<div>Logos</div>' } },
           { path: 'backdrops', name: 'backdrops', component: { template: '<div>Backdrops</div>' } },
@@ -209,6 +210,35 @@ describe('router', () => {
     await router.isReady()
 
     expect(router.currentRoute.value.name).toBe('docs')
+  })
+})
+
+describe('stats route', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('is an admin page of the app', () => {
+    const route = appRouter.resolve('/admin/stats')
+    expect(route.name).toBe('stats')
+    expect(route.meta.title).toBe('Stats')
+    expect(route.matched.some((r) => r.meta.requiresAuth)).toBe(true)
+  })
+
+  it('needs an admin session', async () => {
+    const router = makeRouter()
+    await router.push('/admin/stats')
+    expect(router.currentRoute.value.name).toBe('login')
+
+    const auth = useAuthStore()
+    auth.apiKeyToken = 'key-token'
+    await router.push('/admin/stats')
+    expect(router.currentRoute.value.name).toBe('key-settings')
+
+    auth.apiKeyToken = null
+    auth.token = 'valid-token'
+    await router.push('/admin/stats?range=30d')
+    expect(router.currentRoute.value.name).toBe('stats')
   })
 })
 

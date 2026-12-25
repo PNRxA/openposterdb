@@ -18,6 +18,7 @@
 //! - a **concurrency limit** per upstream host, acquired per attempt (never held
 //!   across a backoff sleep) and bounded by the same time budget.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,7 +27,8 @@ use tokio::sync::Semaphore;
 
 use crate::config::Config;
 use crate::error::AppError;
-use crate::services::retry::{backoff_delay, retry_after_delay, RetryConfig};
+use crate::services::retry::{backoff_delay, is_transient, retry_after_delay, RetryConfig};
+use crate::services::usage::Usage;
 
 /// Default total budget for one image download, retries included.
 pub const DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_SECS: u64 = 15;
@@ -94,7 +96,10 @@ pub enum Downloaded {
 /// `read_timeout`, 429 (honouring `Retry-After`, capped by the retry config),
 /// 5xx, and errors or stalls while reading the body. Not retried: other non-2xx
 /// statuses (e.g. 404), which are permanent for an image URL.
+///
+/// Every attempt is counted in `usage`.
 pub async fn download<F>(
+    usage: &Usage,
     retry: &RetryConfig,
     limits: &ImageDownloadLimits,
     request_fn: F,
@@ -103,6 +108,8 @@ where
     F: Fn() -> RequestBuilder,
 {
     let service = retry.service_name;
+    // Whether an attempt is under way, to count it as failed if the budget runs out.
+    let attempting = AtomicBool::new(false);
     let attempts = async {
         let mut attempt: u32 = 0;
         loop {
@@ -115,6 +122,8 @@ where
                     .acquire()
                     .await
                     .map_err(|_| AppError::Other("image download queue closed".into()))?;
+                usage.upstream_call(service);
+                attempting.store(true, Ordering::Relaxed);
                 // The per-request timeout overrides the shared client's total
                 // timeout so the budget here is the only one that applies.
                 let send = request_fn().timeout(limits.timeout).send();
@@ -129,7 +138,7 @@ where
                         if status == StatusCode::NOT_MODIFIED {
                             return Ok(Downloaded::NotModified);
                         }
-                        if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                        if is_transient(status) {
                             if status == StatusCode::TOO_MANY_REQUESTS {
                                 retry_after = Some(retry_after_delay(&resp, retry, attempt));
                             }
@@ -149,6 +158,8 @@ where
                     }
                 }
             };
+            attempting.store(false, Ordering::Relaxed);
+            usage.upstream_error(service);
 
             if attempt >= retry.max_retries {
                 tracing::warn!(
@@ -174,6 +185,9 @@ where
     match tokio::time::timeout(limits.timeout, attempts).await {
         Ok(result) => result,
         Err(_) => {
+            if attempting.into_inner() {
+                usage.upstream_error(service);
+            }
             let timeout_ms = limits.timeout.as_millis() as u64;
             tracing::warn!(service, timeout_ms, "image download exceeded its time budget");
             Err(AppError::Other(format!(
@@ -222,7 +236,7 @@ async fn read_body(mut resp: Response, read_timeout: Duration) -> Result<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// What the raw test server does on the n-th connection.
@@ -322,7 +336,7 @@ mod tests {
     async fn full_body_first_try() {
         let (url, counter) = raw_server(vec![Behaviour::Full(BODY)]).await;
         let client = reqwest::Client::new();
-        let got = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::Body(BODY.to_vec()));
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -332,7 +346,7 @@ mod tests {
         let (url, counter) =
             raw_server(vec![Behaviour::Truncated(BODY, 5), Behaviour::Full(BODY)]).await;
         let client = reqwest::Client::new();
-        let got = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::Body(BODY.to_vec()));
         assert_eq!(counter.load(Ordering::SeqCst), 2, "truncated body must trigger a retry");
     }
@@ -343,7 +357,7 @@ mod tests {
             raw_server(vec![Behaviour::StallMidBody(BODY, 5), Behaviour::Full(BODY)]).await;
         let client = reqwest::Client::new();
         let start = std::time::Instant::now();
-        let got = download(&FAST, &limits(5000, 200, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 200, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::Body(BODY.to_vec()));
         assert_eq!(counter.load(Ordering::SeqCst), 2);
         // One stall (~200ms read timeout) + a fast retry — nowhere near 60s.
@@ -355,7 +369,7 @@ mod tests {
         let (url, counter) =
             raw_server(vec![Behaviour::StallHeaders, Behaviour::Full(BODY)]).await;
         let client = reqwest::Client::new();
-        let got = download(&FAST, &limits(5000, 200, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 200, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::Body(BODY.to_vec()));
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -367,7 +381,7 @@ mod tests {
         // Plenty of retries, but the 600ms total budget must cut them off.
         let many = RetryConfig { max_retries: 50, ..FAST };
         let start = std::time::Instant::now();
-        let res = download(&many, &limits(600, 200, 4), || client.get(&url)).await;
+        let res = download(&Usage::default(), &many, &limits(600, 200, 4), || client.get(&url)).await;
         let elapsed = start.elapsed();
         assert!(res.is_err());
         assert!(elapsed >= Duration::from_millis(550), "returned early: {elapsed:?}");
@@ -378,7 +392,7 @@ mod tests {
     async fn retries_exhausted_returns_error() {
         let (url, counter) = raw_server(vec![Behaviour::Truncated(BODY, 3)]).await;
         let client = reqwest::Client::new();
-        let res = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await;
+        let res = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await;
         assert!(res.is_err());
         assert_eq!(counter.load(Ordering::SeqCst), 3, "initial + 2 retries");
     }
@@ -388,7 +402,7 @@ mod tests {
         let (url, counter) =
             raw_server(vec![Behaviour::Status(503), Behaviour::Full(BODY)]).await;
         let client = reqwest::Client::new();
-        let got = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::Body(BODY.to_vec()));
         assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
@@ -397,7 +411,7 @@ mod tests {
     async fn not_found_is_not_retried() {
         let (url, counter) = raw_server(vec![Behaviour::Status(404)]).await;
         let client = reqwest::Client::new();
-        let res = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await;
+        let res = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await;
         assert!(res.is_err());
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -408,7 +422,7 @@ mod tests {
         let l = limits(2000, 300, 4);
         for code in [404u16, 410, 403] {
             let (url, _) = raw_server(vec![Behaviour::Status(code)]).await;
-            let err = download(&FAST, &l, || client.get(&url)).await.unwrap_err();
+            let err = download(&Usage::default(), &FAST, &l, || client.get(&url)).await.unwrap_err();
             assert!(is_permanent_error(&err), "{code} should be permanent: {err}");
         }
         for b in [
@@ -419,12 +433,12 @@ mod tests {
             Behaviour::StallMidBody(BODY, 3),
         ] {
             let (url, _) = raw_server(vec![b]).await;
-            let err = download(&FAST, &l, || client.get(&url)).await.unwrap_err();
+            let err = download(&Usage::default(), &FAST, &l, || client.get(&url)).await.unwrap_err();
             assert!(!is_permanent_error(&err), "should be transient: {err}");
         }
         // Budget overrun is transient too.
         let (url, _) = raw_server(vec![Behaviour::StallHeaders]).await;
-        let err = download(&FAST, &limits(200, 200, 4), || client.get(&url)).await.unwrap_err();
+        let err = download(&Usage::default(), &FAST, &limits(200, 200, 4), || client.get(&url)).await.unwrap_err();
         assert!(!is_permanent_error(&err));
     }
 
@@ -432,7 +446,7 @@ mod tests {
     async fn not_modified_is_reported() {
         let (url, _counter) = raw_server(vec![Behaviour::Status(304)]).await;
         let client = reqwest::Client::new();
-        let got = download(&FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
+        let got = download(&Usage::default(), &FAST, &limits(5000, 1000, 4), || client.get(&url)).await.unwrap();
         assert_eq!(got, Downloaded::NotModified);
     }
 
@@ -448,12 +462,12 @@ mod tests {
             let one = one.clone();
             let client = client.clone();
             let url = url.clone();
-            tokio::spawn(async move { download(&FAST, &one, || client.get(&url)).await })
+            tokio::spawn(async move { download(&Usage::default(), &FAST, &one, || client.get(&url)).await })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
         let waiter = ImageDownloadLimits { timeout: Duration::from_millis(300), ..one.clone() };
         let start = std::time::Instant::now();
-        let res = download(&FAST, &waiter, || client.get(&url)).await;
+        let res = download(&Usage::default(), &FAST, &waiter, || client.get(&url)).await;
         assert!(res.is_err());
         assert!(start.elapsed() < Duration::from_secs(1), "permit wait unbounded: {:?}", start.elapsed());
         holder.abort();

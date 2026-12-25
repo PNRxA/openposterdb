@@ -1,3 +1,4 @@
+pub mod cache_stats;
 pub mod db;
 pub mod fanart;
 pub mod image_download;
@@ -8,4 +9,5 @@ pub mod ratings;
 pub mod retry;
 pub mod tmdb;
 pub mod trakt;
+pub mod usage;
 pub mod validation;

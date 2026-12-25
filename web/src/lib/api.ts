@@ -1,3 +1,4 @@
+import type { ImageKind } from '@/lib/cacheKey'
 import { useAuthStore } from '@/stores/auth'
 
 const BASE_URL = import.meta.env.VITE_API_URL || ''
@@ -117,6 +118,63 @@ export interface AdminStats {
   total_episodes?: number
 }
 
+/** How many images have a setting. */
+export interface ValueCount {
+  value: string
+  count: number
+}
+
+/** `GET /api/admin/stats/cache`. The server keeps the figures for about 5 minutes. */
+export interface CacheStats {
+  /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
+  external_cache_only?: boolean
+  generated_at: number
+  by_kind: Record<ImageKind, number>
+  /** The last 30 days, oldest first. Only counts images that are still cached, or on record. */
+  daily: { date: string; first_cached: number; last_rendered: number }[]
+  breakdowns: Record<'id_type' | 'image_size' | 'language' | 'badge_style' | 'image_source', ValueCount[]>
+  /** Images whose key doesn't record all settings. Of the breakdowns, only `id_type` has them. */
+  unparsed_images: number
+  top_titles: { id_type: string; id_value: string; variants: number }[]
+  /** These and `ratings` are from the index of titles looked up, which can outlive their images. */
+  decades: { decade: number; titles: number }[]
+  titles_without_date: number
+  ratings: { titles: number; sources: { source: string; titles: number }[] }
+  /** By last use; each key is in one of them. */
+  api_keys: { active_7d: number; active_30d: number; idle: number; never_used: number }
+}
+
+export type UsageRange = '24h' | '7d' | '30d' | '90d'
+
+/** Every request has one outcome, so `requests` is the sum of all but `background_renders`. */
+export interface RequestCounts {
+  requests: number
+  hits: number
+  renders: number
+  /** To a `/c/` address. Following one is a request of its own. */
+  redirects: number
+  client_errors: number
+  server_errors: number
+  background_renders: number
+}
+
+/** `GET /api/admin/stats/usage`. */
+export interface UsageStats {
+  /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
+  external_cache_only?: boolean
+  range: UsageRange
+  /** An hour or a UTC day. */
+  bucket_secs: number
+  /** Null until the first request is recorded. */
+  tracking_since: number | null
+  totals: RequestCounts
+  buckets: (RequestCounts & { start: number })[]
+  by_kind: Record<ImageKind, RequestCounts>
+  upstream: { service: string; calls: number; errors: number }[]
+  /** The 20 busiest. The free key has ID 0. */
+  api_keys: { id: number; name: string; requests: number }[]
+}
+
 /** One item of `GET /api/keys`. */
 export interface ApiKey {
   id: number
@@ -211,6 +269,8 @@ function purgeUrl(kind: string, idType: string, idValue: string, scope: PurgeSco
 
 export const adminApi = {
   getStats: (): Promise<Response> => get('/api/admin/stats'),
+  getCacheStats: (): Promise<Response> => get('/api/admin/stats/cache'),
+  getUsageStats: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/usage', { range })),
   /** Clear every cached image, and the index of which rating sources each title has if asked to. */
   purgeAll: (ratingsIndex: boolean): Promise<Response> => post(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`),
   clearPosters: (): Promise<Response> => del('/api/admin/posters'),

@@ -3,6 +3,7 @@ import { computed, onMounted, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   BookOpen,
+  ChartColumn,
   Clapperboard,
   Image,
   KeyRound,
@@ -52,7 +53,10 @@ onMounted(() => {
 const toggleLabel = computed(() => (state.value === 'collapsed' ? 'Expand sidebar' : 'Collapse sidebar'))
 
 const groups = computed<NavItem[][]>(() => [
-  [{ title: 'Dashboard', icon: LayoutDashboard, to: '/admin' }],
+  [
+    { title: 'Dashboard', icon: LayoutDashboard, to: '/admin' },
+    { title: 'Stats', icon: ChartColumn, to: '/admin/stats' },
+  ],
   [
     { title: 'Posters', icon: Image, to: '/admin/posters', count: stats.value?.total_posters },
     { title: 'Logos', icon: Stamp, to: '/admin/logos', count: stats.value?.total_logos },

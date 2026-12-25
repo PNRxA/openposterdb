@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +17,8 @@ use openposterdb_api::services::mdblist::MdblistClient;
 use openposterdb_api::services::omdb::OmdbClient;
 use openposterdb_api::services::tmdb::TmdbClient;
 use openposterdb_api::services::trakt::TraktClient;
-use openposterdb_api::{build_app, upgrade, AppState, FONT_BYTES, MIGRATIONS, SCHEMA_SQL};
+use openposterdb_api::services::usage::{self, CountedClient, Usage};
+use openposterdb_api::{upgrade, AppState, FONT_BYTES, MIGRATIONS, SCHEMA_SQL};
 
 #[tokio::main]
 async fn main() {
@@ -49,6 +49,8 @@ async fn main() {
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("failed to build HTTP client");
+    let usage = Arc::new(Usage::default());
+    let http = CountedClient { http, usage: usage.clone() };
     let font = FontArc::try_from_slice(FONT_BYTES).expect("failed to load font");
 
     let omdb = config
@@ -362,6 +364,11 @@ async fn main() {
         cdn_settings_ids,
         available_ratings_cache,
         title_sweeps: Default::default(),
+        usage,
+        cache_stats: moka::future::Cache::builder()
+            .max_capacity(1)
+            .time_to_live(openposterdb_api::CACHE_STATS_TTL)
+            .build(),
         config: config.clone(),
     });
 
@@ -385,6 +392,34 @@ async fn main() {
         });
     }
 
+    // Save usage counts every minute
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                interval.tick().await;
+                state.usage.flush_or_warn(&state.db).await;
+            }
+        });
+    }
+
+    // Delete old usage counts, at startup and every 6 hours
+    {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(6 * 3600));
+            loop {
+                interval.tick().await;
+                match usage::delete_expired(&db, chrono::Utc::now().timestamp()).await {
+                    Ok(0) => {}
+                    Ok(deleted) => tracing::info!(deleted, "removed old usage counts"),
+                    Err(e) => tracing::warn!(error = %e, "failed to remove old usage counts"),
+                }
+            }
+        });
+    }
+
     // Remove stored CDN settings that nothing needs any more
     {
         let state = state.clone();
@@ -398,8 +433,6 @@ async fn main() {
             }
         });
     }
-
-    let app = build_app(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)
         .await
@@ -442,11 +475,7 @@ async fn main() {
         }
     };
 
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal)
-    .await
-    .expect("server error");
+    openposterdb_api::serve(listener, state, shutdown_signal)
+        .await
+        .expect("server error");
 }

@@ -3,13 +3,14 @@ use std::sync::Arc;
 use crate::error::AppError;
 use crate::services::image_download::{self, Downloaded, ImageDownloadLimits};
 use crate::services::retry::{self, FANART_RETRY};
+use crate::services::usage::CountedClient;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct FanartClient {
     api_key: Arc<Zeroizing<String>>,
-    http: reqwest::Client,
+    http: CountedClient,
     /// Timeouts / concurrency for asset downloads (separate from API calls).
     images: ImageDownloadLimits,
     /// API root; only overridden in tests to point at a mock server.
@@ -62,10 +63,10 @@ pub enum PosterMatch {
 }
 
 impl FanartClient {
-    pub fn new(api_key: String, http: reqwest::Client) -> Self {
+    pub fn new(api_key: String, http: impl Into<CountedClient>) -> Self {
         Self {
             api_key: Arc::new(Zeroizing::new(api_key)),
-            http,
+            http: http.into(),
             images: ImageDownloadLimits::default(),
             api_base: FANART_API_BASE.into(),
         }
@@ -91,12 +92,12 @@ impl FanartClient {
             self.api_base,
             self.api_key.as_str()
         );
-        let resp = retry::send_with_retry(&FANART_RETRY, || self.http.get(&url).send()).await?;
+        let resp = retry::send_with_retry(&self.http.usage, &FANART_RETRY, || self.http.get(&url).send()).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(FanartImages { posters: vec![], logos: vec![], backdrops: vec![] });
         }
         let resp = resp.error_for_status()?;
-        let images: MovieImages = resp.json().await?;
+        let images: MovieImages = retry::read_json(&self.http.usage, &FANART_RETRY, resp).await?;
         Ok(FanartImages {
             posters: images.movieposter,
             logos: images.hdmovielogo,
@@ -112,12 +113,12 @@ impl FanartClient {
             self.api_base,
             self.api_key.as_str()
         );
-        let resp = retry::send_with_retry(&FANART_RETRY, || self.http.get(&url).send()).await?;
+        let resp = retry::send_with_retry(&self.http.usage, &FANART_RETRY, || self.http.get(&url).send()).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(FanartImages { posters: vec![], logos: vec![], backdrops: vec![] });
         }
         let resp = resp.error_for_status()?;
-        let images: TvImages = resp.json().await?;
+        let images: TvImages = retry::read_json(&self.http.usage, &FANART_RETRY, resp).await?;
         Ok(FanartImages {
             posters: images.tvposter,
             logos: images.hdtvlogo,
@@ -180,7 +181,7 @@ impl FanartClient {
     /// truncated bodies as well as connect errors / 5xx, within the configured
     /// image-download time budget.
     pub async fn fetch_poster_bytes(&self, url: &str) -> Result<Vec<u8>, AppError> {
-        match image_download::download(&FANART_RETRY, &self.images, || self.http.get(url)).await? {
+        match image_download::download(&self.http.usage, &FANART_RETRY, &self.images, || self.http.get(url)).await? {
             Downloaded::Body(bytes) => Ok(bytes),
             Downloaded::NotModified => Err(AppError::Other("fanart returned 304 to an unconditional request".into())),
         }

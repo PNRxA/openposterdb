@@ -16,6 +16,7 @@ use crate::services::db::{BadgeAppearance, BadgeDirection, BadgePosition, BadgeS
 use crate::services::fanart::{FanartClient, FanartImages, FanartPoster, PosterMatch};
 use crate::services::lang::lang_base;
 use crate::services::ratings;
+use crate::services::usage::Outcome;
 use crate::AppState;
 
 /// Threshold (ms) above which requests are logged as slow.
@@ -31,15 +32,20 @@ pub struct Served {
     pub cache_key: Option<String>,
     /// The flag of the entry in `image_mem_cache` (see [`MemCacheEntry`]).
     pub address_known: Arc<AtomicBool>,
+    /// Whether the image was made for this request, alone or for others too, rather
+    /// than found in a cache.
+    pub rendered: bool,
 }
 
 impl Served {
+    /// A cached image.
     fn new(entry: MemCacheEntry, cache_key: String) -> Self {
         Self {
             bytes: entry.bytes,
             release_date: entry.release_date.map(|d| d.to_string()),
             cache_key: Some(cache_key),
             address_known: entry.address_known,
+            rendered: false,
         }
     }
 }
@@ -1058,6 +1064,8 @@ pub async fn handle_inner(
     let cache_key2 = cache_key.clone();
     let cache_path2 = cache_path.clone();
     let settings2 = settings.clone();
+    // Finished moments ago for another request: no render to wait for.
+    let is_done = state.image_inflight.contains_key(&cache_key);
     let bytes: Bytes = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
@@ -1081,14 +1089,14 @@ pub async fn handle_inner(
         );
     }
 
-    Ok(insert_rendered(state, cache_key, bytes, release_date.as_deref()).await)
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
 }
 
 /// Put a fresh render into the memory cache.
 async fn insert_rendered(state: &AppState, cache_key: String, bytes: Bytes, release_date: Option<&str>) -> Served {
     let entry = MemCacheEntry::new(bytes, release_date);
     state.image_mem_cache.insert(cache_key.clone(), entry.clone()).await;
-    Served::new(entry, cache_key)
+    Served { rendered: true, ..Served::new(entry, cache_key) }
 }
 
 /// Build a fanart cache key and filesystem path from a variant suffix (e.g. "_f_tl").
@@ -1286,8 +1294,9 @@ fn spawn_fanart_poster_regen(state: &AppState, ctx: FanartPosterCtx, try_fanart:
     let key = lock_key.clone();
     spawn_locked(state, lock_key, async move {
         tracing::debug!(key = %key, try_fanart, "background fanart poster regeneration started");
-        if let Err(e) = regenerate_fanart_poster(&st, &ctx, try_fanart).await {
-            tracing::warn!(key = %key, error = %e, "background fanart poster regeneration failed");
+        match regenerate_fanart_poster(&st, &ctx, try_fanart).await {
+            Ok(_) => st.usage.record(cache::ImageType::Poster, Outcome::BackgroundRender, None),
+            Err(e) => tracing::warn!(key = %key, error = %e, "background fanart poster regeneration failed"),
         }
     });
 }
@@ -1312,8 +1321,9 @@ fn spawn_fanart_variant_refresh(state: &AppState, ctx: FanartPosterCtx, cache_ke
             None | Some(FanartFetch::Failed) => return,
             Some(fetch) => fetch,
         };
-        if let Err(e) = render_fanart_poster(&st, &ctx, FanartInput::Prefetched(fetch)).await {
-            tracing::error!(key = %key, error = %e, "background refresh failed");
+        match render_fanart_poster(&st, &ctx, FanartInput::Prefetched(fetch)).await {
+            Ok(_) => st.usage.record(cache::ImageType::Poster, Outcome::BackgroundRender, None),
+            Err(e) => tracing::error!(key = %key, error = %e, "background refresh failed"),
         }
     });
 }
@@ -1439,6 +1449,7 @@ async fn try_fanart_path(
                 release_date: None,
                 cache_key: None,
                 address_known: Default::default(),
+                rendered: true,
             });
             Ok(FanartPath::Served(served, FanartServed::Generated))
         }
@@ -1476,6 +1487,7 @@ where
         tracing::info!(key = %cache_key, "background refresh started");
         match generate.await {
             Ok((bytes, rd, image_type, cross_ids)) => {
+                state.usage.record(image_type, Outcome::BackgroundRender, None);
                 let bytes = Bytes::from(bytes);
                 if !state.config.external_cache_only {
                     if let Err(e) = state.title_sweeps.write(&cache_path, bytes.clone()).await {
@@ -2596,6 +2608,8 @@ pub async fn handle_episode_inner(
     let cache_path2 = cache_path.clone();
     let cache_key2 = cache_key.clone();
     let settings2 = settings.clone();
+    // Finished moments ago for another request: no render to wait for.
+    let is_done = state.image_inflight.contains_key(&cache_key);
     let bytes: Bytes = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
@@ -2605,7 +2619,7 @@ pub async fn handle_episode_inner(
         })
         .await
         .map_err(AppError::from_cached)?;
-    Ok(insert_rendered(state, cache_key, bytes, release_date.as_deref()).await)
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
 }
 
 /// Cache key variant for a logo or backdrop: the kind, the preferred source and,
@@ -2795,6 +2809,8 @@ pub async fn handle_logo_backdrop_inner(
         badges,
         cross_ids: cross_ids.clone(),
     };
+    // Finished moments ago for another request: no render to wait for.
+    let is_done = state.image_inflight.contains_key(&cache_key);
     let bytes: Bytes = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
@@ -2892,7 +2908,7 @@ pub async fn handle_logo_backdrop_inner(
         );
     }
 
-    Ok(insert_rendered(state, cache_key, bytes, cross_ids.release_date.as_deref()).await)
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, cross_ids.release_date.as_deref()).await })
 }
 
 #[cfg(test)]

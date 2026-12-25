@@ -47,6 +47,16 @@ describe('api', () => {
     expect(options.headers.get('Authorization')).toBe('Bearer test-token')
   })
 
+  it('requests the figures of the stats page', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await adminApi.getUsageStats('30d')
+    await adminApi.getCacheStats()
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/admin/stats/usage?range=30d', '/api/admin/stats/cache'])
+  })
+
   it('post sends JSON body', async () => {
     const fetchMock = vi.fn().mockResolvedValue(makeFetchResponse(200))
     vi.stubGlobal('fetch', fetchMock)

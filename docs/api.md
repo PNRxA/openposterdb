@@ -186,3 +186,27 @@ GET /api/admin/stats
 ```
 
 Returns the number of cached images (`total_images`, and per type `total_posters`, `total_logos`, `total_backdrops`, `total_episodes`), the number of API keys, and in-memory cache figures.
+
+```
+GET /api/admin/stats/cache
+```
+
+Figures about the cached images, kept for 5 minutes (`generated_at` says when they were worked out):
+
+- `external_cache_only`: whether the server runs with `EXTERNAL_CACHE_ONLY`. The figures are then about the images it has made and has on record, whether or not the CDN still has them
+- `by_kind`: images per type
+- `daily`: for each of the last 30 UTC days, how many of the images were `first_cached` and `last_rendered` on it
+- `breakdowns`: images by `id_type`, `image_size`, `language` (posters and logos only, except textless Fanart.tv posters), `badge_style` and `image_source` (the preferred one), as `{ "value", "count" }` with the codes that the settings use. `unparsed_images` have a cache key that doesn't record all settings, and only count by `id_type`
+- `top_titles`: the 10 titles with the most images
+- `decades`, `titles_without_date` and `ratings`: titles by release date, and how many have a rating from each source
+- `api_keys`: how many keys were last used within 7 days (`active_7d`), 7 to 30 days ago (`active_30d`), longer ago (`idle`), or never
+
+```
+GET /api/admin/stats/usage?range={24h|7d|30d|90d}
+```
+
+Image requests, renders and upstream calls over the range (default `7d`), up to about a minute ago. `buckets` are hours for `24h` and UTC days otherwise, ending with the current one. `tracking_since` is the oldest hour with counts, or `null` if there are none yet.
+
+`requests` is the sum of `hits` (from memory or disk, or from memory only if `external_cache_only` is `true`), `renders`, `redirects`, `client_errors` and `server_errors`. `background_renders` are refreshes of stale images, not requests. `upstream` has the `calls` to each service, retries included, and how many ended in `errors` (no complete or readable answer, `429`, `5xx`, or a `401` or `403` from an API, which can mean a rejected key or a used-up quota). A `404` is not an error, and neither is a `403` for an image download, as the image may just be missing. `api_keys` lists the 20 busiest keys, where ID `0` is the free key.
+
+Requests that a CDN answers are not counted, as they never reach the server. See [Usage history](architecture.md#usage-history) for details.

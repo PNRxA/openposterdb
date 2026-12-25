@@ -9,6 +9,8 @@ use crate::AppState;
 pub fn admin_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/admin/stats", get(handlers::admin::stats))
+        .route("/api/admin/stats/cache", get(handlers::stats::cache_stats))
+        .route("/api/admin/stats/usage", get(handlers::stats::usage_stats))
         .route("/api/admin/cache/purge", post(handlers::admin::purge_all))
         .route("/api/admin/posters", get(handlers::admin::list_posters).delete(handlers::admin::clear_posters))
         .route("/api/admin/posters/{id_type}/{id_value}", delete(handlers::admin::purge_poster))

@@ -77,6 +77,10 @@ pub struct AppState {
     pub available_ratings_cache: moka::future::Cache<String, AvailableRatingsEntry>,
     /// Purged titles waiting for their leftover files to be removed.
     pub title_sweeps: Arc<cache::TitleSweeps>,
+    /// Counts of requests and upstream calls that are not in the database yet.
+    pub usage: Arc<services::usage::Usage>,
+    /// Statistics about the cached images, which take a while to work out.
+    pub cache_stats: moka::future::Cache<(), Arc<services::cache_stats::CacheStats>>,
 }
 
 impl AppState {
@@ -98,6 +102,31 @@ impl AppState {
 
 /// How long a fanart failure suppresses further fanart attempts for a title.
 pub const FANART_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How long statistics about the cached images are kept.
+pub const CACHE_STATS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Serve until `shutdown` completes and the requests under way are done, then save
+/// the usage counts.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    state: Arc<AppState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = build_app(state.clone());
+    let state2 = state.clone();
+    let shutdown = async move {
+        shutdown.await;
+        // Those requests may take longer than we are given, so save what there is. Not
+        // awaited: until this future completes, new connections are accepted.
+        tokio::spawn(async move { state2.usage.flush_or_warn(&state2.db).await });
+    };
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    state.usage.flush_or_warn(&state.db).await;
+    Ok(())
+}
 
 pub static FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
 
@@ -222,6 +251,35 @@ pub const SCHEMA_SQL: &[&str] = &[
         last_used_at INTEGER NOT NULL,
         UNIQUE(hash, tail)
     )",
+    // How requests were answered, by the hour (as the unix time it began at) and kind
+    // of image. This and the next two are written by `services::usage`.
+    "CREATE TABLE IF NOT EXISTS usage_images (
+        hour               INTEGER NOT NULL,
+        kind               TEXT NOT NULL,
+        hits               INTEGER NOT NULL DEFAULT 0,
+        renders            INTEGER NOT NULL DEFAULT 0,
+        redirects          INTEGER NOT NULL DEFAULT 0,
+        client_errors      INTEGER NOT NULL DEFAULT 0,
+        server_errors      INTEGER NOT NULL DEFAULT 0,
+        background_renders INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, kind)
+    ) WITHOUT ROWID",
+    // No foreign key: the free key has no row (its id here is 0), and counts of a key
+    // that was just deleted must not make saving all the others fail. Ids are never
+    // used again, so rows of deleted keys do no harm until they expire.
+    "CREATE TABLE IF NOT EXISTS usage_api_keys (
+        hour       INTEGER NOT NULL,
+        api_key_id INTEGER NOT NULL,
+        requests   INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, api_key_id)
+    ) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS usage_upstream (
+        hour    INTEGER NOT NULL,
+        service TEXT NOT NULL,
+        calls   INTEGER NOT NULL DEFAULT 0,
+        errors  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, service)
+    ) WITHOUT ROWID",
 ];
 
 /// Migrations that run after schema creation. Each is checked for a specific
