@@ -212,7 +212,7 @@ async fn resolve_free_settings(
     Ok(global_settings(state).await)
 }
 
-async fn global_settings(state: &Arc<AppState>) -> Arc<db::RenderSettings> {
+pub(crate) async fn global_settings(state: &Arc<AppState>) -> Arc<db::RenderSettings> {
     let db_ref = state.db.clone();
     state
         .global_settings_cache

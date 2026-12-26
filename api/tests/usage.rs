@@ -973,6 +973,36 @@ async fn pairs_only_compare_images_that_both_settings_apply_to() {
 }
 
 #[tokio::test]
+async fn the_report_has_the_current_defaults() {
+    let s = server(false).await;
+    let token = common::setup_admin(&s.app).await;
+    let global = db::RenderSettings {
+        ratings_limit: 4,
+        logo_ratings_limit: 4,
+        backdrop_ratings_limit: 6,
+        episode_ratings_limit: 1,
+        ratings_exclude: "rt,imdb".into(),
+        ..Default::default()
+    };
+    s.state.global_settings_cache.insert((), Arc::new(global)).await;
+    let (status, body) = get(&s.app, "/api/admin/stats/settings", Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let defaults = &body["defaults"];
+    let all = json!(["poster", "logo", "backdrop", "episode"]);
+    assert_eq!(
+        defaults["ratings_limit"],
+        json!([
+            {"value": "4", "images": ["poster", "logo"]},
+            {"value": "6", "images": ["backdrop"]},
+            {"value": "1", "images": ["episode"]}
+        ])
+    );
+    assert_eq!(defaults["lang"], json!([{"value": "en", "images": ["poster", "logo"]}]));
+    assert_eq!(defaults["ratings_exclude"], json!([{"value": "imdb", "images": all}, {"value": "rt", "images": all}]));
+    assert_eq!(defaults["imageSize"], json!([{"value": "medium", "images": all}]));
+}
+
+#[tokio::test]
 async fn setting_pairs_cover_whole_days_and_expire() {
     let (_app, state) = common::setup_test_app().await;
     let token = common::setup_admin(&_app).await;

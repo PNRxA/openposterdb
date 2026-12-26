@@ -58,6 +58,11 @@ const pairs = (changes: Partial<SettingPairs> = {}): SettingPairs => ({
     // Too few to call it a link.
     { a: PILL, b: IMDB, requests: 5, a_requests: 400, b_requests: 100, expected: 0.1 },
   ],
+  defaults: {
+    badge_shape: [{ value: 'r', images: ['poster', 'logo', 'backdrop', 'episode'] }],
+    lang: [{ value: 'en', images: ['poster'] }, { value: 'de', images: ['logo'] }],
+    ratings_exclude: ['rt', 'mc'].map((value) => ({ value, images: ['poster', 'logo', 'backdrop', 'episode'] })),
+  },
   ...changes,
 })
 
@@ -89,9 +94,11 @@ describe('SettingsStatsView', () => {
   it('lists the values of each setting and where they came from', async () => {
     await mountView()
     expect(items('Settings set in the URL')).toEqual(['Excluded ratings 60 of 120', 'Language 25 of 50', 'brand_new 0 of 1'])
-    expect(items('Language')).toEqual(['English 60 60%', 'Unlisted languages 40 40%'])
-    expect(panel('Language').text()).toContain('Posters and logos. 50% set in the URL, 20% changed by the API key')
-    expect(panel('Badge shape').text()).toContain('Always the default')
+    expect(items('Language')).toEqual(['English (default for posters) 60 60%', 'Unlisted languages 40 40%'])
+    expect(panel('Language').text()).toContain('Posters and logos. Default: English for posters and German for logos. 50% set in the URL, 20% changed by the API key')
+    expect(panel('Badge shape').text()).toContain('Default: Rounded. Always the default')
+    expect(items('Badge shape')).toEqual(['Rounded (default) 200 100%'])
+    expect(panel('Excluded ratings').text()).toContain('Default: Rotten Tomatoes (Critics) and Metacritic.')
     expect(items('brand_new')).toEqual(['x 200 100%'])
     // They don't add up, so the rest isn't summed up.
     expect(items('Excluded ratings')).toHaveLength(4)
@@ -141,6 +148,11 @@ describe('SettingsStatsView', () => {
     expect(unused).not.toContain('Language')
     // No request was for an image that it applies to.
     expect(unused).not.toContain('Spoiler blur')
+  })
+
+  it('links to the defaults', async () => {
+    await mountView()
+    expect(wrapper.findAll('a').find((a) => a.text() === "this server's defaults")!.attributes('href')).toBe('/admin/settings')
   })
 
   it('says how much is known', async () => {

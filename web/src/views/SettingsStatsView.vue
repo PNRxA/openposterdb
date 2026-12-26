@@ -91,7 +91,9 @@ const unused = computed(() => neverChanged(settings.value ?? {}, stats.value?.se
         <section aria-labelledby="together-heading">
           <h2 id="together-heading" class="text-lg font-bold tracking-[-0.01em]">Combinations</h2>
           <p class="mt-1 mb-5 max-w-[75ch] text-sm text-pretty text-muted-foreground">
-            Which settings the same request changes from this server's default, in its URL or with the API key's own settings.
+            Which settings the same request changes from <router-link to="/admin/settings" class="font-[550] text-primary hover:underline">this server's defaults</router-link>,
+            in its URL or with the API key's own settings. Each request was compared with the defaults of its time, so changing them
+            doesn't change earlier figures.
           </p>
           <SettingMatrix :stats="stats" class="mb-7" />
           <SettingCombinations :stats="stats" />
@@ -103,9 +105,9 @@ const unused = computed(() => neverChanged(settings.value ?? {}, stats.value?.se
           <h2 id="values-heading" class="text-lg font-bold tracking-[-0.01em]">Values</h2>
           <p class="mt-1 mb-5 max-w-[75ch] text-sm text-pretty text-muted-foreground">
             What applied to each request: the URL, then the API key's own settings, then the defaults. A setting only counts
-            for the image types it has an effect on.
+            for the image types it has an effect on. The defaults shown are the current ones.
           </p>
-          <SettingValues :settings="settings" />
+          <SettingValues :settings="settings" :defaults="stats.defaults" />
         </section>
       </div>
     </template>

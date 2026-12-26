@@ -1,6 +1,10 @@
 //! Which settings a request used, for the statistics. Names are those of the query
 //! parameters, and values the codes that these take.
 
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
 use crate::cache::ImageType;
 use crate::handlers::image::ImageQuery;
 use crate::services::db::{BadgeAppearance, ImageSize, RenderSettings};
@@ -52,6 +56,39 @@ pub fn used_settings(
     let value = image_size.unwrap_or(ImageSize::Medium).query_str().into();
     used.push(UsedSetting { setting: "imageSize", value, origin });
     used
+}
+
+/// A default, with the kinds of images it is for.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct DefaultValue {
+    pub value: String,
+    pub images: Vec<&'static str>,
+}
+
+/// The server's defaults by setting, as the values that requests are counted under.
+pub fn default_values(global: &RenderSettings) -> BTreeMap<&'static str, Vec<DefaultValue>> {
+    let mut defaults: BTreeMap<_, Vec<DefaultValue>> = BTreeMap::new();
+    for (kind, name) in [
+        (ImageType::Poster, "poster"),
+        (ImageType::Logo, "logo"),
+        (ImageType::Backdrop, "backdrop"),
+        (ImageType::Episode, "episode"),
+    ] {
+        let image_size = ("imageSize", ImageSize::Medium.query_str().into());
+        for (setting, value) in setting_values(global, kind).into_iter().chain([image_size]) {
+            let value = match value {
+                SettingValue::Code(ANY_SOURCE) => continue,
+                SettingValue::Code(code) => code.to_string(),
+                SettingValue::Number(n) => n.to_string(),
+            };
+            let values = defaults.entry(setting).or_default();
+            match values.iter_mut().find(|default| default.value == value) {
+                Some(default) => default.images.push(name),
+                None => values.push(DefaultValue { value, images: vec![name] }),
+            }
+        }
+    }
+    defaults
 }
 
 fn in_url(query: &ImageQuery, setting: &str) -> bool {

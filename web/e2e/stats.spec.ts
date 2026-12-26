@@ -115,6 +115,7 @@ test.describe('stats', () => {
             range: '7d',
             requests: 500,
             requests_with_choice: 300,
+            defaults: { badge_background: [{ value: 'd', images: ['poster', 'logo', 'backdrop', 'episode'] }] },
             settings: names.map((setting) => ({ setting, requests: 100 })),
             setting_pairs: [{ a: { setting: 'badge_background' }, b: { setting: 'badge_shape' }, requests: 80, a_requests: 100, b_requests: 100, expected: 20 }],
             values: [{ ...shape, requests: 100 }, { ...background, requests: 100 }],
@@ -129,6 +130,8 @@ test.describe('stats', () => {
       await expect(page).toHaveURL(/\/admin\/stats\/settings$/)
       await expect(page.getByRole('table').getByRole('cell', { name: '80%' })).toHaveCount(2)
       await expect(page.getByRole('group', { name: 'Strongest links' })).toContainText('4×')
+
+      await expect(page.getByRole('group', { name: 'Badge background' })).toContainText('Default: ')
 
       const partners = page.getByRole('group', { name: 'Chosen together with' })
       await expect(partners.getByRole('listitem')).toContainText('Badge background: Transparent')

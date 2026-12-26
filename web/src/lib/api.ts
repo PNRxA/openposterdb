@@ -176,6 +176,11 @@ export interface SettingPair {
   expected: number
 }
 
+export interface SettingDefault {
+  value: string
+  images: ImageKind[]
+}
+
 /** `GET /api/admin/stats/settings`: what requests choose together. Lists have the most used first. */
 export interface SettingPairs {
   range: UsageRange
@@ -187,6 +192,8 @@ export interface SettingPairs {
   setting_pairs: SettingPair[]
   values: (SettingChoice & { requests: number })[]
   value_pairs: SettingPair[]
+  /** The server's current ones by setting, with the image types that each value is for. */
+  defaults: Record<string, SettingDefault[]>
 }
 
 /** How many requests used a setting, by where its value came from and by value. */

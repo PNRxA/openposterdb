@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -5,6 +6,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+use crate::handlers::image::global_settings;
+use crate::handlers::used_settings::{default_values, DefaultValue};
 use crate::services::cache_stats::{self, CacheStats};
 use crate::services::setting_pairs::{self, SettingPairsReport};
 use crate::services::usage::{self, UsageRange, UsageReport};
@@ -50,11 +53,21 @@ pub async fn usage_stats(
     Ok(Json(WithCacheMode { external_cache_only: state.config.external_cache_only, stats }))
 }
 
+#[derive(Serialize)]
+pub struct SettingStats {
+    #[serde(flatten)]
+    pub report: SettingPairsReport,
+    /// The current ones. Requests were compared with those of their time.
+    pub defaults: BTreeMap<&'static str, Vec<DefaultValue>>,
+}
+
 /// Which settings requests choose together, as saved by the last flush.
 pub async fn setting_stats(
     State(state): State<Arc<AppState>>,
     Query(query): Query<UsageQuery>,
-) -> Result<Json<SettingPairsReport>, AppError> {
+) -> Result<Json<SettingStats>, AppError> {
     let range = query.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)?;
-    Ok(Json(setting_pairs::report(&state.db, range, chrono::Utc::now().timestamp()).await?))
+    let report = setting_pairs::report(&state.db, range, chrono::Utc::now().timestamp()).await?;
+    let defaults = default_values(&*global_settings(&state).await);
+    Ok(Json(SettingStats { report, defaults }))
 }
