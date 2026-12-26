@@ -39,8 +39,8 @@ function cache(changes: Partial<CacheStats> = {}): CacheStats {
     generated_at: TODAY + 3600,
     by_kind: { poster: 60, logo: 20, backdrop: 15, episode: 5 },
     daily: [
-      { date: '2026-12-23', first_cached: 3, last_rendered: 0 },
-      { date: '2026-12-24', first_cached: 1, last_rendered: 5 },
+      { date: '2026-12-23', first_cached: 3, last_rendered: 0, updated: 0 },
+      { date: '2026-12-24', first_cached: 1, last_rendered: 5, updated: 4 },
     ],
     breakdowns: {
       id_type: [{ value: 'imdb', count: 100 }],
@@ -344,6 +344,16 @@ describe('StatsView', () => {
       expect(rows[1]).toMatch(/24.*2026.*5$/)
     })
 
+    it('shows the images that were rendered again', async () => {
+      await mountView()
+      const chart = panel('Updated')
+      expect(chart.text()).toContain('replaced an earlier render')
+      await chart.get('button').trigger('click')
+      const rows = chart.findAll('tbody tr').map((tr) => tr.text())
+      expect(rows[0]).toMatch(/23.*2026.*0$/)
+      expect(rows[1]).toMatch(/24.*2026.*4$/)
+    })
+
     it('fills in decades without titles', async () => {
       await mountView()
       const chart = panel('Titles by release decade')
@@ -411,20 +421,21 @@ describe('StatsView', () => {
     })
 
     it.each([
-      [false, 'No images cached yet.', 'once they have been requested', 'No cached image was first made', 'No cached image was rendered'],
-      [true, 'No images on record yet.', 'once this server has made them', 'No image on record was first rendered', 'No image on record was rendered'],
-    ])('has empty texts to match when external_cache_only is %s', async (external_cache_only, title, text, first, last) => {
+      [false, 'No images cached yet.', 'once they have been requested', 'No cached image was first made', 'No cached image was rendered in', 'No cached image was rendered again'],
+      [true, 'No images on record yet.', 'once this server has made them', 'No image on record was first rendered', 'No image on record was rendered in', 'No image on record was rendered again'],
+    ])('has empty texts to match when external_cache_only is %s', async (external_cache_only, title, text, first, last, updated) => {
       mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ ...EMPTY_CACHE, external_cache_only })))
       await mountView()
       expect(shown()).toContain(title)
       expect(shown()).toContain(text)
       wrapper.unmount()
 
-      const daily = [{ date: '2026-12-24', first_cached: 0, last_rendered: 0 }]
+      const daily = [{ date: '2026-12-24', first_cached: 0, last_rendered: 0, updated: 0 }]
       mockAdminApi.getCacheStats.mockResolvedValue(ok(cache({ daily, external_cache_only })))
       await mountView()
       expect(shown()).toContain(first)
       expect(shown()).toContain(last)
+      expect(shown()).toContain(updated)
     })
 
     it('decides per section', async () => {

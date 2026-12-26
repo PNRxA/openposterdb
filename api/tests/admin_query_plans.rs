@@ -142,6 +142,9 @@ async fn cache_stats_read_indexes_in_pages() {
             "SEARCH available_ratings USING INTEGER PRIMARY KEY"
         } else if plan.contains("api_keys") {
             "SCAN api_keys"
+        } else if plan.contains(BY_UPDATED) {
+            // Not covering: `created_at` is looked up, for recently rendered images only.
+            "SEARCH image_meta USING INDEX"
         } else {
             "SEARCH image_meta USING COVERING INDEX"
         };

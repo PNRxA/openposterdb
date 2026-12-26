@@ -47,7 +47,7 @@ const figures = computed(() =>
 const IMAGES = [{ label: 'Images', color: 'var(--chart-1)' }]
 const TITLES = [{ label: 'Titles', color: 'var(--chart-1)' }]
 
-function daily(field: 'first_cached' | 'last_rendered'): ChartPoint[] {
+function daily(field: 'first_cached' | 'last_rendered' | 'updated'): ChartPoint[] {
   return (data.value?.daily ?? []).map((day) => {
     const date = new Date(`${day.date}T00:00:00Z`)
     return { label: shortDay(date), title: longDay(date), values: [day[field]] }
@@ -55,6 +55,9 @@ function daily(field: 'first_cached' | 'last_rendered'): ChartPoint[] {
 }
 const firstCached = computed(() => daily('first_cached'))
 const lastRendered = computed(() => daily('last_rendered'))
+const updated = computed(() => daily('updated'))
+/** Side by side, the charts start at the same height however long their notes are. */
+const ALIGNED = 'lg:row-span-2 lg:grid lg:grid-cols-1 lg:grid-rows-subgrid lg:gap-y-0'
 const dailyMax = computed(() =>
   Math.max(0, ...(data.value?.daily ?? []).flatMap((day) => [day.first_cached, day.last_rendered])),
 )
@@ -153,9 +156,11 @@ const apiKeys = computed(() => {
 
     <template v-if="isPending">
       <FigureRow :figures="figures" pending class="mb-6" />
-      <div class="grid gap-x-10 gap-y-7 lg:grid-cols-2">
+      <div class="grid gap-x-10 gap-y-7 lg:grid-cols-3">
         <PanelSkeleton />
         <PanelSkeleton />
+        <PanelSkeleton />
+        <PanelSkeleton :rows="4" />
         <PanelSkeleton :rows="4" />
         <PanelSkeleton :rows="4" />
       </div>
@@ -168,13 +173,14 @@ const apiKeys = computed(() => {
       <StaleNotice v-if="isError" :busy="isFetching" @retry="refetch()" />
       <template v-if="total">
         <FigureRow :figures="figures" class="mb-6" />
-        <div class="mb-7 grid gap-x-10 gap-y-7 lg:grid-cols-2">
+        <div class="mb-7 grid gap-x-10 gap-y-7 lg:grid-cols-3">
           <ChartPanel
             :title="wording.firstTitle"
             :note="wording.firstNote"
             :series="IMAGES"
             :points="firstCached"
             :max="dailyMax"
+            :class="ALIGNED"
             point-name="Day"
             :empty-text="wording.firstEmpty"
           />
@@ -184,8 +190,19 @@ const apiKeys = computed(() => {
             :series="IMAGES"
             :points="lastRendered"
             :max="dailyMax"
+            :class="ALIGNED"
             point-name="Day"
             :empty-text="wording.lastEmpty"
+          />
+          <ChartPanel
+            title="Updated"
+            note="Last rendered images that replaced an earlier render, by UTC day"
+            :series="IMAGES"
+            :points="updated"
+            :max="dailyMax"
+            :class="ALIGNED"
+            point-name="Day"
+            :empty-text="wording.updatedEmpty"
           />
         </div>
       </template>

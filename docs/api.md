@@ -195,7 +195,7 @@ Figures about the cached images, kept for 5 minutes (`generated_at` says when th
 
 - `external_cache_only`: whether the server runs with `EXTERNAL_CACHE_ONLY`. The figures are then about the images it has made and has on record, whether or not the CDN still has them
 - `by_kind`: images per type
-- `daily`: for each of the last 30 UTC days, how many of the images were `first_cached` and `last_rendered` on it
+- `daily`: for each of the last 30 UTC days, how many of the images were `first_cached` and `last_rendered` on it, and how many of the last rendered were `updated`: they replaced an earlier render instead of being new
 - `breakdowns`: images by `id_type`, `image_size`, `language` (posters and logos only, except textless Fanart.tv posters), `badge_style` and `image_source` (the preferred one), as `{ "value", "count" }` with the codes that the settings use. `unparsed_images` have a cache key that doesn't record all settings, and only count by `id_type`
 - `top_titles`: the 10 titles with the most images
 - `decades`, `titles_without_date` and `ratings`: titles by release date, and how many have a rating from each source

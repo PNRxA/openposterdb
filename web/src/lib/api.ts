@@ -130,8 +130,9 @@ export interface CacheStats {
   external_cache_only?: boolean
   generated_at: number
   by_kind: Record<ImageKind, number>
-  /** The last 30 days, oldest first. Only counts images that are still cached, or on record. */
-  daily: { date: string; first_cached: number; last_rendered: number }[]
+  /** The last 30 days, oldest first. Only counts images that are still cached, or on record.
+   *  `updated` are those of `last_rendered` that replaced an earlier render. */
+  daily: { date: string; first_cached: number; last_rendered: number; updated: number }[]
   breakdowns: Record<'id_type' | 'image_size' | 'language' | 'badge_style' | 'image_source', ValueCount[]>
   /** Images whose key doesn't record all settings. Of the breakdowns, only `id_type` has them. */
   unparsed_images: number
