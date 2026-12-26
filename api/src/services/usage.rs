@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::cache::ImageType;
 use crate::error::AppError;
+use crate::services::setting_pairs::{self, Pair};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
@@ -101,11 +102,17 @@ struct Counts {
     api_keys: HashMap<(i64, i32), i64>,
     upstream: HashMap<(i64, &'static str), [i64; CALL_COLUMNS.len()]>,
     settings: HashMap<(i64, &'static str, SettingValue), [i64; ORIGIN_COLUMNS.len()]>,
+    /// By the day instead of the hour, as there can be thousands.
+    setting_pairs: HashMap<(i64, ImageType, Pair), i64>,
 }
 
 impl Counts {
     fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.api_keys.is_empty() && self.upstream.is_empty() && self.settings.is_empty()
+        self.images.is_empty()
+            && self.api_keys.is_empty()
+            && self.upstream.is_empty()
+            && self.settings.is_empty()
+            && self.setting_pairs.is_empty()
     }
 
     fn merge(&mut self, other: Counts) {
@@ -120,6 +127,9 @@ impl Counts {
         }
         for (key, counts) in other.settings {
             add_all(self.settings.entry(key).or_default(), counts);
+        }
+        for (key, count) in other.setting_pairs {
+            *self.setting_pairs.entry(key).or_default() += count;
         }
     }
 }
@@ -180,16 +190,21 @@ impl Usage {
         }
     }
 
-    /// Count the settings of a request.
-    pub fn record_settings(&self, settings: &[UsedSetting]) {
-        self.record_settings_at(now(), settings);
+    /// Count the settings of a request, and which of them were chosen together
+    /// (see [`setting_pairs::pairs`]).
+    pub fn record_settings(&self, kind: ImageType, settings: &[UsedSetting], pairs: &[Pair]) {
+        self.record_settings_at(now(), kind, settings, pairs);
     }
 
-    pub fn record_settings_at(&self, time: i64, settings: &[UsedSetting]) {
+    pub fn record_settings_at(&self, time: i64, kind: ImageType, settings: &[UsedSetting], pairs: &[Pair]) {
         let hour = hour_of(time);
         let mut counts = self.shard();
         for &UsedSetting { setting, value, origin } in settings {
             counts.settings.entry((hour, setting, value)).or_default()[origin as usize] += 1;
+        }
+        let day = time - time.rem_euclid(DAY);
+        for &pair in pairs {
+            *counts.setting_pairs.entry((day, kind, pair)).or_default() += 1;
         }
     }
 
@@ -246,6 +261,12 @@ async fn save(db: &DatabaseConnection, counts: &Counts) -> Result<(), AppError> 
     let settings =
         counts.settings.iter().map(|(&(hour, setting, value), n)| (hour, [setting.into(), value.into()], &n[..]));
     add_to_table(&txn, "usage_settings", ["setting", "value"], &ORIGIN_COLUMNS, settings).await?;
+    // Both orders of a pair have the same codes: the second adds to the first.
+    let pairs = counts.setting_pairs.iter().map(|((day, kind, pair), n)| {
+        let [a, b] = setting_pairs::codes(pair);
+        (*day, [kind.db_value().into(), a.into(), b.into()], std::slice::from_ref(n))
+    });
+    add_to_table(&txn, "usage_setting_pairs", ["kind", "a", "b"], &["requests"], pairs).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -278,14 +299,14 @@ async fn add_to_table<'a, const K: usize>(
     Ok(())
 }
 
-fn sql_with(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
+pub(super) fn sql_with(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Sqlite, sql, values)
 }
 
 /// Delete counts from before the retention period. Returns the number of rows.
 pub async fn delete_expired(db: &impl ConnectionTrait, now: i64) -> Result<u64, AppError> {
     let mut deleted = 0;
-    for table in ["usage_images", "usage_api_keys", "usage_upstream", "usage_settings"] {
+    for table in ["usage_images", "usage_api_keys", "usage_upstream", "usage_settings", "usage_setting_pairs"] {
         let sql = format!("DELETE FROM {table} WHERE hour < ?");
         deleted += db.execute(sql_with(&sql, [(now - RETENTION_SECS).into()])).await?.rows_affected();
     }
@@ -331,7 +352,7 @@ impl UsageRange {
             .ok_or_else(|| AppError::BadRequest("range must be 24h, 7d, 30d or 90d".into()))
     }
 
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Day => "24h",
             Self::Week => "7d",
@@ -348,6 +369,13 @@ impl UsageRange {
             Self::Month => (DAY, 30),
             Self::Quarter => (DAY, 90),
         }
+    }
+
+    /// Start and end time, the latter in the future.
+    pub(super) fn bounds(self, now: i64) -> (i64, i64) {
+        let (bucket_secs, bucket_count) = self.buckets();
+        let end = now - now.rem_euclid(bucket_secs) + bucket_secs;
+        (end - bucket_secs * bucket_count as i64, end)
     }
 }
 
@@ -437,8 +465,7 @@ const MAX_API_KEYS: i64 = 20;
 
 pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> Result<UsageReport, AppError> {
     let (bucket_secs, bucket_count) = range.buckets();
-    let end = now - now.rem_euclid(bucket_secs) + bucket_secs;
-    let start = end - bucket_secs * bucket_count as i64;
+    let (start, end) = range.bounds(now);
 
     let mut totals = RequestCounts::default();
     let mut buckets: Vec<UsageBucket> = (0..bucket_count as i64)

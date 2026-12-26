@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::services::cache_stats::{self, CacheStats};
+use crate::services::setting_pairs::{self, SettingPairsReport};
 use crate::services::usage::{self, UsageRange, UsageReport};
 use crate::AppState;
 
@@ -47,4 +48,13 @@ pub async fn usage_stats(
     let range = query.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)?;
     let stats = usage::report(&state.db, range, chrono::Utc::now().timestamp()).await?;
     Ok(Json(WithCacheMode { external_cache_only: state.config.external_cache_only, stats }))
+}
+
+/// Which settings requests choose together, as saved by the last flush.
+pub async fn setting_stats(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<UsageQuery>,
+) -> Result<Json<SettingPairsReport>, AppError> {
+    let range = query.range.as_deref().map_or(Ok(UsageRange::Week), UsageRange::parse)?;
+    Ok(Json(setting_pairs::report(&state.db, range, chrono::Utc::now().timestamp()).await?))
 }

@@ -270,6 +270,7 @@ describe('stats route', () => {
     const route = appRouter.resolve('/admin/stats')
     expect(route.name).toBe('stats')
     expect(route.meta.title).toBe('Stats')
+    expect(appRouter.resolve('/admin/stats/settings').name).toBe('settings-stats')
     expect(route.matched.some((r) => r.meta.requiresAuth)).toBe(true)
   })
 

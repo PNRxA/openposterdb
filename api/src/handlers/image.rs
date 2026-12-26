@@ -11,6 +11,7 @@ use crate::handlers::auth::hash_api_key;
 use crate::handlers::used_settings::used_settings;
 use crate::image::{cdn, serve};
 use crate::services::db;
+use crate::services::setting_pairs::{self, Pair};
 use crate::services::usage::{Outcome, UsedSetting, FREE_KEY_ID};
 use crate::services::db::{
     BadgeBackground, BadgeDirection, BadgeShape, BadgeSize, BadgeStyle, FontSize, LabelStyle, BadgePosition, ImageSource,
@@ -30,7 +31,7 @@ struct UsedKey(i32);
 
 /// Response extension: the settings that were used, if they were valid.
 #[derive(Clone)]
-struct UsedSettings(Arc<[UsedSetting]>);
+struct UsedSettings(Arc<(Vec<UsedSetting>, Vec<Pair>)>);
 
 /// Count each image request by how it was answered. Goes around the rate limiter,
 /// so that the requests it turns away count too. A request that the client gave up on
@@ -53,8 +54,8 @@ pub async fn count_request(State(state): State<Arc<AppState>>, path: MatchedPath
             _ => Outcome::Hit,
         };
         state.usage.record(kind, outcome, response.extensions().get().map(|&UsedKey(id)| id));
-        if let Some(UsedSettings(settings)) = response.extensions().get() {
-            state.usage.record_settings(settings);
+        if let Some(UsedSettings(used)) = response.extensions().get() {
+            state.usage.record_settings(kind, &used.0, &used.1);
         }
     }
     response
@@ -86,7 +87,7 @@ pub enum ImageSizeParam {
     VeryLargeAlt,
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 pub struct ImageQuery {
     /// Accepted for RPDB compatibility but has no effect. OpenPosterDB uses TMDB as a fallback source instead of returning a 1x1 pixel placeholder.
     #[serde(default)]
@@ -208,8 +209,12 @@ async fn resolve_free_settings(
     if !state.is_free_api_key_enabled().await {
         return Err(AppError::Unauthorized.into_response());
     }
+    Ok(global_settings(state).await)
+}
+
+async fn global_settings(state: &Arc<AppState>) -> Arc<db::RenderSettings> {
     let db_ref = state.db.clone();
-    Ok(state
+    state
         .global_settings_cache
         .try_get_with((), async move {
             let g = db::get_global_settings(&db_ref).await?;
@@ -219,7 +224,7 @@ async fn resolve_free_settings(
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "failed to load global settings, using defaults");
             Arc::new(db::RenderSettings::default())
-        }))
+        })
 }
 
 /// Public, read-only view of the global default render settings the free API
@@ -693,7 +698,15 @@ async fn answer_with_settings(
         Err(resp) => return resp,
     };
 
-    let used = UsedSettings(used_settings(&settings, &query, kind, image_size).into());
+    let used = used_settings(&settings, &query, kind, image_size);
+    // Only a key's own settings are compared with the defaults.
+    let defaults = if settings.is_default {
+        Vec::new()
+    } else {
+        used_settings(&*global_settings(&state).await, &ImageQuery::default(), kind, None)
+    };
+    let pairs = setting_pairs::pairs(&used, &defaults);
+    let used = UsedSettings(Arc::new((used, pairs)));
 
     let redirect = try_cdn_redirect(&state, &settings, kind, id_type_str, id_value_raw, image_size).await;
     let mut resp = match redirect {

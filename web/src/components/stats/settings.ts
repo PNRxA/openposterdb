@@ -7,6 +7,7 @@ import {
   LABEL_STYLE_LABELS,
   POSTER_FIT_LABELS,
 } from '@/lib/constants'
+import type { SettingChoice } from '@/lib/api'
 import { positionName } from '@/lib/positions'
 import { badgeStyleLabel, imageSourceLabel, languageLabel, ratingSourceLabel, sizeLabel } from './labels'
 
@@ -59,12 +60,26 @@ const SETTINGS: Record<string, SettingInfo> = {
 }
 
 /** Those that are new to this page come last, under the name of their parameter. */
-export function describeSettings<T>(settings: Record<string, T>): (SettingInfo & { key: string; usage: T })[] {
+export function describeSettings<T>(settings: Record<string, T>): (SettingInfo & { key: string; name: string; usage: T })[] {
   const known = Object.keys(SETTINGS).filter((key) => key in settings)
   const unknown = Object.keys(settings).filter((key) => !(key in SETTINGS))
   return [...known, ...unknown].map((key) => ({
     ...(SETTINGS[key] ?? { title: key, valueLabel: (value: string) => value }),
     key,
+    name: settingName(key),
     usage: settings[key]!,
   }))
 }
+
+export const settingName = (key: string) => SETTINGS[key]?.name ?? SETTINGS[key]?.title ?? key
+
+/** "Badge shape: Pill" */
+export function choiceLabel({ setting, value }: SettingChoice): string {
+  if (value === undefined) return settingName(setting)
+  const label = SETTINGS[setting]?.valueLabel(value) ?? value
+  // Only the first source of an order is known.
+  return `${settingName(setting)}: ${setting === 'ratings_order' && value ? `${label} first` : label}`
+}
+
+export const neverChosen = (chosen: string[]) =>
+  Object.keys(SETTINGS).filter((key) => !chosen.includes(key)).map(settingName)

@@ -10,4 +10,5 @@ pub mod retry;
 pub mod tmdb;
 pub mod trakt;
 pub mod usage;
+pub mod setting_pairs;
 pub mod validation;

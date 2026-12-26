@@ -22,6 +22,7 @@ use openposterdb_api::services::db::{self, ImageSize};
 use openposterdb_api::services::image_download::ImageDownloadLimits;
 use openposterdb_api::services::tmdb::TmdbClient;
 use openposterdb_api::services::trakt::TraktClient;
+use openposterdb_api::services::setting_pairs;
 use openposterdb_api::services::usage::{self, CountedClient, Outcome, Usage, UsageRange, FREE_KEY_ID};
 use openposterdb_api::{build_app, AppState, SCHEMA_SQL};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, SqlxSqliteConnector, Statement, TransactionTrait};
@@ -636,7 +637,7 @@ async fn shutdown_saves_counts_at_the_signal_and_after_the_last_request() {
 async fn endpoint_needs_an_admin_and_a_known_range() {
     let (app, _state) = common::setup_test_app().await;
     let key_token = common::setup_api_key_session(&app).await;
-    for uri in ["/api/admin/stats/usage", "/api/admin/stats/cache"] {
+    for uri in ["/api/admin/stats/usage", "/api/admin/stats/settings", "/api/admin/stats/cache"] {
         assert_eq!(get(&app, uri, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(get(&app, uri, Some(&key_token)).await.0, StatusCode::UNAUTHORIZED);
     }
@@ -819,4 +820,91 @@ async fn refused_and_content_addressed_requests_count_no_settings() {
     let address = res.headers()["location"].to_str().unwrap().to_string();
     assert_eq!(s.status(&address).await, 200);
     assert_eq!(s.report().await["settings"]["ratings_limit"]["requests"], 1);
+}
+
+// --- Settings chosen together ---
+
+async fn pairs(s: &Server, range: UsageRange) -> Value {
+    s.state.usage.flush(&s.state.db).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    serde_json::to_value(setting_pairs::report(&s.state.db, range, now).await.unwrap()).unwrap()
+}
+
+/// The choices of a list with their requests, as "setting=value" or "a + b".
+fn chosen(list: &Value) -> Vec<(String, i64)> {
+    let name = |c: &Value| match c["value"].as_str() {
+        Some(value) => format!("{}={value}", c["setting"].as_str().unwrap()),
+        None => c["setting"].as_str().unwrap().to_string(),
+    };
+    let entry = |c: &Value| if c["a"].is_object() { format!("{} + {}", name(&c["a"]), name(&c["b"])) } else { name(c) };
+    list.as_array().unwrap().iter().map(|c| (entry(c), c["requests"].as_i64().unwrap())).collect()
+}
+
+fn owned(list: &[(&str, i64)]) -> Vec<(String, i64)> {
+    list.iter().map(|&(name, n)| (name.to_string(), n)).collect()
+}
+
+#[tokio::test]
+async fn settings_in_one_url_are_counted_together() {
+    let s = server(true).await;
+    let url = |kind: &str, query: &str| format!("/{FREE}/imdb/{kind}-default/{ID}.jpg?{query}");
+    for query in ["", "badge_shape=p", "badge_shape=p&lang=de", "lang=de&badge_shape=p"] {
+        assert_eq!(s.status(&url("poster", query)).await, 302);
+    }
+    // Has no effect on logos, so it isn't chosen.
+    assert_eq!(s.status(&url("logo", "blur=true&lang=de")).await, 302);
+
+    let report = pairs(&s, UsageRange::Week).await;
+    assert_eq!((&report["requests"], &report["requests_with_choice"]), (&json!(5), &json!(4)));
+    assert_eq!(chosen(&report["settings"]), owned(&[("badge_shape", 3), ("lang", 3)]));
+    assert_eq!(chosen(&report["values"]), owned(&[("badge_shape=p", 3), ("lang=de", 3)]));
+    assert_eq!(chosen(&report["setting_pairs"]), owned(&[("badge_shape + lang", 2)]));
+    assert_eq!(chosen(&report["value_pairs"]), owned(&[("badge_shape=p + lang=de", 2)]));
+    // Of 4 posters, 3 have the shape and 2 the language. The logo adds nothing.
+    assert_eq!(report["value_pairs"][0]["expected"], 1.5);
+}
+
+#[tokio::test]
+async fn only_what_a_key_changes_is_chosen() {
+    let s = server(true).await;
+    let token = common::setup_admin(&s.app).await;
+    let (id, key) = s.create_key(&token, "Own settings").await;
+    let own = db::RenderSettings {
+        is_default: false,
+        poster_badge_shape: db::BadgeShape::Pill,
+        ratings_exclude: "rt,rta".into(),
+        backdrop_edge_inset_x: 7,
+        ..Default::default()
+    };
+    s.state.settings_cache.insert(id, Arc::new(own)).await;
+    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg")).await, 302);
+    let report = pairs(&s, UsageRange::Month).await;
+    assert_eq!(chosen(&report["settings"]), owned(&[("badge_shape", 1), ("ratings_exclude", 1)]));
+    // Not the two sources with each other.
+    let expected = [("badge_shape=p + ratings_exclude=rt", 1), ("badge_shape=p + ratings_exclude=rta", 1)];
+    assert_eq!(chosen(&report["value_pairs"]), owned(&expected));
+
+    assert_eq!(s.status(&format!("/{key}/imdb/backdrop-default/{ID}.jpg?badge_size=l")).await, 302);
+    let report = pairs(&s, UsageRange::Month).await;
+    assert!(chosen(&report["setting_pairs"]).contains(&("badge_size + edge_inset_x".into(), 1)));
+    assert!(!report["values"].to_string().contains("edge_inset"), "their values are not recorded");
+}
+
+#[tokio::test]
+async fn setting_pairs_cover_whole_days_and_expire() {
+    let (_app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&_app).await;
+    let (status, _) = get(&_app, "/api/admin/stats/settings?range=24h", Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let all = setting_pairs::pairs(&[], &[]);
+    for days in [0, 6, 7, 89, 91] {
+        state.usage.record_settings_at(NOW - days * DAY, ImageType::Poster, &[], &all);
+    }
+    state.usage.flush(&state.db).await.unwrap();
+    for (range, requests) in [(UsageRange::Week, 2), (UsageRange::Month, 3), (UsageRange::Quarter, 4)] {
+        assert_eq!(setting_pairs::report(&state.db, range, NOW).await.unwrap().requests, requests);
+    }
+    assert_eq!(usage::delete_expired(&state.db, NOW).await.unwrap(), 1);
+    assert_eq!(setting_pairs::report(&state.db, UsageRange::Quarter, NOW).await.unwrap().requests, 4);
 }

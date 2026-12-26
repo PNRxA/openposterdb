@@ -160,6 +160,32 @@ export interface RequestCounts {
 }
 
 /** `GET /api/admin/stats/usage`. */
+/** A setting, or a value of one. */
+export interface SettingChoice {
+  setting: string
+  value?: string
+}
+
+export interface SettingPair {
+  a: SettingChoice
+  b: SettingChoice
+  requests: number
+  /** How many there would be if the two had nothing to do with each other. */
+  expected: number
+}
+
+/** `GET /api/admin/stats/settings`: what requests choose together. Lists have the most used first. */
+export interface SettingPairs {
+  range: UsageRange
+  requests: number
+  /** Those that choose any setting. */
+  requests_with_choice: number
+  settings: (SettingChoice & { requests: number })[]
+  setting_pairs: SettingPair[]
+  values: (SettingChoice & { requests: number })[]
+  value_pairs: SettingPair[]
+}
+
 /** How many requests used a setting, by where its value came from and by value. */
 export interface SettingUsage {
   /** For images that the setting has an effect on: the sum of the following. */
@@ -288,6 +314,8 @@ function purgeUrl(kind: string, idType: string, idValue: string, scope: PurgeSco
 export const adminApi = {
   getStats: (): Promise<Response> => get('/api/admin/stats'),
   getCacheStats: (): Promise<Response> => get('/api/admin/stats/cache'),
+  /** By UTC day, so not for 24h. */
+  getSettingPairs: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/settings', { range })),
   getUsageStats: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/usage', { range })),
   /** Clear every cached image, and the index of which rating sources each title has if asked to. */
   purgeAll: (ratingsIndex: boolean): Promise<Response> => post(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`),

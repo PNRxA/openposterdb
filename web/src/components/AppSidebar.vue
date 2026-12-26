@@ -106,7 +106,7 @@ function handleLogout() {
           <SidebarSeparator v-if="i > 0" class="mx-2.5 my-2.25 group-data-[collapsible=icon]:mx-1.5" />
           <SidebarMenu class="gap-0.5">
             <SidebarMenuItem v-for="item in group" :key="item.to">
-              <SidebarMenuButton as-child :is-active="route.path === item.to" :tooltip="item.title">
+              <SidebarMenuButton as-child :is-active="route.path === item.to || (item.to !== '/admin' && route.path.startsWith(`${item.to}/`))" :tooltip="item.title">
                 <router-link :to="item.to" @click="onNavigate">
                   <component :is="item.icon" aria-hidden="true" />
                   <span :class="collapsed && 'sr-only'">{{ item.title }}</span>

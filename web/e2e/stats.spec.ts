@@ -102,14 +102,41 @@ test.describe('stats', () => {
     await expect(chart.getByRole('row')).toHaveCount(8)
   })
 
-  test('shows which settings requests use', async ({ page }) => {
-    await mockUsage(page)
-    await page.goto('/admin/stats')
-    const inUrl = page.getByRole('group', { name: 'Settings set in the URL' })
-    await expect(inUrl.getByRole('listitem').first()).toContainText('Badge background')
-    await expect(inUrl.getByRole('listitem').first()).toContainText('40%')
-    await expect(page.getByRole('group', { name: 'Badge background' })).toContainText('Transparent')
-  })
+  for (const width of [375, 1280]) {
+    test(`shows which settings are used together on a ${width}px screen`, async ({ page }) => {
+      await mockUsage(page)
+      const shape = { setting: 'badge_shape', value: 'p' }
+      const background = { setting: 'badge_background', value: 't' }
+      const names = ['badge_shape', 'badge_background', 'lang', 'position', 'fit', 'split', 'textless', 'badge_size', 'font_size', 'blur']
+      await page.route('**/api/admin/stats/settings?*', (route) =>
+        route.fulfill({
+          json: {
+            range: '7d',
+            requests: 500,
+            requests_with_choice: 300,
+            settings: names.map((setting) => ({ setting, requests: 100 })),
+            setting_pairs: [{ a: { setting: 'badge_background' }, b: { setting: 'badge_shape' }, requests: 80, expected: 20 }],
+            values: [{ ...shape, requests: 100 }, { ...background, requests: 100 }],
+            value_pairs: [{ a: background, b: shape, requests: 80, expected: 20 }],
+          },
+        }),
+      )
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/admin/stats')
+      await expect(page.getByTestId('settings-in-url').getByRole('listitem').first()).toContainText('Badge background')
+      await page.getByRole('link', { name: 'Show more: all settings' }).click()
+      await expect(page).toHaveURL(/\/admin\/stats\/settings$/)
+      await expect(page.getByRole('table').getByRole('cell', { name: '80%' })).toHaveCount(2)
+      await expect(page.getByRole('group', { name: 'Strongest links' })).toContainText('4×')
+
+      const partners = page.getByRole('group', { name: 'Chosen together with' })
+      await expect(partners.getByRole('listitem')).toContainText('Badge background: Transparent')
+      await partners.getByRole('combobox').click()
+      await page.getByRole('option', { name: 'Badge background: Transparent' }).click()
+      await expect(partners.getByRole('listitem')).toContainText('Badge shape: Pill')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    })
+  }
 
   test('one section can fail and recover without the other', async ({ page }) => {
     // The page retries by itself first.

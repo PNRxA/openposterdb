@@ -211,4 +211,10 @@ Image requests, renders and upstream calls over the range (default `7d`), up to 
 
 `settings` has the settings that requests with a valid key used, by the name of their query parameter. Each has the number of `requests` for images that it has an effect on, split into `from_url` (set by the query parameter), `from_api_key` (the key has its own settings) and `from_defaults`, and its `values` as `{ "value", "requests" }`, most used first. `ratings_order` only has the first source of the order. A request counts under `ratings_exclude` for each source it excludes, or for `""` if none, so those values can add up to more than `requests`. A `lang` that the web interface doesn't offer is `other`. `settings_since` is the oldest hour with counts of settings, or `null`.
 
+```
+GET /api/admin/stats/settings?range={7d|30d|90d}
+```
+
+Which settings are chosen together in one request, over the range (default `7d`) in whole UTC days. A setting is chosen if it is in the URL, or if the API key's own value differs from the global default. `requests` are those with a valid key, and `requests_with_choice` the ones that chose anything. `settings` and `values` count each choice on its own, `setting_pairs` and `value_pairs` (the 3,000 most used) the requests that chose both `a` and `b`. `expected` is how many that would be if the two were unrelated, worked out per image type: a pair with more `requests` than that goes together.
+
 Requests that a CDN answers are not counted, as they never reach the server. See [Usage history](architecture.md#usage-history) for details.

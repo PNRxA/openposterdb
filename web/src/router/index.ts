@@ -100,6 +100,12 @@ const router = createRouter({
           meta: { title: 'Stats' },
         },
         {
+          path: 'stats/settings',
+          name: 'settings-stats',
+          component: () => import('@/views/SettingsStatsView.vue'),
+          meta: { title: 'Settings in use' },
+        },
+        {
           path: 'posters',
           name: 'posters',
           component: () => import('@/views/PostersView.vue'),
