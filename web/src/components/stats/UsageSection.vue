@@ -126,7 +126,11 @@ const upstream = computed(
     })) ?? [],
 )
 
-const share = (value: number) => percent(value, data.value?.totals.requests ?? 0)
+/** Not of all requests: those to a `/c/` address, where redirects lead, never have a key. */
+const keyedRequests = computed(
+  () => data.value?.keyed_requests ?? data.value?.api_keys.reduce((sum, key) => sum + key.requests, 0) ?? 0,
+)
+const share = (value: number) => percent(value, keyedRequests.value)
 const apiKeys = computed(
   () =>
     data.value?.api_keys.map(({ id, name, requests }) => ({
@@ -203,7 +207,7 @@ const apiKeys = computed(
         />
         <BarList
           title="Requests by API key"
-          :note="`${apiKeys.length >= 20 ? 'The 20 busiest, with' : 'With'} their share of all requests. Those without a key, or with a deleted one, are not listed.`"
+          :note="`${apiKeys.length >= 20 ? 'The 20 busiest, with' : 'With'} their share of requests made with a key. Deleted keys count towards that but are not listed.`"
           :items="apiKeys"
           :limit="6"
           :other-detail="share"
