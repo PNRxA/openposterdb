@@ -690,7 +690,7 @@ async fn an_empty_history_is_all_zeros() {
             json!({
                 "external_cache_only": false, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros},
-                "upstream": [], "keyed_requests": 0, "api_keys": []
+                "upstream": [], "keyed_requests": 0, "api_keys": [], "settings_since": null, "settings": {}
             })
         );
     }
@@ -749,16 +749,17 @@ fn setting(report: &Value, name: &str) -> (Value, Value) {
 
 #[tokio::test]
 async fn settings_are_counted_by_value_and_origin() {
-    let s = server(false).await;
+    let s = server(true).await;
     let token = common::setup_admin(&s.app).await;
     let (id, key) = s.create_key(&token, "Own settings").await;
     let mut own = db::RenderSettings { is_default: false, ratings_limit: 0, ..Default::default() };
     own.poster_badge_shape = db::BadgeShape::Pill;
     s.state.settings_cache.insert(id, Arc::new(own)).await;
 
-    assert_eq!(s.status(&poster(FREE, ID)).await, 200);
-    assert_eq!(s.status(&format!("{}&badge_shape=p&imageSize=large&lang=zz", poster(FREE, ID))).await, 200);
-    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg?badge_size=xl")).await, 200);
+    // Redirects, so that nothing is asked for artwork in these languages and sizes.
+    assert_eq!(s.status(&poster(FREE, ID)).await, 302);
+    assert_eq!(s.status(&format!("{}&badge_shape=p&imageSize=large&lang=zz", poster(FREE, ID))).await, 302);
+    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg?badge_size=xl")).await, 302);
 
     let report = s.report().await;
     assert_eq!(setting(&report, "badge_shape"), (json!([1, 1, 1]), json!([["p", 2], ["r", 1]])));
