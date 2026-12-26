@@ -389,12 +389,6 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
         })
         .collect::<Result<_, AppError>>()?;
 
-    let sql = "SELECT COALESCE(SUM(requests), 0) AS requests FROM usage_api_keys WHERE hour >= ? AND hour < ?";
-    let keyed_requests = match db.query_one(sql_with(sql, [start.into(), end.into()])).await? {
-        Some(row) => row.try_get("", "requests")?,
-        None => 0,
-    };
-
     // Leaves out keys that were deleted: their names are gone.
     let sql = "SELECT u.id, COALESCE(k.name, 'Free key') AS name, u.requests FROM \
                (SELECT api_key_id AS id, SUM(requests) AS requests FROM usage_api_keys \
@@ -413,6 +407,13 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
             })
         })
         .collect::<Result<_, AppError>>()?;
+
+    // Read after the keys, so that counts saved in between can't make a share exceed 100%.
+    let sql = "SELECT COALESCE(SUM(requests), 0) AS requests FROM usage_api_keys WHERE hour >= ? AND hour < ?";
+    let keyed_requests = match db.query_one(sql_with(sql, [start.into(), end.into()])).await? {
+        Some(row) => row.try_get("", "requests")?,
+        None => 0,
+    };
 
     let sql = "SELECT MIN(hour) AS hour FROM (SELECT MIN(hour) AS hour FROM usage_images \
                UNION ALL SELECT MIN(hour) FROM usage_upstream)";

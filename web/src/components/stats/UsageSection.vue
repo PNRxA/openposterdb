@@ -211,7 +211,7 @@ const apiKeys = computed(
           :items="apiKeys"
           :limit="6"
           :other-detail="share"
-          empty-text="No requests with a key in this period."
+          :empty-text="keyedRequests ? 'Only deleted keys were used in this period.' : 'No requests with a key in this period.'"
         />
       </div>
     </div>

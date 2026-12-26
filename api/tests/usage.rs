@@ -705,7 +705,7 @@ async fn a_report_covers_its_range_only() {
     record(NOW, ImageType::Poster, Outcome::BackgroundRender);
     record(hour - 23 * HOUR, ImageType::Logo, Outcome::Redirect);
     record(hour - 23 * HOUR - 1, ImageType::Logo, Outcome::ServerError);
-    record(today - 6 * DAY, ImageType::Episode, Outcome::Render);
+    state.usage.record_at(today - 6 * DAY, ImageType::Episode, Outcome::Render, Some(1));
     record(today - 6 * DAY - 1, ImageType::Episode, Outcome::ClientError);
     for id in 1..=25 {
         state.usage.record_at(hour, ImageType::Poster, Outcome::Hit, Some(id));
@@ -728,6 +728,7 @@ async fn a_report_covers_its_range_only() {
     assert_eq!((week.totals.requests, week.totals.server_errors, week.totals.client_errors), (29, 1, 0));
     assert_eq!((week.buckets[0].start, week.buckets[0].counts.renders), (today - 6 * DAY, 1));
     assert_eq!(week.by_kind["episode"].requests, 1);
+    assert_eq!(week.keyed_requests, 26);
     let sum: i64 = week.buckets.iter().map(|b| b.counts.requests).sum();
     assert_eq!(sum, week.totals.requests);
 

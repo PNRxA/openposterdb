@@ -189,6 +189,15 @@ describe('StatsView', () => {
       expect(items('Requests by API key')).toEqual(['Free key 30 75%', 'Plex 10 25%'])
     })
 
+    it.each([
+      [3, 'Only deleted keys were used in this period.'],
+      [0, 'No requests with a key in this period.'],
+    ])('says why no API keys are listed after %i requests with a key', async (keyed_requests, text) => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { keyed_requests, api_keys: [] })))
+      await mountView()
+      expect(panel('Requests by API key').text()).toContain(text)
+    })
+
     it('reads a chart with the arrow keys', async () => {
       await mountView()
       const chart = panel('Requests over time')
