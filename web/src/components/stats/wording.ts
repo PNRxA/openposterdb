@@ -14,6 +14,7 @@ export interface StatsWording {
   lastTitle: string
   lastNote: string
   lastEmpty: string
+  updatedEmpty: string
   variantsNote: string
   noImagesTitle: string
   noImagesText: string
@@ -31,6 +32,7 @@ const WITH_FILES: StatsWording = {
   lastTitle: 'Last rendered',
   lastNote: 'Images still in the cache, by UTC day. Not a count of all renders.',
   lastEmpty: 'No cached image was rendered in the last 30 days.',
+  updatedEmpty: 'No cached image was rendered again in the last 30 days.',
   variantsNote: 'Cached images per title',
   noImagesTitle: 'No images cached yet.',
   noImagesText: 'They are counted here once they have been requested.',
@@ -49,6 +51,7 @@ const EXTERNAL_CACHE_ONLY: StatsWording = {
   lastTitle: 'Last rendered',
   lastNote: 'Images on record, by UTC day. Not a count of all renders.',
   lastEmpty: 'No image on record was rendered in the last 30 days.',
+  updatedEmpty: 'No image on record was rendered again in the last 30 days.',
   variantsNote: 'Images on record per title',
   noImagesTitle: 'No images on record yet.',
   noImagesText: 'They are counted here once this server has made them.',

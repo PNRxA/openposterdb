@@ -31,6 +31,8 @@ pub struct DailyImages {
     pub date: String,
     pub first_cached: u64,
     pub last_rendered: u64,
+    /// Those of `last_rendered` that weren't new: they replaced an earlier render.
+    pub updated: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,15 +100,16 @@ pub async fn compute(db: &impl ConnectionTrait, now: i64) -> Result<CacheStats, 
     for kind in ImageType::ALL {
         count_images(db, kind, &mut images).await?;
     }
-    let ImageCounts { by_kind, last_rendered, id_type, image_size, language, badge_style, image_source, unparsed, .. } =
+    let ImageCounts { by_kind, last_rendered, updated, id_type, image_size, language, badge_style, image_source, unparsed, .. } =
         images;
 
     let mut daily = Vec::with_capacity(DAILY_DAYS);
-    for (start, last_rendered) in (first_day..).step_by(DAY as usize).zip(last_rendered) {
+    for ((start, last_rendered), updated) in (first_day..).step_by(DAY as usize).zip(last_rendered).zip(updated) {
         daily.push(DailyImages {
             date: chrono::DateTime::from_timestamp(start, 0).unwrap_or_default().format("%Y-%m-%d").to_string(),
             first_cached: count_created(db, start).await?,
             last_rendered,
+            updated,
         });
     }
 
@@ -164,6 +167,7 @@ struct ImageCounts {
     first_day: i64,
     by_kind: BTreeMap<&'static str, u64>,
     last_rendered: [u64; DAILY_DAYS],
+    updated: [u64; DAILY_DAYS],
     id_type: Tally,
     image_size: Tally,
     language: Tally,
@@ -182,6 +186,7 @@ impl ImageCounts {
             first_day,
             by_kind: ImageType::ALL.into_iter().map(|kind| (kind.label(), 0)).collect(),
             last_rendered: [0; DAILY_DAYS],
+            updated: [0; DAILY_DAYS],
             id_type: Tally::new(),
             image_size: Tally::new(),
             language: Tally::new(),
@@ -192,12 +197,13 @@ impl ImageCounts {
         }
     }
 
-    fn add(&mut self, kind: ImageType, cache_key: &str, updated_at: i64) {
+    fn add(&mut self, kind: ImageType, cache_key: &str, updated_at: i64, is_update: bool) {
         *self.by_kind.entry(kind.label()).or_default() += 1;
         if let Ok(day) = usize::try_from((updated_at - self.first_day).div_euclid(DAY))
-            && let Some(count) = self.last_rendered.get_mut(day)
+            && day < DAILY_DAYS
         {
-            *count += 1;
+            self.last_rendered[day] += 1;
+            self.updated[day] += u64::from(is_update);
         }
         let (id_type, cache_value) = cache_key.split_once('/').unwrap_or(("", cache_key));
         add(&mut self.id_type, id_type, 1);
@@ -236,23 +242,33 @@ impl ImageCounts {
 /// Go through all images of a kind, last rendered first. An image that is rendered
 /// again meanwhile moves to the front, so none is counted twice.
 async fn count_images(db: &impl ConnectionTrait, kind: ImageType, counts: &mut ImageCounts) -> Result<(), AppError> {
+    // `created_at` is not in the index that the rows are read through. `CASE` has SQLite
+    // look it up only for images rendered on one of the days that are counted.
+    let columns = "updated_at, cache_key, CASE WHEN updated_at >= ? THEN updated_at > created_at ELSE 0 END AS is_update";
+    let same_second = format!(
+        "SELECT {columns} FROM image_meta WHERE image_type = ? AND updated_at = ? AND cache_key > ? \
+         ORDER BY cache_key LIMIT ?"
+    );
+    let older = format!(
+        "SELECT {columns} FROM image_meta WHERE image_type = ? AND updated_at < ? \
+         ORDER BY updated_at DESC, cache_key LIMIT ?"
+    );
+    let first_day = counts.first_day;
     let mut last = (i64::MAX, String::new());
     loop {
         // The rest of the images from the same second, then older ones. Two queries,
         // as one for both would go over all images from that second again.
         let mut rows = query(
             db,
-            "SELECT updated_at, cache_key FROM image_meta WHERE image_type = ? AND updated_at = ? AND cache_key > ? \
-             ORDER BY cache_key LIMIT ?",
-            [kind.db_value().into(), last.0.into(), last.1.clone().into(), PAGE_ROWS.into()],
+            &same_second,
+            [first_day.into(), kind.db_value().into(), last.0.into(), last.1.clone().into(), PAGE_ROWS.into()],
         )
         .await?;
         if rows.is_empty() {
             rows = query(
                 db,
-                "SELECT updated_at, cache_key FROM image_meta WHERE image_type = ? AND updated_at < ? \
-                 ORDER BY updated_at DESC, cache_key LIMIT ?",
-                [kind.db_value().into(), last.0.into(), PAGE_ROWS.into()],
+                &older,
+                [first_day.into(), kind.db_value().into(), last.0.into(), PAGE_ROWS.into()],
             )
             .await?;
         }
@@ -262,7 +278,7 @@ async fn count_images(db: &impl ConnectionTrait, kind: ImageType, counts: &mut I
         }
         for row in rows {
             last = (row.try_get("", "updated_at")?, row.try_get("", "cache_key")?);
-            counts.add(kind, &last.1, last.0);
+            counts.add(kind, &last.1, last.0, row.try_get::<i64>("", "is_update")? != 0);
         }
     }
 }

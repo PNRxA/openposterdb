@@ -302,5 +302,5 @@ The figures about the cache are worked out from `image_meta` and `available_rati
 With `EXTERNAL_CACHE_ONLY`, `image_meta` lists the images that the server has made, not what the CDN still has, and hits are only those from the server's memory. The **Stats** page words its figures accordingly.
 
 - Settings are read from the [cache keys](#cache-key-format). Keys from older versions that don't record all settings only count by ID type
-- The number of images per day covers the images that are still cached, by when they were first cached and last rendered
+- The number of images per day covers the images that are still cached, by when they were first cached and last rendered. Those last rendered after they were first cached also count as updated. Each image counts once, on the day of its latest render, however often it was updated
 - Decades and rating sources come from `available_ratings`, which has a row per title and ID form. A title requested by both its IMDb and its TMDB ID counts twice, and one only ever rendered without ratings doesn't count

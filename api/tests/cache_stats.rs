@@ -49,7 +49,7 @@ async fn an_empty_cache_is_all_zeros() {
     let mut stats = stats(&state.db).await;
     let daily = stats.as_object_mut().unwrap().remove("daily").unwrap();
     assert_eq!(daily.as_array().unwrap().len(), 30);
-    assert_eq!(daily[0], json!({"date": "2026-11-25", "first_cached": 0, "last_rendered": 0}));
+    assert_eq!(daily[0], json!({"date": "2026-11-25", "first_cached": 0, "last_rendered": 0, "updated": 0}));
     assert_eq!(daily[29]["date"], "2026-12-24");
     assert_eq!(
         stats,
@@ -105,9 +105,30 @@ async fn images_are_broken_down_by_what_their_keys_say() {
             {"id_type": "tvdb", "id_value": "7", "variants": 1}
         ])
     );
-    let day = |i: usize| (stats["daily"][i]["first_cached"].as_i64().unwrap(), stats["daily"][i]["last_rendered"].as_i64().unwrap());
-    assert_eq!([day(29), day(28), day(0)], [(1, 2), (1, 1), (1, 0)]);
-    assert_eq!((1..28).map(day).max(), Some((0, 0)));
+    let day = |i: usize| ["first_cached", "last_rendered", "updated"].map(|field| stats["daily"][i][field].as_i64().unwrap());
+    assert_eq!([day(29), day(28), day(0)], [[1, 2, 2], [1, 1, 1], [1, 0, 0]]);
+    assert_eq!((1..28).map(day).max(), Some([0, 0, 0]));
+}
+
+#[tokio::test]
+async fn only_images_rendered_again_count_as_updated() {
+    use ImageType::*;
+    let (_app, state) = common::setup_test_app().await;
+    let first = TODAY - 29 * DAY;
+    for (id, kind, created_at, updated_at) in [
+        ("new", Poster, NOW, NOW),
+        ("same-day", Poster, TODAY, NOW),
+        ("older", Logo, first - DAY, NOW),
+        ("new-on-first-day", Poster, first, first),
+        ("updated-on-first-day", Poster, first - 1, first),
+        ("too-long-ago", Poster, first - DAY, first - 1),
+    ] {
+        insert(&state.db, &format!("imdb/{id}@i"), kind, created_at, updated_at).await;
+    }
+    let stats = stats(&state.db).await;
+    let day = |i: usize| ["last_rendered", "updated"].map(|field| stats["daily"][i][field].as_i64().unwrap());
+    assert_eq!([day(29), day(0)], [[3, 2], [2, 1]]);
+    assert_eq!((1..29).map(day).max(), Some([0, 0]));
 }
 
 /// More rows than a page holds, with many written in the same second.
