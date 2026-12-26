@@ -50,16 +50,18 @@ const CALL_COLUMNS: [&str; 2] = ["calls", "errors"];
 /// Where the value of a setting came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingOrigin {
-    /// A query parameter of the request.
+    /// A query parameter of the request, and it differs from the server's default.
     Url,
-    /// The API key's own settings.
+    /// A query parameter that sets what is the default anyway.
+    UrlDefault,
+    /// The API key's own settings, if it differs from the default. A key saves all
+    /// settings at once, so most are the same.
     ApiKey,
-    /// The global defaults, or a default that can't be changed.
     Defaults,
 }
 
 /// Columns of `usage_settings`, in the order of [`SettingOrigin`].
-const ORIGIN_COLUMNS: [&str; 3] = ["from_url", "from_api_key", "from_defaults"];
+const ORIGIN_COLUMNS: [&str; 4] = ["url_changed", "url_default", "from_api_key", "from_defaults"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingValue {
@@ -433,9 +435,12 @@ pub struct SettingValueUsage {
 
 #[derive(Debug, Default, Serialize)]
 pub struct SettingUsage {
-    /// Requests for images that this setting has an effect on: the sum of the following.
+    /// Requests for images that this setting has an effect on: the sum of `from_url`,
+    /// `from_api_key` and `from_defaults`.
     pub requests: i64,
     pub from_url: i64,
+    /// Those of `from_url` that differ from the default.
+    pub url_changed: i64,
     pub from_api_key: i64,
     pub from_defaults: i64,
     /// Most used first.
@@ -569,8 +574,12 @@ async fn settings_report(
     for row in db.query_all(sql_with(&sql, [start.into(), end.into()])).await? {
         let setting: String = row.try_get("", "setting")?;
         let value: String = row.try_get("", "value")?;
-        let [from_url, from_api_key, from_defaults] = ORIGIN_COLUMNS.map(|c| row.try_get::<i64>("", c));
-        let (from_url, from_api_key, from_defaults) = (from_url?, from_api_key?, from_defaults?);
+        let mut counts = [0; ORIGIN_COLUMNS.len()];
+        for (count, column) in counts.iter_mut().zip(ORIGIN_COLUMNS) {
+            *count = row.try_get("", column)?;
+        }
+        let [url_changed, url_default, from_api_key, from_defaults] = counts;
+        let from_url = url_changed + url_default;
         let requests = from_url + from_api_key + from_defaults;
 
         let is_source = setting == RATINGS_EXCLUDE && !value.is_empty() && value != ANY_SOURCE;
@@ -578,6 +587,7 @@ async fn settings_report(
         if !is_source {
             usage.requests += requests;
             usage.from_url += from_url;
+            usage.url_changed += url_changed;
             usage.from_api_key += from_api_key;
             usage.from_defaults += from_defaults;
         }

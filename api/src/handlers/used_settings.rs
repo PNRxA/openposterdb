@@ -5,26 +5,85 @@ use crate::cache::ImageType;
 use crate::handlers::image::ImageQuery;
 use crate::services::db::{BadgeAppearance, ImageSize, RenderSettings};
 use crate::services::lang::known_language;
-use crate::services::ratings::RatingSource;
+use crate::services::ratings::{normalize_sources, RatingSource};
 use crate::services::usage::{SettingOrigin, SettingValue, UsedSetting, ANY_SOURCE, RATINGS_EXCLUDE};
 
 /// The settings that have an effect on images of this kind. `settings` are those with
-/// the overrides of `query` applied.
-///
-/// Visitors choose the values, so each has to come from a small set: they are counted
-/// in rows of their own.
+/// the overrides of `query` applied, and `global` the server's defaults.
 pub fn used_settings(
     settings: &RenderSettings,
+    global: &RenderSettings,
     query: &ImageQuery,
     kind: ImageType,
     image_size: Option<ImageSize>,
 ) -> Vec<UsedSetting> {
-    let s = settings;
-    let saved = if s.is_default { SettingOrigin::Defaults } else { SettingOrigin::ApiKey };
-    let mut used = Vec::with_capacity(24);
-    let mut add = |setting: &'static str, value: SettingValue, in_url: bool| {
-        used.push(UsedSetting { setting, value, origin: if in_url { SettingOrigin::Url } else { saved } });
+    let values = setting_values(settings, kind);
+    let defaults = setting_values(global, kind);
+    let of = |list: &[(&'static str, SettingValue)], setting: &str| -> Vec<SettingValue> {
+        list.iter().filter(|(name, _)| *name == setting).map(|&(_, value)| value).collect()
     };
+    let mut used: Vec<UsedSetting> = values
+        .iter()
+        .map(|&(setting, value)| {
+            let changed = match setting {
+                // Their values here only tell a part.
+                "lang" => !settings.lang.eq_ignore_ascii_case(&global.lang),
+                "ratings_order" => {
+                    normalize_sources(&settings.ratings_order) != normalize_sources(&global.ratings_order)
+                }
+                _ => of(&values, setting) != of(&defaults, setting),
+            };
+            let origin = match (in_url(query, setting), changed) {
+                (true, true) => SettingOrigin::Url,
+                (true, false) => SettingOrigin::UrlDefault,
+                (false, true) if !settings.is_default => SettingOrigin::ApiKey,
+                (false, _) => SettingOrigin::Defaults,
+            };
+            UsedSetting { setting, value, origin }
+        })
+        .collect();
+
+    // Not a saved setting.
+    let origin = match image_size {
+        None => SettingOrigin::Defaults,
+        Some(ImageSize::Medium) => SettingOrigin::UrlDefault,
+        Some(_) => SettingOrigin::Url,
+    };
+    let value = image_size.unwrap_or(ImageSize::Medium).query_str().into();
+    used.push(UsedSetting { setting: "imageSize", value, origin });
+    used
+}
+
+fn in_url(query: &ImageQuery, setting: &str) -> bool {
+    match setting {
+        "ratings_limit" => query.ratings_limit.is_some(),
+        "badge_style" => query.badge_style.is_some(),
+        "label_style" => query.label_style.is_some(),
+        "badge_size" => query.badge_size.is_some(),
+        "badge_shape" => query.badge_shape.is_some(),
+        "badge_background" => query.badge_background.is_some(),
+        "font_size" => query.font_size.is_some(),
+        "ratings_order" => query.ratings_order.is_some(),
+        RATINGS_EXCLUDE => query.ratings_exclude.is_some(),
+        "position" => query.position.is_some(),
+        "badge_direction" => query.badge_direction.is_some(),
+        "image_source" => query.image_source.is_some(),
+        "lang" => query.lang.is_some(),
+        "textless" => query.textless.is_some(),
+        "split" => query.split.is_some(),
+        "fit" => query.fit.is_some(),
+        "edge_inset_x" => query.edge_inset_x.is_some(),
+        "edge_inset_y" => query.edge_inset_y.is_some(),
+        "blur" => query.blur.is_some(),
+        _ => false,
+    }
+}
+
+/// Visitors choose the values, so each has to come from a small set: they are counted
+/// in rows of their own.
+fn setting_values(s: &RenderSettings, kind: ImageType) -> Vec<(&'static str, SettingValue)> {
+    let mut all = Vec::with_capacity(24);
+    let mut add = |setting: &'static str, value: SettingValue| all.push((setting, value));
     let flag = |on: bool| SettingValue::Code(if on { "true" } else { "false" });
 
     let (limit, style, label, size, BadgeAppearance { shape, background, font_size }) = match kind {
@@ -49,22 +108,23 @@ pub fn used_settings(
             s.episode_appearance(),
         ),
     };
-    add("ratings_limit", SettingValue::Number(limit), query.ratings_limit.is_some());
-    add("badge_style", style.as_str().into(), query.badge_style.is_some());
-    add("label_style", label.as_str().into(), query.label_style.is_some());
-    add("badge_size", size.as_str().into(), query.badge_size.is_some());
-    add("badge_shape", shape.as_str().into(), query.badge_shape.is_some());
-    add("badge_background", background.as_str().into(), query.badge_background.is_some());
-    add("font_size", font_size.as_str().into(), query.font_size.is_some());
+    add("ratings_limit", SettingValue::Number(limit));
+    add("badge_style", style.as_str().into());
+    add("label_style", label.as_str().into());
+    add("badge_size", size.as_str().into());
+    add("badge_shape", shape.as_str().into());
+    add("badge_background", background.as_str().into());
+    add("font_size", font_size.as_str().into());
 
     // There are too many orders to count each: only what comes first.
     let mut order = sources(&s.ratings_order);
-    add("ratings_order", order.next().unwrap_or_default().into(), query.ratings_order.is_some());
-    let mut excluded = sources(&s.ratings_exclude).peekable();
-    let any = if excluded.peek().is_some() { ANY_SOURCE } else { "" };
-    add(RATINGS_EXCLUDE, any.into(), query.ratings_exclude.is_some());
+    add("ratings_order", order.next().unwrap_or_default().into());
+    // In a fixed order, so that equal lists have equal values.
+    let excluded = |source: &&RatingSource| sources(&s.ratings_exclude).any(|key| key == source.key());
+    let mut excluded = RatingSource::ALL.iter().filter(excluded).peekable();
+    add(RATINGS_EXCLUDE, if excluded.peek().is_some() { ANY_SOURCE } else { "" }.into());
     for source in excluded {
-        add(RATINGS_EXCLUDE, source.into(), query.ratings_exclude.is_some());
+        add(RATINGS_EXCLUDE, source.key().into());
     }
 
     let position = match kind {
@@ -74,36 +134,32 @@ pub fn used_settings(
         ImageType::Episode => Some((s.episode_position, s.episode_badge_direction)),
     };
     if let Some((position, direction)) = position {
-        add("position", position.as_str().into(), query.position.is_some());
-        add("badge_direction", direction.as_str().into(), query.badge_direction.is_some());
+        add("position", position.as_str().into());
+        add("badge_direction", direction.as_str().into());
     }
 
     // Episode stills only come from TMDB, and only posters and logos have a language.
     if kind != ImageType::Episode {
-        add("image_source", s.image_source.as_str().into(), query.image_source.is_some());
+        add("image_source", s.image_source.as_str().into());
     }
     if matches!(kind, ImageType::Poster | ImageType::Logo) {
-        add("lang", known_language(&s.lang).unwrap_or("other").into(), query.lang.is_some());
+        add("lang", known_language(&s.lang).unwrap_or("other").into());
     }
     match kind {
         ImageType::Poster => {
-            add("textless", flag(s.textless), query.textless.is_some());
-            add("split", flag(s.poster_badge_split), query.split.is_some());
-            add("fit", s.poster_fit.as_str().into(), query.fit.is_some());
+            add("textless", flag(s.textless));
+            add("split", flag(s.poster_badge_split));
+            add("fit", s.poster_fit.as_str().into());
         }
         ImageType::Backdrop => {
-            add("edge_inset_x", SettingValue::Number(s.backdrop_edge_inset_x), query.edge_inset_x.is_some());
-            add("edge_inset_y", SettingValue::Number(s.backdrop_edge_inset_y), query.edge_inset_y.is_some());
+            add("edge_inset_x", SettingValue::Number(s.backdrop_edge_inset_x));
+            add("edge_inset_y", SettingValue::Number(s.backdrop_edge_inset_y));
         }
-        ImageType::Episode => add("blur", flag(s.episode_blur), query.blur.is_some()),
+        ImageType::Episode => add("blur", flag(s.episode_blur)),
         ImageType::Logo => {}
     }
 
-    // Not a saved setting.
-    let origin = if image_size.is_some() { SettingOrigin::Url } else { SettingOrigin::Defaults };
-    let value = image_size.unwrap_or(ImageSize::Medium).query_str().into();
-    used.push(UsedSetting { setting: "imageSize", value, origin });
-    used
+    all
 }
 
 fn sources(list: &str) -> impl Iterator<Item = &'static str> + '_ {

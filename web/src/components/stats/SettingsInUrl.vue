@@ -2,10 +2,9 @@
 import { computed } from 'vue'
 import type { SettingUsage } from '@/lib/api'
 import BarList from './BarList.vue'
-import { percent } from './format'
 import { describeSettings } from './settings'
 
-/** Which settings requests have in their URL, most used first. */
+/** Which settings requests have in their URL. The URL builder always adds some, so what counts is a changed value. */
 const props = defineProps<{
   settings: Record<string, SettingUsage>
   /** Show no more than this many. */
@@ -18,10 +17,11 @@ const items = computed(() =>
     .map(({ key, name, usage }) => ({
       key,
       label: name,
-      value: usage.from_url,
-      detail: percent(usage.from_url, usage.requests),
+      value: usage.url_changed,
+      detail: `of ${usage.from_url.toLocaleString()}`,
+      inUrl: usage.from_url,
     }))
-    .sort((a, b) => b.value - a.value)
+    .sort((a, b) => b.value - a.value || b.inUrl - a.inUrl)
     .slice(0, props.top),
 )
 </script>
@@ -29,7 +29,7 @@ const items = computed(() =>
 <template>
   <BarList
     title="Settings set in the URL"
-    note="Requests with the query parameter, and their share of requests that the setting applies to"
+    note="Requests whose URL changes the setting from the default, out of all that have its parameter. The URL builder always adds five of them."
     :items="items"
     empty-text="No request set any in this period."
   />

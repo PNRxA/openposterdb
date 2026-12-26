@@ -11,18 +11,18 @@ const props = defineProps<{ settings: Record<string, SettingUsage> }>()
 function origins({ requests, from_url, from_api_key }: SettingUsage) {
   const parts = [
     from_url && `${percent(from_url, requests)} set in the URL`,
-    from_api_key && `${percent(from_api_key, requests)} by the API key`,
+    from_api_key && `${percent(from_api_key, requests)} changed by the API key`,
   ].filter(Boolean)
   return parts.length ? parts.join(', ') : 'Always the default'
 }
 
 const lists = computed(() =>
-  describeSettings(props.settings).map(({ key, title, images, valueLabel, usage }) => {
+  describeSettings(props.settings).map(({ key, title, images, note, valueLabel, usage }) => {
     const share = (value: number) => percent(value, usage.requests)
     return {
       key,
       title,
-      note: [images, origins(usage)].filter(Boolean).join('. '),
+      note: [images, origins(usage), note].filter(Boolean).join('. '),
       items: usage.values.map(({ value, requests }) => ({
         key: value,
         label: valueLabel(value),

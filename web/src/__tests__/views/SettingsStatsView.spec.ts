@@ -15,12 +15,15 @@ const ok = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) })
 const setting = (from_url: number, from_api_key: number, from_defaults: number, values: [string, number][]): SettingUsage => ({
   requests: from_url + from_api_key + from_defaults,
   from_url,
+  url_changed: Math.floor(from_url / 2),
   from_api_key,
   from_defaults,
   values: values.map(([value, requests]) => ({ value, requests })),
 })
 const SETTINGS = {
   badge_shape: setting(0, 0, 200, [['r', 200]]),
+  blur: setting(0, 0, 0, []),
+  font_size: setting(0, 0, 200, [['m', 200]]),
   brand_new: setting(1, 0, 199, [['x', 200]]),
   lang: setting(50, 20, 30, [['en', 60], ['other', 40]]),
   ratings_exclude: setting(120, 0, 80, [['rt', 110], ['rta', 100], ['', 80], ['mc', 70], ['lb', 60], ['mal', 50]]),
@@ -45,15 +48,15 @@ const pairs = (changes: Partial<SettingPairs> = {}): SettingPairs => ({
     { setting: 'ratings_order', requests: 100 },
   ],
   setting_pairs: [
-    { a: { setting: 'badge_shape' }, b: { setting: 'lang' }, requests: 100, expected: 80 },
-    { a: { setting: 'lang' }, b: { setting: 'ratings_order' }, requests: 1, expected: 20 },
+    { a: { setting: 'badge_shape' }, b: { setting: 'lang' }, requests: 100, a_requests: 200, b_requests: 300, expected: 80 },
+    { a: { setting: 'lang' }, b: { setting: 'ratings_order' }, requests: 299, a_requests: 300, b_requests: 100_000, expected: 20 },
   ],
   values: [{ ...PILL, requests: 400 }, { ...GERMAN, requests: 200 }, { ...IMDB, requests: 100 }],
   value_pairs: [
-    { a: PILL, b: GERMAN, requests: 100, expected: 80 },
-    { a: GERMAN, b: IMDB, requests: 60, expected: 20 },
+    { a: PILL, b: GERMAN, requests: 100, a_requests: 400, b_requests: 200, expected: 80 },
+    { a: GERMAN, b: IMDB, requests: 60, a_requests: 120, b_requests: 100, expected: 20 },
     // Too few to call it a link.
-    { a: PILL, b: IMDB, requests: 5, expected: 0.1 },
+    { a: PILL, b: IMDB, requests: 5, a_requests: 400, b_requests: 100, expected: 0.1 },
   ],
   ...changes,
 })
@@ -85,9 +88,9 @@ describe('SettingsStatsView', () => {
 
   it('lists the values of each setting and where they came from', async () => {
     await mountView()
-    expect(items('Settings set in the URL')).toEqual(['Excluded ratings 120 60%', 'Language 50 50%', 'brand_new 1 0.5%'])
+    expect(items('Settings set in the URL')).toEqual(['Excluded ratings 60 of 120', 'Language 25 of 50', 'brand_new 0 of 1'])
     expect(items('Language')).toEqual(['English 60 60%', 'Unlisted languages 40 40%'])
-    expect(panel('Language').text()).toContain('Posters and logos. 50% set in the URL, 20% by the API key')
+    expect(panel('Language').text()).toContain('Posters and logos. 50% set in the URL, 20% changed by the API key')
     expect(panel('Badge shape').text()).toContain('Always the default')
     expect(items('brand_new')).toEqual(['x 200 100%'])
     // They don't add up, so the rest isn't summed up.
@@ -99,11 +102,11 @@ describe('SettingsStatsView', () => {
     const rows = wrapper.findAll('[data-testid="matrix"] tbody tr')
     const text = rows.map((row) => row.findAll('td').map((td) => td.text()))
     expect(text).toEqual([
-      ['Same setting', '25%', '0%'],
-      ['33%', 'Same setting', '<1%'],
-      ['0%', '1%', 'Same setting'],
+      ['Same setting', '50%', 'Not applicable–'],
+      ['33%', 'Same setting', '>99%'],
+      ['Not applicable–', '<1%', 'Same setting'],
     ])
-    expect(rows[0]!.findAll('td')[1]!.attributes('title')).toBe('100 of 400 requests with Badge shape also set Language')
+    expect(rows[0]!.findAll('td')[1]!.attributes('title')).toBe('100 of 200 requests that change Badge shape also change Language')
   })
 
   it('compares pairs with chance', async () => {
@@ -120,11 +123,24 @@ describe('SettingsStatsView', () => {
     expect(items('Chosen together with')).toEqual(['Language: German 60 60% · 3×', 'Badge shape: Pill 5 5% · 50×'])
   })
 
-  it('names the settings that nobody chooses', async () => {
+  it('does not claim what it cannot know', async () => {
+    mockAdminApi.getSettingPairs.mockResolvedValue(ok(pairs({ value_pairs: [] })))
+    await mountView()
+    expect(panel('Chosen together with').text()).toContain('Edge insets are not included.')
+    wrapper.unmount()
+    const rare = { a: PILL, b: GERMAN, requests: 1, a_requests: 400, b_requests: 200, expected: 80 }
+    mockAdminApi.getSettingPairs.mockResolvedValue(ok(pairs({ value_pairs: [rare] })))
+    await mountView()
+    expect(items('Most common pairs')[0]).toContain('<0.1×')
+  })
+
+  it('names the settings that nobody changes', async () => {
     await mountView()
     const unused = wrapper.get('[data-testid="unused"]').text()
     expect(unused).toContain('Font size')
     expect(unused).not.toContain('Language')
+    // No request was for an image that it applies to.
+    expect(unused).not.toContain('Spoiler blur')
   })
 
   it('says how much is known', async () => {
@@ -139,7 +155,7 @@ describe('SettingsStatsView', () => {
     )
     await mountView()
     expect(wrapper.text()).toMatch(/Settings are counted since Wed.*23/)
-    expect(wrapper.text()).toContain('Fewer than two settings were chosen in this period.')
+    expect(wrapper.text()).toContain('Fewer than two settings were changed in this period.')
     wrapper.unmount()
 
     mockAdminApi.getSettingPairs.mockResolvedValue(ok(pairs({ requests: 0 })))

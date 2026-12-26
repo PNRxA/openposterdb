@@ -14,8 +14,8 @@ import SettingMatrix from '@/components/stats/SettingMatrix.vue'
 import SettingsInUrl from '@/components/stats/SettingsInUrl.vue'
 import SettingValues from '@/components/stats/SettingValues.vue'
 import StaleNotice from '@/components/stats/StaleNotice.vue'
-import { neverChosen } from '@/components/stats/settings'
-import { RANGE_OPTIONS, useUsageStats } from '@/components/stats/useUsageStats'
+import { neverChanged } from '@/components/stats/settings'
+import { lateStart, RANGE_OPTIONS, useUsageStats } from '@/components/stats/useUsageStats'
 import { adminApi, type SettingPairs, type UsageRange } from '@/lib/api'
 import { useRangeInUrl } from '@/lib/useRangeInUrl'
 
@@ -33,6 +33,8 @@ const pairs = useQuery<SettingPairs>({
     return res.json()
   },
   placeholderData: keepPreviousData,
+  // The first counts are about a minute away.
+  refetchInterval: (query) => (query.state.data?.requests === 0 ? 30_000 : false),
 })
 const settings = computed(() => usage.data.value?.settings)
 const stats = computed(() => pairs.data.value)
@@ -47,10 +49,10 @@ function refresh() {
 }
 
 const since = computed(() => {
-  const { settings_since: start, buckets: [first] = [], bucket_secs = 0 } = usage.data.value ?? {}
-  return start && first && start >= first.start + bucket_secs ? longDay(new Date(start * 1000)) : ''
+  const start = usage.data.value && lateStart(usage.data.value, usage.data.value.settings_since)
+  return start ? longDay(start) : ''
 })
-const unused = computed(() => (stats.value ? neverChosen(stats.value.settings.map((s) => s.setting)) : []))
+const unused = computed(() => neverChanged(settings.value ?? {}, stats.value?.settings.map((s) => s.setting) ?? []))
 </script>
 
 <template>
@@ -80,18 +82,21 @@ const unused = computed(() => (stats.value ? neverChosen(stats.value.settings.ma
         <p class="max-w-[75ch] text-sm text-pretty text-muted-foreground" data-testid="settings-note">
           <template v-if="since">Settings are counted since {{ since }}. </template>
           {{ percent(stats.requests_with_choice, stats.requests) }} of {{ stats.requests.toLocaleString() }} requests with a key
-          choose at least one setting. The figures count requests, not people: one busy client can outweigh many others.
+          change at least one setting from the default. The figures count requests, not people: one busy client can outweigh many others.
         </p>
-        <SettingsInUrl :settings="settings" />
+        <section aria-labelledby="url-heading">
+          <h2 id="url-heading" class="mb-5 text-lg font-bold tracking-[-0.01em]">URLs</h2>
+          <SettingsInUrl :settings="settings" />
+        </section>
         <section aria-labelledby="together-heading">
           <h2 id="together-heading" class="text-lg font-bold tracking-[-0.01em]">Combinations</h2>
           <p class="mt-1 mb-5 max-w-[75ch] text-sm text-pretty text-muted-foreground">
-            A setting is chosen if it is in the URL, or if the API key has its own value that differs from the default.
+            Which settings the same request changes from this server's default, in its URL or with the API key's own settings.
           </p>
           <SettingMatrix :stats="stats" class="mb-7" />
           <SettingCombinations :stats="stats" />
           <p v-if="unused.length" class="mt-7 text-sm text-pretty" data-testid="unused">
-            <span class="font-[550]">Never chosen in this period:</span> {{ unused.join(', ') }}
+            <span class="font-[550]">Never changed in this period:</span> {{ unused.join(', ') }}
           </p>
         </section>
         <section aria-labelledby="values-heading">

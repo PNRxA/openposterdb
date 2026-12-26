@@ -26,6 +26,19 @@ pub enum RatingSource {
 }
 
 impl RatingSource {
+    pub const ALL: [Self; 10] = [
+        Self::Imdb,
+        Self::Tmdb,
+        Self::Rt,
+        Self::RtAudience,
+        Self::Metacritic,
+        Self::Trakt,
+        Self::Letterboxd,
+        Self::Mal,
+        Self::Mdblist,
+        Self::Ebert,
+    ];
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Imdb => "IMDb",

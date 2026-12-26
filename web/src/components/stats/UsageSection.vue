@@ -16,7 +16,7 @@ import StaleNotice from './StaleNotice.vue'
 import { outcomeSeries, outcomeValues, type ChartPoint } from './chart'
 import { clock, dayAndClock, hitRate, longDay, percent, shortDay } from './format'
 import { serviceLabel } from './labels'
-import { RANGE_OPTIONS, useUsageStats } from './useUsageStats'
+import { lateStart, RANGE_OPTIONS, useUsageStats } from './useUsageStats'
 import { wordingFor } from './wording'
 
 const range = defineModel<UsageRange>('range', { required: true })
@@ -50,12 +50,13 @@ const points = computed<ChartPoint[]>(() => {
 })
 
 /** Set if the range begins before the oldest counts. */
-const countingSince = computed(() => {
-  const { tracking_since: since, buckets: [first] = [], bucket_secs = 0 } = data.value ?? {}
-  if (!since || !first || since < first.start + bucket_secs) return ''
-  const start = new Date(since * 1000)
-  return hourly.value ? dayAndClock(start) : longDay(start)
-})
+const startText = (since?: number | null) => {
+  const start = data.value && lateStart(data.value, since)
+  return start ? (hourly.value ? dayAndClock(start) : longDay(start)) : ''
+}
+const countingSince = computed(() => startText(data.value?.tracking_since))
+/** Settings came later than the other counts. */
+const settingsSince = computed(() => startText(data.value?.settings_since))
 
 /** That page has no hourly figures. */
 const settingsPage = computed(() => ({
@@ -204,6 +205,7 @@ const apiKeys = computed(
       </div>
       <div v-if="data.settings" class="mt-7" data-testid="settings-in-url">
         <SettingsInUrl :settings="data.settings" :top="6" />
+        <p v-if="settingsSince" class="mt-3 text-sm text-muted-foreground">Settings are counted since {{ settingsSince }}.</p>
         <router-link
           :to="settingsPage"
           class="relative mt-3 inline-block text-sm font-[550] text-primary hover:underline after:absolute after:-inset-x-2 after:-inset-y-3"

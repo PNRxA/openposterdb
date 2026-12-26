@@ -284,7 +284,8 @@ pub const SCHEMA_SQL: &[&str] = &[
         hour          INTEGER NOT NULL,
         setting       TEXT NOT NULL,
         value         TEXT NOT NULL,
-        from_url      INTEGER NOT NULL DEFAULT 0,
+        url_changed   INTEGER NOT NULL DEFAULT 0,
+        url_default   INTEGER NOT NULL DEFAULT 0,
         from_api_key  INTEGER NOT NULL DEFAULT 0,
         from_defaults INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (hour, setting, value)

@@ -14,6 +14,7 @@ const id = ({ setting, value }: SettingChoice) => `${setting}=${value ?? ''}`
 /** Compared to two choices that have nothing to do with each other. */
 const times = ({ requests, expected }: SettingPair) => {
   const ratio = requests / expected
+  if (ratio < 0.05) return '<0.1×'
   return `${ratio.toLocaleString(undefined, { maximumFractionDigits: ratio < 10 ? 1 : 0 })}×`
 }
 const toItem = (pair: SettingPair): BarItem => ({
@@ -43,9 +44,10 @@ const partners = computed<BarItem[]>(() => {
   const own = picked.value
   if (!own) return []
   return props.stats.value_pairs.flatMap((pair) => {
-    const other = id(pair.a) === own.id ? pair.b : id(pair.b) === own.id ? pair.a : undefined
-    if (!other) return []
-    const text = `${percent(pair.requests, own.requests)} · ${times(pair)}`
+    const isA = id(pair.a) === own.id
+    if (!isA && id(pair.b) !== own.id) return []
+    const other = isA ? pair.b : pair.a
+    const text = `${percent(pair.requests, isA ? pair.a_requests : pair.b_requests)} · ${times(pair)}`
     return [{ key: id(other), label: choiceLabel(other), value: pair.requests, detail: text }]
   })
 })
@@ -55,11 +57,11 @@ const partners = computed<BarItem[]>(() => {
   <div class="grid gap-x-10 gap-y-7 lg:grid-cols-2 xl:grid-cols-3">
     <BarList
       title="Most common pairs"
-      note="Requests that choose both, and how that compares to chance: 1× is what unrelated choices would give"
+      note="Requests with both, and how that compares to chance. 1× means unrelated. Clients that change one setting often change others, so a little above is normal."
       :items="common"
       :limit="8"
       top-list
-      empty-text="No request chose two settings in this period."
+      empty-text="No pairs of values in this period. Edge insets are not included."
     />
     <BarList
       title="Strongest links"
@@ -72,12 +74,12 @@ const partners = computed<BarItem[]>(() => {
     <div v-if="picked" class="lg:max-xl:col-span-2" data-testid="partners">
       <BarList
         title="Chosen together with"
-        :note="`Share of the ${picked.requests.toLocaleString()} requests with this choice, and compared to chance`"
+        :note="`Share of the ${picked.requests.toLocaleString()} requests with this choice (only image types that have both settings), and compared to chance`"
         :items="partners"
         :limit="8"
         :max="picked.requests"
         top-list
-        empty-text="Always chosen on its own."
+        empty-text="No other changed values with this one. Edge insets are not included."
       >
         <Label for="picked-choice" class="sr-only">Choice to compare</Label>
         <Select :model-value="picked.id" @update:model-value="(value) => (wanted = String(value))">

@@ -159,7 +159,6 @@ export interface RequestCounts {
   background_renders: number
 }
 
-/** `GET /api/admin/stats/usage`. */
 /** A setting, or a value of one. */
 export interface SettingChoice {
   setting: string
@@ -170,6 +169,9 @@ export interface SettingPair {
   a: SettingChoice
   b: SettingChoice
   requests: number
+  /** Requests with `a`, for the image types that both have an effect on. */
+  a_requests: number
+  b_requests: number
   /** How many there would be if the two had nothing to do with each other. */
   expected: number
 }
@@ -181,6 +183,7 @@ export interface SettingPairs {
   /** Those that choose any setting. */
   requests_with_choice: number
   settings: (SettingChoice & { requests: number })[]
+  /** All that have an image type in common, also if no request chose both. */
   setting_pairs: SettingPair[]
   values: (SettingChoice & { requests: number })[]
   value_pairs: SettingPair[]
@@ -188,15 +191,19 @@ export interface SettingPairs {
 
 /** How many requests used a setting, by where its value came from and by value. */
 export interface SettingUsage {
-  /** For images that the setting has an effect on: the sum of the following. */
+  /** For images that the setting has an effect on: the sum of the three origins. */
   requests: number
   from_url: number
+  /** Those of `from_url` that differ from the default. */
+  url_changed: number
+  /** Only if it differs from the default. */
   from_api_key: number
   from_defaults: number
   /** Most used first. For `ratings_exclude`, a request counts for each source, or for "" if it excludes none. */
   values: { value: string; requests: number }[]
 }
 
+/** `GET /api/admin/stats/usage`. */
 export interface UsageStats {
   /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
   external_cache_only?: boolean

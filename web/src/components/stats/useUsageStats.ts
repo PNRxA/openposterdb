@@ -10,6 +10,11 @@ export const RANGE_OPTIONS: SegmentedOption<UsageRange>[] = [
   { value: '90d', label: '90d', ariaLabel: 'Last 90 days' },
 ]
 
+/** The start of these counts, if they don't cover the whole range. */
+export function lateStart({ buckets: [first], bucket_secs }: UsageStats, since?: number | null): Date | undefined {
+  return since && first && since >= first.start + bucket_secs ? new Date(since * 1000) : undefined
+}
+
 export function useUsageStats(range: Ref<UsageRange>) {
   return useQuery<UsageStats>({
     // The counts change once a minute, and adding up 90 days can take the server seconds.
@@ -23,6 +28,7 @@ export function useUsageStats(range: Ref<UsageRange>) {
     // The last range stays up until the next one is in.
     placeholderData: keepPreviousData,
     // The first counts are about a minute away.
-    refetchInterval: (query) => (query.state.data?.tracking_since === null ? 30_000 : false),
+    refetchInterval: ({ state: { data } }) =>
+      data?.tracking_since === null || data?.settings_since === null ? 30_000 : false,
   })
 }

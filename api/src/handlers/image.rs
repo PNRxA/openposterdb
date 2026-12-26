@@ -87,7 +87,7 @@ pub enum ImageSizeParam {
     VeryLargeAlt,
 }
 
-#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct ImageQuery {
     /// Accepted for RPDB compatibility but has no effect. OpenPosterDB uses TMDB as a fallback source instead of returning a 1x1 pixel placeholder.
     #[serde(default)]
@@ -698,14 +698,8 @@ async fn answer_with_settings(
         Err(resp) => return resp,
     };
 
-    let used = used_settings(&settings, &query, kind, image_size);
-    // Only a key's own settings are compared with the defaults.
-    let defaults = if settings.is_default {
-        Vec::new()
-    } else {
-        used_settings(&*global_settings(&state).await, &ImageQuery::default(), kind, None)
-    };
-    let pairs = setting_pairs::pairs(&used, &defaults);
+    let used = used_settings(&settings, &*global_settings(&state).await, &query, kind, image_size);
+    let pairs = setting_pairs::pairs(&used);
     let used = UsedSettings(Arc::new((used, pairs)));
 
     let redirect = try_cdn_redirect(&state, &settings, kind, id_type_str, id_value_raw, image_size).await;

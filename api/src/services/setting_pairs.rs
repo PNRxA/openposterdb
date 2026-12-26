@@ -1,8 +1,9 @@
 //! Which settings are chosen together in one request.
 //!
-//! A setting is chosen if it is in the URL, or if the API key's own value differs from
-//! the global default. A key saves all settings at once, so without that condition all
-//! of them would seem to belong together.
+//! A setting is chosen if the URL or the API key's own settings change it from the
+//! server's default. A key saves all settings at once, and the URL builder of the web
+//! interface always adds some, so those left at their default would seem to belong
+//! together otherwise.
 //!
 //! Counted by UTC day and kind of image, for pairs of settings and for pairs of values.
 
@@ -12,6 +13,7 @@ use sea_orm::ConnectionTrait;
 use serde::Serialize;
 
 use super::usage::{sql_with, SettingOrigin, SettingValue, UsageRange, UsedSetting, ANY_SOURCE};
+use crate::cache::ImageType;
 use crate::error::AppError;
 
 /// A setting (without a value) or a value of one.
@@ -46,21 +48,26 @@ pub(super) fn codes(&(a, b): &Pair) -> [String; 2] {
     codes
 }
 
-/// What to count for a request that used these settings. `defaults` are those that it
-/// would have used with nothing chosen. A choice paired with itself counts on its own.
-pub fn pairs(used: &[UsedSetting], defaults: &[UsedSetting]) -> Vec<Pair> {
-    fn values<'a>(all: &'a [UsedSetting], setting: &'a str) -> impl Iterator<Item = SettingValue> + 'a {
-        all.iter().filter(move |u| u.setting == setting).map(|u| u.value)
+/// Whether a setting has an effect on this kind of image.
+pub fn applies_to(setting: &str, kind: ImageType) -> bool {
+    match setting {
+        "position" | "badge_direction" => kind != ImageType::Logo,
+        "image_source" => kind != ImageType::Episode,
+        "lang" => matches!(kind, ImageType::Poster | ImageType::Logo),
+        "textless" | "split" | "fit" => kind == ImageType::Poster,
+        "edge_inset_x" | "edge_inset_y" => kind == ImageType::Backdrop,
+        "blur" => kind == ImageType::Episode,
+        _ => true,
     }
+}
+
+/// What to count for a request that used these settings. A choice paired with itself
+/// counts on its own.
+pub fn pairs(used: &[UsedSetting]) -> Vec<Pair> {
     let mut settings: Vec<Choice> = Vec::new();
     let mut chosen: Vec<Choice> = Vec::new();
     for u in used {
-        let is_chosen = match u.origin {
-            SettingOrigin::Url => true,
-            SettingOrigin::ApiKey => !values(used, u.setting).eq(values(defaults, u.setting)),
-            SettingOrigin::Defaults => false,
-        };
-        if !is_chosen {
+        if !matches!(u.origin, SettingOrigin::Url | SettingOrigin::ApiKey) {
             continue;
         }
         let setting = Choice { setting: u.setting, value: None };
@@ -80,7 +87,7 @@ pub fn pairs(used: &[UsedSetting], defaults: &[UsedSetting]) -> Vec<Pair> {
     for list in [&settings, &chosen] {
         for (i, &a) in list.iter().enumerate() {
             pairs.push((a, a));
-            pairs.extend(list[i + 1..].iter().filter(|b| b.setting != a.setting).map(|&b| (a, b)));
+            pairs.extend(list[i + 1..].iter().map(|&b| (a, b)));
         }
     }
     pairs
@@ -116,6 +123,9 @@ pub struct PairUsage {
     pub a: ReportedChoice,
     pub b: ReportedChoice,
     pub requests: i64,
+    /// Requests with `a`, for the kinds of images that both have an effect on.
+    pub a_requests: i64,
+    pub b_requests: i64,
     /// How many there would be if the two had nothing to do with each other.
     pub expected: f64,
 }
@@ -129,13 +139,11 @@ pub struct SettingPairsReport {
     /// Those that choose any setting.
     pub requests_with_choice: i64,
     pub settings: Vec<ChoiceUsage>,
+    /// All pairs that can meet, also if they never did.
     pub setting_pairs: Vec<PairUsage>,
     pub values: Vec<ChoiceUsage>,
-    /// At most [`MAX_VALUE_PAIRS`].
     pub value_pairs: Vec<PairUsage>,
 }
-
-pub const MAX_VALUE_PAIRS: usize = 3000;
 
 /// `range` has to be made of whole days.
 pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> Result<SettingPairsReport, AppError> {
@@ -159,18 +167,18 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
     }
 
     let mut report = SettingPairsReport { range: range.as_str(), ..Default::default() };
-    let mut totals: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut totals: BTreeMap<String, i64> = BTreeMap::new();
     // Per kind of image: a poster setting and an episode setting never meet, and one
     // for posters only is not rare just because there are many logos.
-    let mut kinds: Vec<(&str, i64)> = Vec::new();
+    let mut kinds: Vec<(ImageType, i64)> = Vec::new();
     for ((kind, code), &n) in &alone {
         match code.as_str() {
             "" => {
                 report.requests += n;
-                kinds.push((kind, n));
+                kinds.extend(ImageType::ALL.into_iter().find(|k| k.db_value() == kind).map(|k| (k, n)));
             }
             "*" => report.requests_with_choice += n,
-            _ => *totals.entry(code).or_default() += n,
+            _ => *totals.entry(code.clone()).or_default() += n,
         }
     }
     let mut pairs: BTreeMap<(String, String), i64> = BTreeMap::new();
@@ -179,22 +187,40 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
     }
 
     for (code, requests) in totals {
-        let choice = ReportedChoice::parse(code);
+        let choice = ReportedChoice::parse(&code);
         let list = if choice.value.is_some() { &mut report.values } else { &mut report.settings };
         list.push(ChoiceUsage { choice, requests });
     }
-    let count = |kind: &str, code: &str| alone.get(&(kind.to_string(), code.to_string())).copied().unwrap_or(0) as f64;
-    for ((a, b), requests) in pairs {
-        let expected = kinds.iter().map(|&(kind, n)| count(kind, &a) * count(kind, &b) / n as f64).sum();
-        let (a, b) = (ReportedChoice::parse(&a), ReportedChoice::parse(&b));
+    for (i, a) in report.settings.iter().enumerate() {
+        for b in &report.settings[i + 1..] {
+            pairs.entry((a.choice.setting.clone(), b.choice.setting.clone())).or_default();
+        }
+    }
+    let count = |kind: ImageType, code: &str| {
+        alone.get(&(kind.db_value().to_string(), code.to_string())).copied().unwrap_or(0)
+    };
+    for ((a_code, b_code), requests) in pairs {
+        let (a, b) = (ReportedChoice::parse(&a_code), ReportedChoice::parse(&b_code));
+        let (mut shared, mut a_requests, mut b_requests, mut expected) = (false, 0, 0, 0.0);
+        for &(kind, n) in &kinds {
+            if applies_to(&a.setting, kind) && applies_to(&b.setting, kind) {
+                let (in_a, in_b) = (count(kind, &a_code), count(kind, &b_code));
+                shared = true;
+                a_requests += in_a;
+                b_requests += in_b;
+                expected += in_a as f64 * in_b as f64 / n as f64;
+            }
+        }
+        if !shared {
+            continue;
+        }
         let list = if a.value.is_some() { &mut report.value_pairs } else { &mut report.setting_pairs };
-        list.push(PairUsage { a, b, requests, expected });
+        list.push(PairUsage { a, b, requests, a_requests, b_requests, expected });
     }
     // Stable sorts of what comes in order of the codes.
     report.settings.sort_by_key(|c| -c.requests);
     report.values.sort_by_key(|c| -c.requests);
     report.setting_pairs.sort_by_key(|p| -p.requests);
     report.value_pairs.sort_by_key(|p| -p.requests);
-    report.value_pairs.truncate(MAX_VALUE_PAIRS);
     Ok(report)
 }

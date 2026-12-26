@@ -17,6 +17,7 @@ export interface SettingInfo {
   name?: string
   /** The images it has an effect on, unless that is all of them. */
   images?: string
+  note?: string
   valueLabel: (value: string) => string
 }
 
@@ -40,6 +41,7 @@ const SETTINGS: Record<string, SettingInfo> = {
   ratings_order: {
     title: 'First in the rating order',
     name: 'Rating order',
+    note: 'It may have no rating for a title: MyAnimeList only covers anime',
     valueLabel: (value) => (value ? ratingSourceLabel(value) : 'No order set'),
   },
   ratings_exclude: {
@@ -81,5 +83,6 @@ export function choiceLabel({ setting, value }: SettingChoice): string {
   return `${settingName(setting)}: ${setting === 'ratings_order' && value ? `${label} first` : label}`
 }
 
-export const neverChosen = (chosen: string[]) =>
-  Object.keys(SETTINGS).filter((key) => !chosen.includes(key)).map(settingName)
+/** Of the settings that applied to any request, those that none changed. */
+export const neverChanged = (used: Record<string, { requests: number }>, changed: string[]) =>
+  Object.keys(SETTINGS).filter((key) => used[key]?.requests && !changed.includes(key)).map(settingName)
