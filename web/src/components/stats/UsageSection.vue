@@ -11,6 +11,7 @@ import BarList from './BarList.vue'
 import ChartPanel from './ChartPanel.vue'
 import FigureRow from './FigureRow.vue'
 import PanelSkeleton from './PanelSkeleton.vue'
+import SettingsInUse from './SettingsInUse.vue'
 import StaleNotice from './StaleNotice.vue'
 import { outcomeSeries, outcomeValues, type ChartPoint } from './chart'
 import { clock, dayAndClock, hitRate, longDay, percent, shortDay } from './format'
@@ -67,13 +68,15 @@ const points = computed<ChartPoint[]>(() => {
   })
 })
 
-/** Set if the range begins before the oldest counts. */
-const countingSince = computed(() => {
-  const { tracking_since: since, buckets: [first] = [], bucket_secs = 0 } = data.value ?? {}
+/** When counting began, if the range begins before that. */
+function startWithin(since: number | null | undefined) {
+  const { buckets: [first] = [], bucket_secs = 0 } = data.value ?? {}
   if (!since || !first || since < first.start + bucket_secs) return ''
   const start = new Date(since * 1000)
   return hourly.value ? dayAndClock(start) : longDay(start)
-})
+}
+const countingSince = computed(() => startWithin(data.value?.tracking_since))
+const settingsSince = computed(() => startWithin(data.value?.settings_since))
 
 const figures = computed(() => {
   const totals = data.value?.totals
@@ -214,6 +217,7 @@ const apiKeys = computed(
           :empty-text="keyedRequests ? 'Only deleted keys were used in this period.' : 'No requests with a key in this period.'"
         />
       </div>
+      <SettingsInUse v-if="data.settings" :settings="data.settings" :since="settingsSince" class="mt-10" />
     </div>
   </section>
 </template>

@@ -735,3 +735,87 @@ async fn a_report_covers_its_range_only() {
     let month = usage::report(&state.db, UsageRange::Month, NOW).await.unwrap();
     assert_eq!((month.totals.requests, month.totals.client_errors), (30, 1));
 }
+
+// --- Settings ---
+
+/// The counts of a setting as `[from_url, from_api_key, from_defaults]`, and its values.
+fn setting(report: &Value, name: &str) -> (Value, Value) {
+    let usage = &report["settings"][name];
+    let origins = [&usage["from_url"], &usage["from_api_key"], &usage["from_defaults"]];
+    assert_eq!(usage["requests"].as_i64(), origins.iter().map(|n| n.as_i64()).sum(), "{name}");
+    let values = usage["values"].as_array().unwrap().iter().map(|v| json!([v["value"], v["requests"]])).collect();
+    (json!(origins), values)
+}
+
+#[tokio::test]
+async fn settings_are_counted_by_value_and_origin() {
+    let s = server(false).await;
+    let token = common::setup_admin(&s.app).await;
+    let (id, key) = s.create_key(&token, "Own settings").await;
+    let mut own = db::RenderSettings { is_default: false, ratings_limit: 0, ..Default::default() };
+    own.poster_badge_shape = db::BadgeShape::Pill;
+    s.state.settings_cache.insert(id, Arc::new(own)).await;
+
+    assert_eq!(s.status(&poster(FREE, ID)).await, 200);
+    assert_eq!(s.status(&format!("{}&badge_shape=p&imageSize=large&lang=zz", poster(FREE, ID))).await, 200);
+    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg?badge_size=xl")).await, 200);
+
+    let report = s.report().await;
+    assert_eq!(setting(&report, "badge_shape"), (json!([1, 1, 1]), json!([["p", 2], ["r", 1]])));
+    assert_eq!(setting(&report, "ratings_limit"), (json!([2, 1, 0]), json!([["0", 3]])));
+    assert_eq!(setting(&report, "badge_size"), (json!([1, 0, 2]), json!([["m", 2], ["xl", 1]])));
+    // Has no setting of its own, so the key's settings can't be where it came from.
+    assert_eq!(setting(&report, "imageSize"), (json!([1, 0, 2]), json!([["medium", 2], ["large", 1]])));
+    // Made up languages share one row.
+    assert_eq!(setting(&report, "lang"), (json!([1, 1, 1]), json!([["en", 2], ["other", 1]])));
+    assert!(report["settings_since"].is_i64());
+}
+
+#[tokio::test]
+async fn excluded_sources_count_each_but_their_request_once() {
+    let s = server(false).await;
+    for query in ["", "&ratings_exclude=rt,imdb", "&ratings_exclude=rt"] {
+        assert_eq!(s.status(&format!("{}{query}", poster(FREE, ID))).await, 200);
+    }
+    let report = s.report().await;
+    assert_eq!(setting(&report, "ratings_exclude"), (json!([2, 0, 1]), json!([["rt", 2], ["", 1], ["imdb", 1]])));
+}
+
+#[tokio::test]
+async fn only_settings_with_an_effect_on_the_image_are_counted() {
+    let s = server(true).await;
+    let names = |report: &Value| report["settings"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    // Parameters that don't apply are ignored here like they are when rendering.
+    let uri = format!("/{FREE}/imdb/logo-default/{ID}.png?position=tl&blur=true&split=true&textless=true");
+    assert_eq!(s.status(&uri).await, 302);
+    let logo = names(&s.report().await);
+    for name in ["position", "badge_direction", "blur", "split", "textless", "fit", "edge_inset_x"] {
+        assert!(!logo.contains(&name.to_string()), "{name}");
+    }
+    assert!(logo.contains(&"lang".to_string()));
+
+    assert_eq!(s.status(&format!("/{FREE}/imdb/episode-default/{ID}.jpg?blur=true")).await, 302);
+    let report = s.report().await;
+    assert_eq!(setting(&report, "blur"), (json!([1, 0, 0]), json!([["true", 1]])));
+    assert_eq!(report["settings"]["lang"]["requests"], 1);
+    assert_eq!(report["settings"]["image_source"]["requests"], 1);
+
+    assert_eq!(s.status(&format!("/{FREE}/imdb/backdrop-default/{ID}.jpg?edge_inset_x=999")).await, 302);
+    assert_eq!(setting(&s.report().await, "edge_inset_x"), (json!([1, 0, 0]), json!([["50", 1]])));
+}
+
+#[tokio::test]
+async fn refused_and_content_addressed_requests_count_no_settings() {
+    let s = server(true).await;
+    assert_eq!(s.status(&format!("/{FREE}/imdb/poster-default/{ID}.jpg?lang=!")).await, 400);
+    assert_eq!(s.status(&format!("/{FREE}/imdb/poster-default/{ID}.jpg?ratings_limit=99")).await, 400);
+    assert_eq!(s.status(&poster(&"0".repeat(64), ID)).await, 401);
+    let report = s.report().await;
+    assert_eq!((&report["settings"], &report["settings_since"]), (&json!({}), &Value::Null));
+
+    let req = Request::builder().uri(poster(FREE, ID)).body(Body::empty()).unwrap();
+    let res = s.app.clone().oneshot(req).await.unwrap();
+    let address = res.headers()["location"].to_str().unwrap().to_string();
+    assert_eq!(s.status(&address).await, 200);
+    assert_eq!(s.report().await["settings"]["ratings_limit"]["requests"], 1);
+}

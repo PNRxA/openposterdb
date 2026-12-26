@@ -1,4 +1,5 @@
-//! Counts public image requests, background renders and upstream calls by the hour.
+//! Counts public image requests, the settings they use, background renders and upstream
+//! calls by the hour.
 //!
 //! Counting only touches memory. [`Usage::flush`] adds the counts to the database once
 //! a minute and on shutdown, so a crash loses about a minute. The counts tell no titles
@@ -45,17 +46,66 @@ const OUTCOME_COLUMNS: [&str; 6] =
     ["hits", "renders", "redirects", "client_errors", "server_errors", "background_renders"];
 const CALL_COLUMNS: [&str; 2] = ["calls", "errors"];
 
+/// Where the value of a setting came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingOrigin {
+    /// A query parameter of the request.
+    Url,
+    /// The API key's own settings.
+    ApiKey,
+    /// The global defaults, or a default that can't be changed.
+    Defaults,
+}
+
+/// Columns of `usage_settings`, in the order of [`SettingOrigin`].
+const ORIGIN_COLUMNS: [&str; 3] = ["from_url", "from_api_key", "from_defaults"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingValue {
+    Code(&'static str),
+    Number(i32),
+}
+
+impl From<&'static str> for SettingValue {
+    fn from(code: &'static str) -> Self {
+        Self::Code(code)
+    }
+}
+
+impl From<SettingValue> for Value {
+    fn from(value: SettingValue) -> Self {
+        match value {
+            SettingValue::Code(code) => code.into(),
+            SettingValue::Number(n) => n.to_string().into(),
+        }
+    }
+}
+
+/// A setting that a request used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsedSetting {
+    pub setting: &'static str,
+    pub value: SettingValue,
+    pub origin: SettingOrigin,
+}
+
+/// The one setting with several values at once. A request that excludes sources counts
+/// for each of them, and once for [`ANY_SOURCE`]; one that excludes none for `""`.
+pub const RATINGS_EXCLUDE: &str = "ratings_exclude";
+pub const ANY_SOURCE: &str = "*";
+
 /// Counts by the unix time their hour began at, and what was counted.
 #[derive(Default)]
 struct Counts {
     images: HashMap<(i64, ImageType), [i64; OUTCOME_COLUMNS.len()]>,
     api_keys: HashMap<(i64, i32), i64>,
     upstream: HashMap<(i64, &'static str), [i64; CALL_COLUMNS.len()]>,
+    settings: HashMap<(i64, &'static str, SettingValue), [i64; ORIGIN_COLUMNS.len()]>,
 }
 
 impl Counts {
     fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.api_keys.is_empty() && self.upstream.is_empty()
+        self.images.is_empty() && self.api_keys.is_empty() && self.upstream.is_empty() && self.settings.is_empty()
     }
 
     fn merge(&mut self, other: Counts) {
@@ -67,6 +117,9 @@ impl Counts {
         }
         for (key, counts) in other.upstream {
             add_all(self.upstream.entry(key).or_default(), counts);
+        }
+        for (key, counts) in other.settings {
+            add_all(self.settings.entry(key).or_default(), counts);
         }
     }
 }
@@ -127,6 +180,19 @@ impl Usage {
         }
     }
 
+    /// Count the settings of a request.
+    pub fn record_settings(&self, settings: &[UsedSetting]) {
+        self.record_settings_at(now(), settings);
+    }
+
+    pub fn record_settings_at(&self, time: i64, settings: &[UsedSetting]) {
+        let hour = hour_of(time);
+        let mut counts = self.shard();
+        for &UsedSetting { setting, value, origin } in settings {
+            counts.settings.entry((hour, setting, value)).or_default()[origin as usize] += 1;
+        }
+    }
+
     /// Count an attempt to reach an upstream service.
     pub fn upstream_call(&self, service: &'static str) {
         self.add_upstream(service, [1, 0]);
@@ -171,37 +237,41 @@ impl Usage {
 async fn save(db: &DatabaseConnection, counts: &Counts) -> Result<(), AppError> {
     // Writes first, so the busy timeout applies (see `db::begin_write`).
     let txn = db.begin().await?;
-    let images = counts.images.iter().map(|(&(hour, kind), n)| (hour, kind.db_value().into(), &n[..]));
-    add_to_table(&txn, "usage_images", "kind", &OUTCOME_COLUMNS, images).await?;
-    let api_keys = counts.api_keys.iter().map(|(&(hour, id), n)| (hour, id.into(), std::slice::from_ref(n)));
-    add_to_table(&txn, "usage_api_keys", "api_key_id", &["requests"], api_keys).await?;
-    let upstream = counts.upstream.iter().map(|(&(hour, service), n)| (hour, service.into(), &n[..]));
-    add_to_table(&txn, "usage_upstream", "service", &CALL_COLUMNS, upstream).await?;
+    let images = counts.images.iter().map(|(&(hour, kind), n)| (hour, [kind.db_value().into()], &n[..]));
+    add_to_table(&txn, "usage_images", ["kind"], &OUTCOME_COLUMNS, images).await?;
+    let api_keys = counts.api_keys.iter().map(|(&(hour, id), n)| (hour, [id.into()], std::slice::from_ref(n)));
+    add_to_table(&txn, "usage_api_keys", ["api_key_id"], &["requests"], api_keys).await?;
+    let upstream = counts.upstream.iter().map(|(&(hour, service), n)| (hour, [service.into()], &n[..]));
+    add_to_table(&txn, "usage_upstream", ["service"], &CALL_COLUMNS, upstream).await?;
+    let settings =
+        counts.settings.iter().map(|(&(hour, setting, value), n)| (hour, [setting.into(), value.into()], &n[..]));
+    add_to_table(&txn, "usage_settings", ["setting", "value"], &ORIGIN_COLUMNS, settings).await?;
     txn.commit().await?;
     Ok(())
 }
 
 /// Add counts to the rows of these hours and keys, creating those that are missing.
-async fn add_to_table<'a>(
+async fn add_to_table<'a, const K: usize>(
     db: &impl ConnectionTrait,
     table: &str,
-    key: &str,
+    keys: [&str; K],
     columns: &[&str],
-    rows: impl Iterator<Item = (i64, Value, &'a [i64])>,
+    rows: impl Iterator<Item = (i64, [Value; K], &'a [i64])>,
 ) -> Result<(), AppError> {
     let rows: Vec<_> = rows.collect();
-    let row_sql = format!("(?, ?{})", ", ?".repeat(columns.len()));
+    let row_sql = format!("(?{})", ", ?".repeat(K + columns.len()));
     let sums: Vec<String> = columns.iter().map(|c| format!("{c} = {c} + excluded.{c}")).collect();
+    let keys = keys.join(", ");
     // SQLite limits the parameters of a statement.
     for rows in rows.chunks(500) {
         let sql = format!(
-            "INSERT INTO {table} (hour, {key}, {}) VALUES {} ON CONFLICT(hour, {key}) DO UPDATE SET {}",
+            "INSERT INTO {table} (hour, {keys}, {}) VALUES {} ON CONFLICT(hour, {keys}) DO UPDATE SET {}",
             columns.join(", "),
             vec![row_sql.as_str(); rows.len()].join(", "),
             sums.join(", "),
         );
-        let values = rows.iter().flat_map(|(hour, key, counts)| {
-            [Value::from(*hour), key.clone()].into_iter().chain(counts.iter().map(|&n| n.into()))
+        let values = rows.iter().flat_map(|(hour, keys, counts)| {
+            [Value::from(*hour)].into_iter().chain(keys.iter().cloned()).chain(counts.iter().map(|&n| n.into()))
         });
         db.execute(sql_with(&sql, values)).await?;
     }
@@ -215,7 +285,7 @@ fn sql_with(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
 /// Delete counts from before the retention period. Returns the number of rows.
 pub async fn delete_expired(db: &impl ConnectionTrait, now: i64) -> Result<u64, AppError> {
     let mut deleted = 0;
-    for table in ["usage_images", "usage_api_keys", "usage_upstream"] {
+    for table in ["usage_images", "usage_api_keys", "usage_upstream", "usage_settings"] {
         let sql = format!("DELETE FROM {table} WHERE hour < ?");
         deleted += db.execute(sql_with(&sql, [(now - RETENTION_SECS).into()])).await?.rows_affected();
     }
@@ -327,6 +397,23 @@ pub struct ApiKeyUsage {
     pub requests: i64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SettingValueUsage {
+    pub value: String,
+    pub requests: i64,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SettingUsage {
+    /// Requests for images that this setting has an effect on: the sum of the following.
+    pub requests: i64,
+    pub from_url: i64,
+    pub from_api_key: i64,
+    pub from_defaults: i64,
+    /// Most used first.
+    pub values: Vec<SettingValueUsage>,
+}
+
 /// Body of `GET /api/admin/stats/usage`.
 #[derive(Debug, Serialize)]
 pub struct UsageReport {
@@ -341,6 +428,9 @@ pub struct UsageReport {
     /// Requests with a valid key, including keys that `api_keys` leaves out.
     pub keyed_requests: i64,
     pub api_keys: Vec<ApiKeyUsage>,
+    /// The oldest hour with counts of settings, which began later than the others.
+    pub settings_since: Option<i64>,
+    pub settings: BTreeMap<String, SettingUsage>,
 }
 
 const MAX_API_KEYS: i64 = 20;
@@ -422,6 +512,8 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
         None => None,
     };
 
+    let (settings_since, settings) = settings_report(db, start, end).await?;
+
     Ok(UsageReport {
         range: range.as_str(),
         bucket_secs,
@@ -432,5 +524,47 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
         upstream,
         keyed_requests,
         api_keys,
+        settings_since,
+        settings,
     })
+}
+
+async fn settings_report(
+    db: &impl ConnectionTrait,
+    start: i64,
+    end: i64,
+) -> Result<(Option<i64>, BTreeMap<String, SettingUsage>), AppError> {
+    let sums = ORIGIN_COLUMNS.map(|c| format!("SUM({c}) AS {c}")).join(", ");
+    let sql = format!(
+        "SELECT setting, value, {sums} FROM usage_settings WHERE hour >= ? AND hour < ? GROUP BY setting, value"
+    );
+    let mut settings: BTreeMap<String, SettingUsage> = BTreeMap::new();
+    for row in db.query_all(sql_with(&sql, [start.into(), end.into()])).await? {
+        let setting: String = row.try_get("", "setting")?;
+        let value: String = row.try_get("", "value")?;
+        let [from_url, from_api_key, from_defaults] = ORIGIN_COLUMNS.map(|c| row.try_get::<i64>("", c));
+        let (from_url, from_api_key, from_defaults) = (from_url?, from_api_key?, from_defaults?);
+        let requests = from_url + from_api_key + from_defaults;
+
+        let is_source = setting == RATINGS_EXCLUDE && !value.is_empty() && value != ANY_SOURCE;
+        let usage = settings.entry(setting).or_default();
+        if !is_source {
+            usage.requests += requests;
+            usage.from_url += from_url;
+            usage.from_api_key += from_api_key;
+            usage.from_defaults += from_defaults;
+        }
+        if value != ANY_SOURCE {
+            usage.values.push(SettingValueUsage { value, requests });
+        }
+    }
+    for usage in settings.values_mut() {
+        usage.values.sort_by(|a, b| b.requests.cmp(&a.requests).then_with(|| a.value.cmp(&b.value)));
+    }
+
+    let since = match db.query_one(sql_with("SELECT MIN(hour) AS hour FROM usage_settings", [])).await? {
+        Some(row) => row.try_get("", "hour")?,
+        None => None,
+    };
+    Ok((since, settings))
 }

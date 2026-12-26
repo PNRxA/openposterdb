@@ -2,6 +2,14 @@ import { test, expect, type Page } from '@playwright/test'
 
 const zero = { requests: 0, hits: 0, renders: 0, redirects: 0, client_errors: 0, server_errors: 0, background_renders: 0 }
 
+const setting = (from_url: number, from_defaults: number, values: [string, number][]) => ({
+  requests: from_url + from_defaults,
+  from_url,
+  from_api_key: 0,
+  from_defaults,
+  values: values.map(([value, requests]) => ({ value, requests })),
+})
+
 /** Made-up usage, as the test server may not have counted anything yet. */
 async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {}) {
   const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
@@ -22,6 +30,11 @@ async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {
         upstream: [{ service: 'tmdb', calls: 200, errors: 10 }],
         keyed_requests: 50,
         api_keys: [{ id: 0, name: 'Free key', requests: 50 }],
+        settings_since: today - 365 * 86400,
+        settings: {
+          badge_background: setting(20, 30, [['d', 30], ['t', 20]]),
+          ratings_order: setting(5, 45, [['mal', 45], ['rta', 5]]),
+        },
       },
     })
   })
@@ -87,6 +100,15 @@ test.describe('stats', () => {
 
     await chart.getByRole('button', { name: 'Show requests over time as a table' }).click()
     await expect(chart.getByRole('row')).toHaveCount(8)
+  })
+
+  test('shows which settings requests use', async ({ page }) => {
+    await mockUsage(page)
+    await page.goto('/admin/stats')
+    const inUrl = page.getByRole('group', { name: 'Settings set in the URL' })
+    await expect(inUrl.getByRole('listitem').first()).toContainText('Badge background')
+    await expect(inUrl.getByRole('listitem').first()).toContainText('40%')
+    await expect(page.getByRole('group', { name: 'Badge background' })).toContainText('Transparent')
   })
 
   test('one section can fail and recover without the other', async ({ page }) => {

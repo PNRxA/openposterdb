@@ -160,6 +160,17 @@ export interface RequestCounts {
 }
 
 /** `GET /api/admin/stats/usage`. */
+/** How many requests used a setting, by where its value came from and by value. */
+export interface SettingUsage {
+  /** For images that the setting has an effect on: the sum of the following. */
+  requests: number
+  from_url: number
+  from_api_key: number
+  from_defaults: number
+  /** Most used first. For `ratings_exclude`, a request counts for each source, or for "" if it excludes none. */
+  values: { value: string; requests: number }[]
+}
+
 export interface UsageStats {
   /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
   external_cache_only?: boolean
@@ -176,6 +187,10 @@ export interface UsageStats {
   keyed_requests?: number
   /** The 20 busiest. The free key has ID 0. */
   api_keys: { id: number; name: string; requests: number }[]
+  /** Null until settings are counted. Absent on older servers. */
+  settings_since?: number | null
+  /** By query parameter. Absent on older servers. */
+  settings?: Record<string, SettingUsage>
 }
 
 /** One item of `GET /api/keys`. */

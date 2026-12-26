@@ -198,6 +198,56 @@ describe('StatsView', () => {
       expect(panel('Requests by API key').text()).toContain(text)
     })
 
+    describe('settings', () => {
+      const setting = (from_url: number, from_api_key: number, from_defaults: number, values: [string, number][]) => ({
+        requests: from_url + from_api_key + from_defaults,
+        from_url,
+        from_api_key,
+        from_defaults,
+        values: values.map(([value, requests]) => ({ value, requests })),
+      })
+      const settings = {
+        badge_shape: setting(0, 0, 200, [['r', 200]]),
+        brand_new: setting(1, 0, 199, [['x', 200]]),
+        lang: setting(50, 20, 30, [['en', 60], ['other', 40]]),
+        ratings_exclude: setting(120, 0, 80, [['rt', 110], ['rta', 100], ['', 80], ['mc', 70], ['lb', 60], ['mal', 50]]),
+      }
+
+      it('ranks those in URLs, and lists the values of each', async () => {
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings, settings_since: TODAY - 90 * DAY })))
+        await mountView()
+        expect(items('Settings set in the URL')).toEqual(['Excluded ratings 120 60%', 'Language 50 50%', 'brand_new 1 0.5%'])
+        expect(items('Language')).toEqual(['English 60 60%', 'Unlisted languages 40 40%'])
+        expect(panel('Language').text()).toContain('Posters and logos. 50% set in the URL, 20% by the API key')
+        expect(panel('Badge shape').text()).toContain('Always the default')
+        expect(items('brand_new')).toEqual(['x 200 100%'])
+        expect(wrapper.text()).not.toContain('Settings are counted since')
+      })
+
+      it('does not add up excluded sources', async () => {
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings })))
+        await mountView()
+        expect(items('Excluded ratings')).toHaveLength(4)
+        expect(items('Excluded ratings')[2]).toBe('None excluded 80 40%')
+      })
+
+      it('says when counting began, and when there is nothing', async () => {
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings, settings_since: TODAY - DAY })))
+        await mountView()
+        expect(wrapper.text()).toMatch(/Settings are counted since Wed.*23/)
+        wrapper.unmount()
+
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings: {}, settings_since: null })))
+        await mountView()
+        expect(wrapper.get('[data-testid="settings-in-use"]').text()).toContain('No requests with a key in this period.')
+      })
+
+      it('are left out when the server does not send them', async () => {
+        await mountView()
+        expect(wrapper.find('[data-testid="settings-in-use"]').exists()).toBe(false)
+      })
+    })
+
     it('reads a chart with the arrow keys', async () => {
       await mountView()
       const chart = panel('Requests over time')
