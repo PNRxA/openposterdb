@@ -338,6 +338,8 @@ pub struct UsageReport {
     pub buckets: Vec<UsageBucket>,
     pub by_kind: BTreeMap<&'static str, RequestCounts>,
     pub upstream: Vec<UpstreamUsage>,
+    /// Requests with a valid key, including keys that `api_keys` leaves out.
+    pub keyed_requests: i64,
     pub api_keys: Vec<ApiKeyUsage>,
 }
 
@@ -406,6 +408,13 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
         })
         .collect::<Result<_, AppError>>()?;
 
+    // Read after the keys, so that counts saved in between can't make a share exceed 100%.
+    let sql = "SELECT COALESCE(SUM(requests), 0) AS requests FROM usage_api_keys WHERE hour >= ? AND hour < ?";
+    let keyed_requests = match db.query_one(sql_with(sql, [start.into(), end.into()])).await? {
+        Some(row) => row.try_get("", "requests")?,
+        None => 0,
+    };
+
     let sql = "SELECT MIN(hour) AS hour FROM (SELECT MIN(hour) AS hour FROM usage_images \
                UNION ALL SELECT MIN(hour) FROM usage_upstream)";
     let tracking_since = match db.query_one(sql_with(sql, [])).await? {
@@ -413,5 +422,15 @@ pub async fn report(db: &impl ConnectionTrait, range: UsageRange, now: i64) -> R
         None => None,
     };
 
-    Ok(UsageReport { range: range.as_str(), bucket_secs, tracking_since, totals, buckets, by_kind, upstream, api_keys })
+    Ok(UsageReport {
+        range: range.as_str(),
+        bucket_secs,
+        tracking_since,
+        totals,
+        buckets,
+        by_kind,
+        upstream,
+        keyed_requests,
+        api_keys,
+    })
 }

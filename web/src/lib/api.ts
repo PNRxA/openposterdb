@@ -172,6 +172,8 @@ export interface UsageStats {
   buckets: (RequestCounts & { start: number })[]
   by_kind: Record<ImageKind, RequestCounts>
   upstream: { service: string; calls: number; errors: number }[]
+  /** Requests with a valid key, including keys not in `api_keys`. Absent on older servers. */
+  keyed_requests?: number
   /** The 20 busiest. The free key has ID 0. */
   api_keys: { id: number; name: string; requests: number }[]
 }

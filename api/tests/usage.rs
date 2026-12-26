@@ -439,6 +439,7 @@ async fn keys_are_counted_until_deleted() {
     db::delete_api_key(&s.state.db, b).await.unwrap();
     let report = s.report().await;
     assert_eq!(report["api_keys"], json!([{"id": a, "name": "Jellyfin", "requests": 2}]));
+    assert_eq!(report["keyed_requests"], 5, "a deleted key's requests still had a key");
     assert_eq!(report["totals"]["requests"], 5);
 }
 
@@ -689,7 +690,7 @@ async fn an_empty_history_is_all_zeros() {
             json!({
                 "external_cache_only": false, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros},
-                "upstream": [], "api_keys": []
+                "upstream": [], "keyed_requests": 0, "api_keys": []
             })
         );
     }
@@ -704,7 +705,7 @@ async fn a_report_covers_its_range_only() {
     record(NOW, ImageType::Poster, Outcome::BackgroundRender);
     record(hour - 23 * HOUR, ImageType::Logo, Outcome::Redirect);
     record(hour - 23 * HOUR - 1, ImageType::Logo, Outcome::ServerError);
-    record(today - 6 * DAY, ImageType::Episode, Outcome::Render);
+    state.usage.record_at(today - 6 * DAY, ImageType::Episode, Outcome::Render, Some(1));
     record(today - 6 * DAY - 1, ImageType::Episode, Outcome::ClientError);
     for id in 1..=25 {
         state.usage.record_at(hour, ImageType::Poster, Outcome::Hit, Some(id));
@@ -721,12 +722,13 @@ async fn a_report_covers_its_range_only() {
     assert_eq!((day.buckets[0].start, day.buckets[0].counts.redirects), (hour - 23 * HOUR, 1));
     assert_eq!((day.buckets[23].start, day.buckets[23].counts.hits), (hour, 26));
     assert_eq!(day.tracking_since, Some(today - 6 * DAY - HOUR));
-    assert_eq!(day.api_keys.len(), 20);
+    assert_eq!((day.api_keys.len(), day.keyed_requests), (20, 25));
 
     let week = usage::report(&state.db, UsageRange::Week, NOW).await.unwrap();
     assert_eq!((week.totals.requests, week.totals.server_errors, week.totals.client_errors), (29, 1, 0));
     assert_eq!((week.buckets[0].start, week.buckets[0].counts.renders), (today - 6 * DAY, 1));
     assert_eq!(week.by_kind["episode"].requests, 1);
+    assert_eq!(week.keyed_requests, 26);
     let sum: i64 = week.buckets.iter().map(|b| b.counts.requests).sum();
     assert_eq!(sum, week.totals.requests);
 

@@ -29,6 +29,7 @@ function usage(range: UsageRange = '7d', changes: Partial<UsageStats> = {}): Usa
       { service: 'tmdb', calls: 1000, errors: 50 },
       { service: 'fanart', calls: 10, errors: 0 },
     ],
+    keyed_requests: 500,
     api_keys: Array.from({ length: 9 }, (_, i) => ({ id: i, name: i ? `Key ${i}` : 'Free key', requests: 90 - i * 10 })),
     ...changes,
   }
@@ -174,11 +175,27 @@ describe('StatsView', () => {
       expect(items('Upstream calls')).toEqual(['TMDB 1,000 50 failed (5%)', 'Fanart.tv 10 None failed'])
       const keys = () => items('Requests by API key')
       expect(keys()).toHaveLength(7)
-      expect(keys()[0]).toBe('Free key 90 7.3%')
-      expect(keys()[6]).toBe('Other (3) 60 4.9%')
+      expect(keys()[0]).toBe('Free key 90 18%')
+      expect(keys()[6]).toBe('Other (3) 60 12%')
       await button('Show all 9')[0]!.trigger('click')
       expect(keys()).toHaveLength(9)
       expect(keys()[8]).toContain('Key 8 10')
+    })
+
+    it('adds up the listed API keys when the server sends no total', async () => {
+      const api_keys = [{ id: 0, name: 'Free key', requests: 30 }, { id: 1, name: 'Plex', requests: 10 }]
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { keyed_requests: undefined, api_keys })))
+      await mountView()
+      expect(items('Requests by API key')).toEqual(['Free key 30 75%', 'Plex 10 25%'])
+    })
+
+    it.each([
+      [3, 'Only deleted keys were used in this period.'],
+      [0, 'No requests with a key in this period.'],
+    ])('says why no API keys are listed after %i requests with a key', async (keyed_requests, text) => {
+      mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { keyed_requests, api_keys: [] })))
+      await mountView()
+      expect(panel('Requests by API key').text()).toContain(text)
     })
 
     it('reads a chart with the arrow keys', async () => {

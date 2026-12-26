@@ -20,6 +20,7 @@ async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {
         buckets: Array.from({ length: days }, (_, i) => ({ start: today - (days - 1 - i) * 86400, ...day })),
         by_kind: { poster: totals, logo: zero, backdrop: zero, episode: zero },
         upstream: [{ service: 'tmdb', calls: 200, errors: 10 }],
+        keyed_requests: 50,
         api_keys: [{ id: 0, name: 'Free key', requests: 50 }],
       },
     })
@@ -118,6 +119,7 @@ test.describe('stats', () => {
             buckets: Array.from({ length: 24 }, (_, i) => ({ start: last - (23 - i) * 3600, ...hour })),
             by_kind: { poster: hour, logo: zero, backdrop: zero, episode: zero },
             upstream: [],
+            keyed_requests: 0,
             api_keys: [],
           },
         }),
