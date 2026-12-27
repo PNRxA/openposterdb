@@ -277,13 +277,15 @@ The admin pages show two kinds of statistics: the usage history, which is counte
 
 ### Usage history
 
-The server counts image requests by how they were answered (from the cache, rendered, redirected, client or server error), renders in the background, and calls to TMDB, Fanart.tv and the ratings providers. The counts are kept per hour, for 90 days, in three tables:
+The server counts image requests by how they were answered (from the cache, rendered, redirected, client or server error), renders in the background, calls to TMDB, Fanart.tv and the ratings providers, and the settings that requests used. The counts are kept per hour (combinations of settings per UTC day), for 90 days, in five tables:
 
 | Table | One row per hour and | Counts |
 |---|---|---|
 | `usage_images` | image type | Requests by outcome, background renders |
 | `usage_api_keys` | API key (`0` is the free key) | Requests |
 | `usage_upstream` | service | Calls, and how many of them failed |
+| `usage_settings` | setting and value | Requests by where the value came from: the URL (changed or left at the default), the API key's own settings or the defaults |
+| `usage_setting_pairs` | image type and pair of settings, or of their values (per day) | Requests that chose both. A pair of the same is that one on its own, `""` is all requests and `*` those that chose any |
 
 - **Requests served by a CDN never reach the server and are not counted.** Behind a CDN the figures show the load on the server, not what visitors requested. A redirect to a `/c/` address and the request it leads to count separately
 - **The history starts when you upgrade** to a version that has it. Nothing earlier can be reconstructed
@@ -291,6 +293,9 @@ The server counts image requests by how they were answered (from the cache, rend
 - A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image counts as a cache hit, and the refresh it starts as a background render once the new image is made
 - A request that the client cancels before it is answered is not counted
 - What admins do in the admin pages (previews, fetching, making an image again) is not counted as requests or renders, but the upstream calls it takes are. The exception is fetching an image that is cached but stale: the refresh this starts counts as a background render. Every attempt counts as a call, retries included, but not a lookup that is skipped while Trakt is paused
+- Settings are counted for requests with a valid key and valid parameters, however they were answered, and only those that have an effect on the type of image (e.g. no badge position for logos). The values are the configured ones: a badge style of "default" isn't resolved. `/c/` requests count no settings, as the redirect to them already did
+- Visitors choose the values, so each setting has a limited set of them to keep the table small: only the first source of a rating order is recorded, and languages that the web interface doesn't offer count as `other`
+- For combinations, a setting is chosen if the URL or the API key's own settings change it from the server's default at the time. A key saves all settings at once, and the URL builder always adds five, so those left at the default would seem to belong together otherwise. The values of edge insets are not recorded in pairs
 - Clearing the cache keeps the history. Deleting an API key removes it from the list of keys, but its requests stay in the totals
 
 Counting only touches memory. The counts are added to the database once a minute, in one short transaction, and again on shutdown: when the signal arrives, and once the last requests are done. A crash loses up to a minute. If saving fails, the counts are kept and saved the next time. Rows older than 90 days are deleted at startup and every 6 hours.

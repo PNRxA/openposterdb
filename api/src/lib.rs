@@ -252,7 +252,7 @@ pub const SCHEMA_SQL: &[&str] = &[
         UNIQUE(hash, tail)
     )",
     // How requests were answered, by the hour (as the unix time it began at) and kind
-    // of image. This and the next two are written by `services::usage`.
+    // of image. This and the next four are written by `services::usage`.
     "CREATE TABLE IF NOT EXISTS usage_images (
         hour               INTEGER NOT NULL,
         kind               TEXT NOT NULL,
@@ -279,6 +279,25 @@ pub const SCHEMA_SQL: &[&str] = &[
         calls   INTEGER NOT NULL DEFAULT 0,
         errors  INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (hour, service)
+    ) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS usage_settings (
+        hour          INTEGER NOT NULL,
+        setting       TEXT NOT NULL,
+        value         TEXT NOT NULL,
+        url_changed   INTEGER NOT NULL DEFAULT 0,
+        url_default   INTEGER NOT NULL DEFAULT 0,
+        from_api_key  INTEGER NOT NULL DEFAULT 0,
+        from_defaults INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, setting, value)
+    ) WITHOUT ROWID",
+    // Here `hour` is the first one of a UTC day. See `services::setting_pairs`.
+    "CREATE TABLE IF NOT EXISTS usage_setting_pairs (
+        hour     INTEGER NOT NULL,
+        kind     TEXT NOT NULL,
+        a        TEXT NOT NULL,
+        b        TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, kind, a, b)
     ) WITHOUT ROWID",
 ];
 

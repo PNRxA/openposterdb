@@ -49,6 +49,8 @@ const full = computed(() => props.max ?? Math.max(1, ...rows.value.map((row) => 
 
 <template>
   <StatsPanel :title="title" :note="note">
+    <!-- Controls. -->
+    <slot />
     <p v-if="!items.length" class="py-2 text-sm text-muted-foreground">{{ emptyText }}</p>
     <ul v-else class="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 gap-y-2.5">
       <li v-for="row in rows" :key="row.key" class="col-span-full grid grid-cols-subgrid items-baseline gap-y-1 text-sm">

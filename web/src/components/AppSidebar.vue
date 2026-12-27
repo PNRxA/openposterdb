@@ -78,6 +78,8 @@ function handleLogout() {
   auth.logout()
   router.push('/login')
 }
+/** Also on the pages below it. */
+const isActive = (path: string) => route.path === path || (path !== '/admin' && route.path.startsWith(`${path}/`))
 </script>
 
 <template>
@@ -106,8 +108,12 @@ function handleLogout() {
           <SidebarSeparator v-if="i > 0" class="mx-2.5 my-2.25 group-data-[collapsible=icon]:mx-1.5" />
           <SidebarMenu class="gap-0.5">
             <SidebarMenuItem v-for="item in group" :key="item.to">
-              <SidebarMenuButton as-child :is-active="route.path === item.to" :tooltip="item.title">
-                <router-link :to="item.to" @click="onNavigate">
+              <SidebarMenuButton as-child :is-active="isActive(item.to)" :tooltip="item.title">
+                <router-link
+                  :to="item.to"
+                  :aria-current="route.path === item.to ? 'page' : isActive(item.to) ? 'true' : undefined"
+                  @click="onNavigate"
+                >
                   <component :is="item.icon" aria-hidden="true" />
                   <span :class="collapsed && 'sr-only'">{{ item.title }}</span>
                   <span

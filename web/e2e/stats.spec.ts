@@ -2,6 +2,15 @@ import { test, expect, type Page } from '@playwright/test'
 
 const zero = { requests: 0, hits: 0, renders: 0, redirects: 0, client_errors: 0, server_errors: 0, background_renders: 0 }
 
+const setting = (from_url: number, from_defaults: number, values: [string, number][]) => ({
+  requests: from_url + from_defaults,
+  from_url,
+  url_changed: from_url,
+  from_api_key: 0,
+  from_defaults,
+  values: values.map(([value, requests]) => ({ value, requests })),
+})
+
 /** Made-up usage, as the test server may not have counted anything yet. */
 async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {}) {
   const today = Math.floor(Date.UTC(2026, 11, 24) / 1000)
@@ -22,6 +31,11 @@ async function mockUsage(page: Page, mode: { external_cache_only?: boolean } = {
         upstream: [{ service: 'tmdb', calls: 200, errors: 10 }],
         keyed_requests: 50,
         api_keys: [{ id: 0, name: 'Free key', requests: 50 }],
+        settings_since: today - 365 * 86400,
+        settings: {
+          badge_background: setting(20, 30, [['d', 30], ['t', 20]]),
+          ratings_order: setting(5, 45, [['mal', 45], ['rta', 5]]),
+        },
       },
     })
   })
@@ -88,6 +102,45 @@ test.describe('stats', () => {
     await chart.getByRole('button', { name: 'Show requests over time as a table' }).click()
     await expect(chart.getByRole('row')).toHaveCount(8)
   })
+
+  for (const width of [375, 1280]) {
+    test(`shows which settings are used together on a ${width}px screen`, async ({ page }) => {
+      await mockUsage(page)
+      const shape = { setting: 'badge_shape', value: 'p' }
+      const background = { setting: 'badge_background', value: 't' }
+      const names = ['badge_shape', 'badge_background', 'lang', 'position', 'fit', 'split', 'textless', 'badge_size', 'font_size', 'blur']
+      await page.route('**/api/admin/stats/settings?*', (route) =>
+        route.fulfill({
+          json: {
+            range: '7d',
+            requests: 500,
+            requests_with_choice: 300,
+            defaults: { badge_background: [{ value: 'd', images: ['poster', 'logo', 'backdrop', 'episode'] }] },
+            settings: names.map((setting) => ({ setting, requests: 100 })),
+            setting_pairs: [{ a: { setting: 'badge_background' }, b: { setting: 'badge_shape' }, requests: 80, a_requests: 100, b_requests: 100, expected: 20 }],
+            values: [{ ...shape, requests: 100 }, { ...background, requests: 100 }],
+            value_pairs: [{ a: background, b: shape, requests: 80, a_requests: 100, b_requests: 100, expected: 20 }],
+          },
+        }),
+      )
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/admin/stats')
+      await expect(page.getByTestId('settings-in-url').getByRole('listitem').first()).toContainText('Badge background')
+      await page.getByRole('link', { name: 'Show more: all settings' }).click()
+      await expect(page).toHaveURL(/\/admin\/stats\/settings$/)
+      await expect(page.getByRole('table').getByRole('cell', { name: '80%' })).toHaveCount(2)
+      await expect(page.getByRole('group', { name: 'Strongest links' })).toContainText('4×')
+
+      await expect(page.getByRole('group', { name: 'Badge background' })).toContainText('Default: ')
+
+      const partners = page.getByRole('group', { name: 'Chosen together with' })
+      await expect(partners.getByRole('listitem')).toContainText('Badge background: Transparent')
+      await partners.getByRole('combobox').click()
+      await page.getByRole('option', { name: 'Badge background: Transparent' }).click()
+      await expect(partners.getByRole('listitem')).toContainText('Badge shape: Pill')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    })
+  }
 
   test('one section can fail and recover without the other', async ({ page }) => {
     // The page retries by itself first.

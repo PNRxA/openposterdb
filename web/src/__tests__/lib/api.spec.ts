@@ -53,8 +53,13 @@ describe('api', () => {
 
     await adminApi.getUsageStats('30d')
     await adminApi.getCacheStats()
+    await adminApi.getSettingPairs('7d')
 
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/admin/stats/usage?range=30d', '/api/admin/stats/cache'])
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/admin/stats/usage?range=30d',
+      '/api/admin/stats/cache',
+      '/api/admin/stats/settings?range=7d',
+    ])
   })
 
   it('post sends JSON body', async () => {

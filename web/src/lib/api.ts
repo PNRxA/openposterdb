@@ -159,6 +159,57 @@ export interface RequestCounts {
   background_renders: number
 }
 
+/** A setting, or a value of one. */
+export interface SettingChoice {
+  setting: string
+  value?: string
+}
+
+export interface SettingPair {
+  a: SettingChoice
+  b: SettingChoice
+  requests: number
+  /** Requests with `a`, for the image types that both have an effect on. */
+  a_requests: number
+  b_requests: number
+  /** How many there would be if the two had nothing to do with each other. */
+  expected: number
+}
+
+export interface SettingDefault {
+  value: string
+  images: ImageKind[]
+}
+
+/** `GET /api/admin/stats/settings`: what requests choose together. Lists have the most used first. */
+export interface SettingPairs {
+  range: UsageRange
+  requests: number
+  /** Those that choose any setting. */
+  requests_with_choice: number
+  settings: (SettingChoice & { requests: number })[]
+  /** All that have an image type in common, also if no request chose both. */
+  setting_pairs: SettingPair[]
+  values: (SettingChoice & { requests: number })[]
+  value_pairs: SettingPair[]
+  /** The server's current ones by setting, with the image types that each value is for. */
+  defaults: Record<string, SettingDefault[]>
+}
+
+/** How many requests used a setting, by where its value came from and by value. */
+export interface SettingUsage {
+  /** For images that the setting has an effect on: the sum of the three origins. */
+  requests: number
+  from_url: number
+  /** Those of `from_url` that differ from the default. */
+  url_changed: number
+  /** Only if it differs from the default. */
+  from_api_key: number
+  from_defaults: number
+  /** Most used first. For `ratings_exclude`, a request counts for each source, or for "" if it excludes none. */
+  values: { value: string; requests: number }[]
+}
+
 /** `GET /api/admin/stats/usage`. */
 export interface UsageStats {
   /** The server has images in memory only, and a CDN keeps them. Absent on older servers. */
@@ -176,6 +227,10 @@ export interface UsageStats {
   keyed_requests?: number
   /** The 20 busiest. The free key has ID 0. */
   api_keys: { id: number; name: string; requests: number }[]
+  /** Null until settings are counted. Absent on older servers. */
+  settings_since?: number | null
+  /** By query parameter. Absent on older servers. */
+  settings?: Record<string, SettingUsage>
 }
 
 /** One item of `GET /api/keys`. */
@@ -273,6 +328,8 @@ function purgeUrl(kind: string, idType: string, idValue: string, scope: PurgeSco
 export const adminApi = {
   getStats: (): Promise<Response> => get('/api/admin/stats'),
   getCacheStats: (): Promise<Response> => get('/api/admin/stats/cache'),
+  /** By UTC day, so not for 24h. */
+  getSettingPairs: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/settings', { range })),
   getUsageStats: (range: UsageRange): Promise<Response> => get(buildUrl('/api/admin/stats/usage', { range })),
   /** Clear every cached image, and the index of which rating sources each title has if asked to. */
   purgeAll: (ratingsIndex: boolean): Promise<Response> => post(`/api/admin/cache/purge?ratings_index=${ratingsIndex}`),

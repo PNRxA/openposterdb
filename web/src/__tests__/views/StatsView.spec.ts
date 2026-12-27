@@ -198,6 +198,40 @@ describe('StatsView', () => {
       expect(panel('Requests by API key').text()).toContain(text)
     })
 
+    describe('settings', () => {
+      const setting = (from_url: number) => ({ requests: 200, from_url, url_changed: from_url / 2, from_api_key: 0, from_defaults: 200 - from_url, values: [] })
+      const settings = Object.fromEntries(
+        ['lang', 'position', 'fit', 'split', 'blur', 'textless', 'badge_size', 'badge_shape'].map((key, i) => [key, setting(i * 10)]),
+      )
+      const link = () => wrapper.get('[data-testid="settings-in-url"] a').attributes('href')
+
+      it('shows the most used in URLs, and links to the rest', async () => {
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings })))
+        await mountView()
+        const list = items('Settings set in the URL')
+        expect(list).toHaveLength(6)
+        expect(list[0]).toBe('Badge shape 35 of 70')
+        expect(wrapper.get('[data-testid="settings-in-url"]').text()).not.toContain('counted since')
+        expect(link()).toBe('/admin/stats/settings')
+        await wrapper.get('[data-testid="range-90d"]').trigger('click')
+        await flushPromises()
+        expect(link()).toBe('/admin/stats/settings?range=90d')
+      })
+
+      it('say when their counts began', async () => {
+        const { buckets, bucket_secs } = usage('7d')
+        const settings_since = buckets[0]!.start + bucket_secs * 2
+        mockAdminApi.getUsageStats.mockResolvedValue(ok(usage('7d', { settings, settings_since })))
+        await mountView()
+        expect(wrapper.get('[data-testid="settings-in-url"]').text()).toContain('Settings are counted since')
+      })
+
+      it('are left out when the server does not send them', async () => {
+        await mountView()
+        expect(wrapper.find('[data-testid="settings-in-url"]').exists()).toBe(false)
+      })
+    })
+
     it('reads a chart with the arrow keys', async () => {
       await mountView()
       const chart = panel('Requests over time')

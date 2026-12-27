@@ -22,7 +22,9 @@ use openposterdb_api::services::db::{self, ImageSize};
 use openposterdb_api::services::image_download::ImageDownloadLimits;
 use openposterdb_api::services::tmdb::TmdbClient;
 use openposterdb_api::services::trakt::TraktClient;
-use openposterdb_api::services::usage::{self, CountedClient, Outcome, Usage, UsageRange, FREE_KEY_ID};
+use openposterdb_api::handlers::{image::ImageQuery, used_settings::used_settings};
+use openposterdb_api::services::setting_pairs;
+use openposterdb_api::services::usage::{self, CountedClient, Outcome, SettingOrigin, Usage, UsageRange, FREE_KEY_ID};
 use openposterdb_api::{build_app, AppState, SCHEMA_SQL};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, SqlxSqliteConnector, Statement, TransactionTrait};
 use serde_json::{json, Value};
@@ -636,7 +638,7 @@ async fn shutdown_saves_counts_at_the_signal_and_after_the_last_request() {
 async fn endpoint_needs_an_admin_and_a_known_range() {
     let (app, _state) = common::setup_test_app().await;
     let key_token = common::setup_api_key_session(&app).await;
-    for uri in ["/api/admin/stats/usage", "/api/admin/stats/cache"] {
+    for uri in ["/api/admin/stats/usage", "/api/admin/stats/settings", "/api/admin/stats/cache"] {
         assert_eq!(get(&app, uri, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(get(&app, uri, Some(&key_token)).await.0, StatusCode::UNAUTHORIZED);
     }
@@ -690,7 +692,7 @@ async fn an_empty_history_is_all_zeros() {
             json!({
                 "external_cache_only": false, "range": range, "bucket_secs": bucket_secs, "tracking_since": null, "totals": zeros,
                 "by_kind": {"poster": zeros, "logo": zeros, "backdrop": zeros, "episode": zeros},
-                "upstream": [], "keyed_requests": 0, "api_keys": []
+                "upstream": [], "keyed_requests": 0, "api_keys": [], "settings_since": null, "settings": {}
             })
         );
     }
@@ -734,4 +736,287 @@ async fn a_report_covers_its_range_only() {
 
     let month = usage::report(&state.db, UsageRange::Month, NOW).await.unwrap();
     assert_eq!((month.totals.requests, month.totals.client_errors), (30, 1));
+}
+
+// --- Settings ---
+
+/// The counts of a setting as `[from_url, from_api_key, from_defaults]`, and its values.
+fn setting(report: &Value, name: &str) -> (Value, Value) {
+    let usage = &report["settings"][name];
+    let origins = [&usage["from_url"], &usage["from_api_key"], &usage["from_defaults"]];
+    assert_eq!(usage["requests"].as_i64(), origins.iter().map(|n| n.as_i64()).sum(), "{name}");
+    let values = usage["values"].as_array().unwrap().iter().map(|v| json!([v["value"], v["requests"]])).collect();
+    (json!(origins), values)
+}
+
+#[tokio::test]
+async fn settings_are_counted_by_value_and_origin() {
+    let s = server(true).await;
+    let token = common::setup_admin(&s.app).await;
+    let (id, key) = s.create_key(&token, "Own settings").await;
+    let mut own = db::RenderSettings { is_default: false, ratings_limit: 0, ..Default::default() };
+    own.poster_badge_shape = db::BadgeShape::Pill;
+    s.state.settings_cache.insert(id, Arc::new(own)).await;
+
+    // Redirects, so that nothing is asked for artwork in these languages and sizes.
+    assert_eq!(s.status(&poster(FREE, ID)).await, 302);
+    assert_eq!(s.status(&format!("{}&badge_shape=p&imageSize=large&lang=zz", poster(FREE, ID))).await, 302);
+    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg?badge_size=xl")).await, 302);
+
+    let report = s.report().await;
+    assert_eq!(setting(&report, "badge_shape"), (json!([1, 1, 1]), json!([["p", 2], ["r", 1]])));
+    assert_eq!(setting(&report, "ratings_limit"), (json!([2, 1, 0]), json!([["0", 3]])));
+    assert_eq!(setting(&report, "badge_size"), (json!([1, 0, 2]), json!([["m", 2], ["xl", 1]])));
+    // Has no setting of its own, so the key's settings can't be where it came from.
+    assert_eq!(setting(&report, "imageSize"), (json!([1, 0, 2]), json!([["medium", 2], ["large", 1]])));
+    // Made up languages share one row. The key saved the default, which is no choice.
+    assert_eq!(setting(&report, "lang"), (json!([1, 0, 2]), json!([["en", 2], ["other", 1]])));
+    assert!(report["settings_since"].is_i64());
+}
+
+#[tokio::test]
+async fn excluded_sources_count_each_but_their_request_once() {
+    let s = server(false).await;
+    for query in ["", "&ratings_exclude=rt,imdb", "&ratings_exclude=rt"] {
+        assert_eq!(s.status(&format!("{}{query}", poster(FREE, ID))).await, 200);
+    }
+    let report = s.report().await;
+    assert_eq!(setting(&report, "ratings_exclude"), (json!([2, 0, 1]), json!([["rt", 2], ["", 1], ["imdb", 1]])));
+}
+
+#[tokio::test]
+async fn only_settings_with_an_effect_on_the_image_are_counted() {
+    let s = server(true).await;
+    let names = |report: &Value| report["settings"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    // Parameters that don't apply are ignored here like they are when rendering.
+    let uri = format!("/{FREE}/imdb/logo-default/{ID}.png?position=tl&blur=true&split=true&textless=true");
+    assert_eq!(s.status(&uri).await, 302);
+    let logo = names(&s.report().await);
+    for name in ["position", "badge_direction", "blur", "split", "textless", "fit", "edge_inset_x"] {
+        assert!(!logo.contains(&name.to_string()), "{name}");
+    }
+    assert!(logo.contains(&"lang".to_string()));
+
+    assert_eq!(s.status(&format!("/{FREE}/imdb/episode-default/{ID}.jpg?blur=true")).await, 302);
+    let report = s.report().await;
+    assert_eq!(setting(&report, "blur"), (json!([1, 0, 0]), json!([["true", 1]])));
+    assert_eq!(report["settings"]["lang"]["requests"], 1);
+    assert_eq!(report["settings"]["image_source"]["requests"], 1);
+
+    assert_eq!(s.status(&format!("/{FREE}/imdb/backdrop-default/{ID}.jpg?edge_inset_x=999")).await, 302);
+    assert_eq!(setting(&s.report().await, "edge_inset_x"), (json!([1, 0, 0]), json!([["50", 1]])));
+}
+
+#[tokio::test]
+async fn refused_and_content_addressed_requests_count_no_settings() {
+    let s = server(true).await;
+    assert_eq!(s.status(&format!("/{FREE}/imdb/poster-default/{ID}.jpg?lang=!")).await, 400);
+    assert_eq!(s.status(&format!("/{FREE}/imdb/poster-default/{ID}.jpg?ratings_limit=99")).await, 400);
+    assert_eq!(s.status(&poster(&"0".repeat(64), ID)).await, 401);
+    let report = s.report().await;
+    assert_eq!((&report["settings"], &report["settings_since"]), (&json!({}), &Value::Null));
+
+    let req = Request::builder().uri(poster(FREE, ID)).body(Body::empty()).unwrap();
+    let res = s.app.clone().oneshot(req).await.unwrap();
+    let address = res.headers()["location"].to_str().unwrap().to_string();
+    assert_eq!(s.status(&address).await, 200);
+    assert_eq!(s.report().await["settings"]["ratings_limit"]["requests"], 1);
+}
+
+// --- Settings chosen together ---
+
+async fn pairs(s: &Server, range: UsageRange) -> Value {
+    s.state.usage.flush(&s.state.db).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    serde_json::to_value(setting_pairs::report(&s.state.db, range, now).await.unwrap()).unwrap()
+}
+
+fn no_query() -> ImageQuery {
+    serde_json::from_value(json!({})).unwrap()
+}
+
+/// The choices of a list with their requests, as "setting=value" or "a + b".
+fn chosen(list: &Value) -> Vec<(String, i64)> {
+    let name = |c: &Value| match c["value"].as_str() {
+        Some(value) => format!("{}={value}", c["setting"].as_str().unwrap()),
+        None => c["setting"].as_str().unwrap().to_string(),
+    };
+    let entry = |c: &Value| if c["a"].is_object() { format!("{} + {}", name(&c["a"]), name(&c["b"])) } else { name(c) };
+    list.as_array().unwrap().iter().map(|c| (entry(c), c["requests"].as_i64().unwrap())).collect()
+}
+
+fn owned(list: &[(&str, i64)]) -> Vec<(String, i64)> {
+    list.iter().map(|&(name, n)| (name.to_string(), n)).collect()
+}
+
+#[tokio::test]
+async fn settings_in_one_url_are_counted_together() {
+    let s = server(true).await;
+    let url = |kind: &str, query: &str| format!("/{FREE}/imdb/{kind}-default/{ID}.jpg?{query}");
+    for query in ["", "badge_shape=p", "badge_shape=p&lang=de", "lang=de&badge_shape=p"] {
+        assert_eq!(s.status(&url("poster", query)).await, 302);
+    }
+    // Has no effect on logos, so it isn't chosen.
+    assert_eq!(s.status(&url("logo", "blur=true&lang=de")).await, 302);
+
+    let report = pairs(&s, UsageRange::Week).await;
+    assert_eq!((&report["requests"], &report["requests_with_choice"]), (&json!(5), &json!(4)));
+    assert_eq!(chosen(&report["settings"]), owned(&[("badge_shape", 3), ("lang", 3)]));
+    assert_eq!(chosen(&report["values"]), owned(&[("badge_shape=p", 3), ("lang=de", 3)]));
+    assert_eq!(chosen(&report["setting_pairs"]), owned(&[("badge_shape + lang", 2)]));
+    let pair = &report["setting_pairs"][0];
+    assert_eq!((&pair["a_requests"], &pair["b_requests"]), (&json!(3), &json!(3)));
+    assert_eq!(chosen(&report["value_pairs"]), owned(&[("badge_shape=p + lang=de", 2)]));
+    // Of 4 posters, 3 have the shape and 2 the language. The logo adds nothing.
+    assert_eq!(report["value_pairs"][0]["expected"], 1.5);
+}
+
+#[tokio::test]
+async fn only_what_a_key_changes_is_chosen() {
+    let s = server(true).await;
+    let token = common::setup_admin(&s.app).await;
+    let (id, key) = s.create_key(&token, "Own settings").await;
+    let own = db::RenderSettings {
+        is_default: false,
+        poster_badge_shape: db::BadgeShape::Pill,
+        ratings_exclude: "rt,rta".into(),
+        backdrop_edge_inset_x: 7,
+        ..Default::default()
+    };
+    s.state.settings_cache.insert(id, Arc::new(own)).await;
+    assert_eq!(s.status(&format!("/{key}/imdb/poster-default/{ID}.jpg")).await, 302);
+    let report = pairs(&s, UsageRange::Month).await;
+    assert_eq!(chosen(&report["settings"]), owned(&[("badge_shape", 1), ("ratings_exclude", 1)]));
+    let expected = [
+        ("badge_shape=p + ratings_exclude=rt", 1),
+        ("badge_shape=p + ratings_exclude=rta", 1),
+        ("ratings_exclude=rt + ratings_exclude=rta", 1),
+    ];
+    assert_eq!(chosen(&report["value_pairs"]), owned(&expected));
+
+    assert_eq!(s.status(&format!("/{key}/imdb/backdrop-default/{ID}.jpg?badge_size=l")).await, 302);
+    let report = pairs(&s, UsageRange::Month).await;
+    assert!(chosen(&report["setting_pairs"]).contains(&("badge_size + edge_inset_x".into(), 1)));
+    assert!(!report["values"].to_string().contains("edge_inset"), "their values are not recorded");
+}
+
+/// As the URL builder of the web interface does for five settings.
+#[tokio::test]
+async fn defaults_in_the_url_are_not_chosen() {
+    let s = server(true).await;
+    let url = format!("/{FREE}/imdb/poster-default/{ID}.jpg?position=bc&label_style=o&ratings_limit=3&imageSize=medium");
+    assert_eq!(s.status(&url).await, 302);
+    assert_eq!(s.status(&url.replace("=bc", "=tl")).await, 302);
+    let report = pairs(&s, UsageRange::Week).await;
+    assert_eq!((&report["requests"], &report["requests_with_choice"]), (&json!(2), &json!(1)));
+    assert_eq!(chosen(&report["settings"]), owned(&[("position", 1)]));
+    let usage = s.report().await;
+    let in_url = |name: &str| [&usage["settings"][name]["from_url"], &usage["settings"][name]["url_changed"]].map(|n| n.as_i64());
+    assert_eq!(in_url("position"), [Some(2), Some(1)]);
+    assert_eq!(in_url("label_style"), [Some(2), Some(0)]);
+    assert_eq!(in_url("imageSize"), [Some(2), Some(0)]);
+}
+
+#[test]
+fn a_key_changes_a_setting_if_its_whole_value_differs() {
+    let changed = |edit: fn(&mut db::RenderSettings)| {
+        let global = db::RenderSettings { ratings_exclude: "rt,imdb".into(), lang: "xx".into(), ..Default::default() };
+        let mut own = db::RenderSettings { is_default: false, ..global.clone() };
+        edit(&mut own);
+        let used = used_settings(&own, &global, &no_query(), ImageType::Poster, None);
+        let mut names: Vec<_> = used.iter().filter(|u| u.origin == SettingOrigin::ApiKey).map(|u| u.setting).collect();
+        names.dedup();
+        names
+    };
+    assert!(changed(|_| {}).is_empty());
+    // Still has the same source first.
+    assert_eq!(changed(|s| s.ratings_order = "mal,trakt,imdb".into()), ["ratings_order"]);
+    // Both are recorded as "other".
+    assert_eq!(changed(|s| s.lang = "yy".into()), ["lang"]);
+    assert!(changed(|s| s.ratings_exclude = "imdb,rt".into()).is_empty(), "the same sources");
+    assert_eq!(changed(|s| s.ratings_exclude = "".into()), ["ratings_exclude"]);
+}
+
+#[test]
+fn settings_apply_to_the_same_images_everywhere() {
+    let settings = db::RenderSettings::default();
+    let names = |kind| -> Vec<_> {
+        used_settings(&settings, &settings, &no_query(), kind, None).iter().map(|u| u.setting).collect()
+    };
+    let all: Vec<_> = ImageType::ALL.into_iter().flat_map(names).collect();
+    for kind in ImageType::ALL {
+        for name in &all {
+            assert_eq!(names(kind).contains(name), setting_pairs::applies_to(name, kind), "{name} {kind:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pairs_only_compare_images_that_both_settings_apply_to() {
+    let s = server(true).await;
+    let url = |kind: &str, query: &str| format!("/{FREE}/imdb/{kind}-default/{ID}.jpg?{query}");
+    for (kind, query) in [
+        ("poster", "lang=de&position=tl"),
+        ("poster", "lang=de"),
+        ("logo", "lang=de"),
+        ("backdrop", "position=tl"),
+        ("episode", "blur=true"),
+    ] {
+        assert_eq!(s.status(&url(kind, query)).await, 302);
+    }
+    let report = pairs(&s, UsageRange::Week).await;
+    // Episodes have no language, so those two can't meet. Position and blur could.
+    assert_eq!(chosen(&report["setting_pairs"]), owned(&[("lang + position", 1), ("blur + position", 0)]));
+    let pair = &report["setting_pairs"][0];
+    assert_eq!((&pair["a_requests"], &pair["b_requests"]), (&json!(2), &json!(1)));
+    assert_eq!(pair["expected"], 1.0);
+}
+
+#[tokio::test]
+async fn the_report_has_the_current_defaults() {
+    let s = server(false).await;
+    let token = common::setup_admin(&s.app).await;
+    let global = db::RenderSettings {
+        ratings_limit: 4,
+        logo_ratings_limit: 4,
+        backdrop_ratings_limit: 6,
+        episode_ratings_limit: 1,
+        ratings_exclude: "rt,imdb".into(),
+        ..Default::default()
+    };
+    s.state.global_settings_cache.insert((), Arc::new(global)).await;
+    let (status, body) = get(&s.app, "/api/admin/stats/settings", Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let defaults = &body["defaults"];
+    let all = json!(["poster", "logo", "backdrop", "episode"]);
+    assert_eq!(
+        defaults["ratings_limit"],
+        json!([
+            {"value": "4", "images": ["poster", "logo"]},
+            {"value": "6", "images": ["backdrop"]},
+            {"value": "1", "images": ["episode"]}
+        ])
+    );
+    assert_eq!(defaults["lang"], json!([{"value": "en", "images": ["poster", "logo"]}]));
+    assert_eq!(defaults["ratings_exclude"], json!([{"value": "imdb", "images": all}, {"value": "rt", "images": all}]));
+    assert_eq!(defaults["imageSize"], json!([{"value": "medium", "images": all}]));
+}
+
+#[tokio::test]
+async fn setting_pairs_cover_whole_days_and_expire() {
+    let (_app, state) = common::setup_test_app().await;
+    let token = common::setup_admin(&_app).await;
+    let (status, _) = get(&_app, "/api/admin/stats/settings?range=24h", Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let all = setting_pairs::pairs(&[]);
+    for days in [0, 6, 7, 89, 91] {
+        state.usage.record_settings_at(NOW - days * DAY, ImageType::Poster, &[], &all);
+    }
+    state.usage.flush(&state.db).await.unwrap();
+    for (range, requests) in [(UsageRange::Week, 2), (UsageRange::Month, 3), (UsageRange::Quarter, 4)] {
+        assert_eq!(setting_pairs::report(&state.db, range, NOW).await.unwrap().requests, requests);
+    }
+    assert_eq!(usage::delete_expired(&state.db, NOW).await.unwrap(), 1);
+    assert_eq!(setting_pairs::report(&state.db, UsageRange::Quarter, NOW).await.unwrap().requests, 4);
 }
