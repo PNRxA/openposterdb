@@ -109,10 +109,12 @@ fn preview_render_settings(
     ratings_limit: i32,
     ratings_order: &str,
     ratings_exclude: &str,
+    letterboxd_ten_point: bool,
 ) -> RenderSettings {
     let mut s = RenderSettings::default();
     s.ratings_order = std::sync::Arc::from(ratings_order);
     s.ratings_exclude = std::sync::Arc::from(ratings_exclude);
+    s.letterboxd_ten_point = letterboxd_ten_point;
     match kind {
         cache::ImageType::Poster => {
             s.ratings_limit = ratings_limit;
@@ -207,7 +209,7 @@ pub async fn preview_poster(
     let split = query.split.unwrap_or(false);
     let poster_fit = query.fit.unwrap_or_else(db::default_poster_fit);
     let ratings_suffix = ratings::ratings_cache_suffix(ratings_order, ratings_exclude, ratings_limit);
-    let mut preview_settings = preview_render_settings(cache::ImageType::Poster, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude);
+    let mut preview_settings = preview_render_settings(cache::ImageType::Poster, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude, query.letterboxd_ten_point.unwrap_or(false));
     preview_settings.poster_badge_split = split;
     preview_settings.poster_fit = poster_fit;
     let suffix = serve::settings_cache_suffix_with_ratings(&preview_settings, cache::ImageType::Poster, image_size, &ratings_suffix);
@@ -228,7 +230,7 @@ pub async fn preview_poster(
 
     // 3. Render and cache to both layers
     let badges = sample_badges();
-    let badges = ratings::apply_rating_preferences(badges, ratings_order, ratings_exclude, ratings_limit);
+    let badges = ratings::badges_to_show(badges, &preview_settings, ratings_limit);
 
     let poster_png: &'static Vec<u8> = &SAMPLE_POSTER_PNG;
     let font = state.font.clone();
@@ -267,7 +269,7 @@ pub async fn preview_logo(
     let label_style = query.label_style.unwrap_or(db::default_label_style());
     let badge_appearance = preview_badge_appearance(&query);
     let ratings_suffix = ratings::ratings_cache_suffix(ratings_order, ratings_exclude, ratings_limit);
-    let preview_settings = preview_render_settings(cache::ImageType::Logo, badge_style, label_style, badge_size, BadgePosition::BottomCenter, BadgeDirection::Horizontal, badge_appearance, ratings_limit, ratings_order, ratings_exclude);
+    let preview_settings = preview_render_settings(cache::ImageType::Logo, badge_style, label_style, badge_size, BadgePosition::BottomCenter, BadgeDirection::Horizontal, badge_appearance, ratings_limit, ratings_order, ratings_exclude, query.letterboxd_ten_point.unwrap_or(false));
     let suffix = serve::settings_cache_suffix_with_ratings(&preview_settings, cache::ImageType::Logo, image_size, &ratings_suffix);
     let cache_key = format!("preview-logo:{suffix}");
     let cache_path = cache::preview_path(&state.config.cache_dir, cache::ImageType::Logo, &suffix, "png")?;
@@ -283,7 +285,7 @@ pub async fn preview_logo(
     }
 
     let badges = sample_badges();
-    let badges = ratings::apply_rating_preferences(badges, ratings_order, ratings_exclude, ratings_limit);
+    let badges = ratings::badges_to_show(badges, &preview_settings, ratings_limit);
 
     let logo_png: &'static Vec<u8> = &SAMPLE_LOGO_PNG;
     let font = state.font.clone();
@@ -326,7 +328,7 @@ pub async fn preview_backdrop(
     let edge_inset_x = db::clamp_edge_inset(query.edge_inset_x.unwrap_or(0));
     let edge_inset_y = db::clamp_edge_inset(query.edge_inset_y.unwrap_or(0));
     let ratings_suffix = ratings::ratings_cache_suffix(ratings_order, ratings_exclude, ratings_limit);
-    let mut preview_settings = preview_render_settings(cache::ImageType::Backdrop, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude);
+    let mut preview_settings = preview_render_settings(cache::ImageType::Backdrop, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude, query.letterboxd_ten_point.unwrap_or(false));
     preview_settings.backdrop_edge_inset_x = edge_inset_x;
     preview_settings.backdrop_edge_inset_y = edge_inset_y;
     let suffix = serve::settings_cache_suffix_with_ratings(&preview_settings, cache::ImageType::Backdrop, image_size, &ratings_suffix);
@@ -344,7 +346,7 @@ pub async fn preview_backdrop(
     }
 
     let badges = sample_badges();
-    let badges = ratings::apply_rating_preferences(badges, ratings_order, ratings_exclude, ratings_limit);
+    let badges = ratings::badges_to_show(badges, &preview_settings, ratings_limit);
 
     let backdrop_png: &'static Vec<u8> = &SAMPLE_BACKDROP_PNG;
     let font = state.font.clone();
@@ -408,7 +410,7 @@ pub async fn preview_episode(
     let badge_appearance = preview_badge_appearance(&query);
     let blur = query.blur.unwrap_or(false);
     let ratings_suffix = ratings::ratings_cache_suffix(ratings_order, ratings_exclude, ratings_limit);
-    let mut preview_settings = preview_render_settings(cache::ImageType::Episode, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude);
+    let mut preview_settings = preview_render_settings(cache::ImageType::Episode, badge_style, label_style, badge_size, position, badge_direction, badge_appearance, ratings_limit, ratings_order, ratings_exclude, query.letterboxd_ten_point.unwrap_or(false));
     preview_settings.episode_blur = blur;
     let suffix = serve::settings_cache_suffix_with_ratings(&preview_settings, cache::ImageType::Episode, image_size, &ratings_suffix);
     let cache_key = format!("preview-episode:{suffix}");
@@ -425,7 +427,7 @@ pub async fn preview_episode(
     }
 
     let badges = sample_badges();
-    let badges = ratings::apply_rating_preferences(badges, ratings_order, ratings_exclude, ratings_limit);
+    let badges = ratings::badges_to_show(badges, &preview_settings, ratings_limit);
 
     let episode_png: &'static Vec<u8> = &SAMPLE_EPISODE_PNG;
     let font = state.font.clone();

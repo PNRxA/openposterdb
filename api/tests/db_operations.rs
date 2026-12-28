@@ -51,6 +51,7 @@ fn test_upsert(key_id: i32) -> UpsertApiKeySettings<'static> {
         logo_font_size: "m",
         backdrop_font_size: "m",
         episode_font_size: "m",
+        letterboxd_ten_point: false,
     }
 }
 

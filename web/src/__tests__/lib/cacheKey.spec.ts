@@ -20,6 +20,7 @@ describe('parseCacheKey', () => {
       shape: 'r',
       background: 'd',
       fontSize: null,
+      letterboxdTenPoint: false,
       imageSize: 'medium',
       edgeInsetX: 0,
       edgeInsetY: 0,
@@ -31,12 +32,12 @@ describe('parseCacheKey', () => {
   })
 
   it('reads every optional poster token in the order the server writes them', () => {
-    // {rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{split}{fit}{is}
-    const key = parseCacheKey('tmdb/movie-550@micartkde.ptl.sh.lt.dv.bxl.shp.bgt.txs.x1.fb.zvl')
+    // {rs}{ps}{bs}{ls}{bd}{bsz}{shp}{bgd}{fs}{lb}{split}{fit}{is}
+    const key = parseCacheKey('tmdb/movie-550@milcartkde.ptl.sh.lt.dv.bxl.shp.bgt.txs.lb10.x1.fb.zvl')
     expect(key).toMatchObject({
       idType: 'tmdb',
       titleId: 'movie-550',
-      sources: ['mal', 'imdb', 'mc', 'rta', 'rt', 'tmdb', 'trakt', 'mdblist', 'ebert'],
+      sources: ['mal', 'imdb', 'lb', 'mc', 'rta', 'rt', 'tmdb', 'trakt', 'mdblist', 'ebert'],
       position: 'tl',
       badgeStyle: 'h',
       labelStyle: 't',
@@ -45,6 +46,7 @@ describe('parseCacheKey', () => {
       shape: 'p',
       background: 't',
       fontSize: 'xs',
+      letterboxdTenPoint: true,
       split: true,
       fit: 'blur',
       blur: false,
@@ -136,6 +138,7 @@ describe('describeCacheKey', () => {
   it.each([
     ['tt1@ilr.pbc.sh.lo.dd.bm.shr.bgd.zm', 'Official, bottom center, 3 ratings', 'Rounded, medium, horizontal'],
     ['tt1_b_t@ilrma.ptr.sv.lo.dv.bm.shr.bgd.zm', 'Official, top right, 5 ratings', 'Rounded, medium, vertical'],
+    ['tt1@ilr.pbc.sh.lo.dd.bm.shr.bgd.lb10.zm', 'Official, bottom center, 3 ratings', 'Rounded, medium, horizontal, Letterboxd out of 10'],
     ['tt1_l_t_en@ilrma.sv.lo.bm.shr.bgd.zm', 'Official, 5 ratings below', 'Rounded, medium, vertical'],
     ['tt1_e_t@i.ptr.sv.lo.dv.bm.shr.bgd.blur.zm', 'Official, top right, 1 rating', 'Rounded, medium, vertical, spoiler blur'],
     ['tt1@i.pl.sh.lt.dd.bxs.shp.bgk.txl.x1.fc.zm', 'Text, left, 1 rating', 'Pill, extra small, vertical, split, dark background, extra large text, crop to 2:3'],

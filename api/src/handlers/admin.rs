@@ -221,6 +221,7 @@ pub struct GlobalSettingsResponse {
     pub logo_font_size: FontSize,
     pub backdrop_font_size: FontSize,
     pub episode_font_size: FontSize,
+    pub letterboxd_ten_point: bool,
 }
 
 pub async fn get_settings(
@@ -289,6 +290,7 @@ async fn load_settings(
         logo_font_size: settings.logo_font_size,
         backdrop_font_size: settings.backdrop_font_size,
         episode_font_size: settings.episode_font_size,
+        letterboxd_ten_point: settings.letterboxd_ten_point,
     })
 }
 
@@ -383,6 +385,8 @@ pub struct UpdateGlobalSettingsRequest {
     pub backdrop_font_size: FontSize,
     #[serde(default = "db::default_font_size")]
     pub episode_font_size: FontSize,
+    #[serde(default)]
+    pub letterboxd_ten_point: bool,
 }
 
 pub async fn update_settings(
@@ -425,6 +429,7 @@ async fn save_settings(
     let episode_limit_str = req.episode_ratings_limit.to_string();
     let episode_blur_str = if req.episode_blur { "true" } else { "false" };
     let poster_badge_split_str = if req.poster_badge_split { "true" } else { "false" };
+    let letterboxd_ten_point_str = if req.letterboxd_ten_point { "true" } else { "false" };
     let backdrop_edge_inset_x_str = db::clamp_edge_inset(req.backdrop_edge_inset_x).to_string();
     let backdrop_edge_inset_y_str = db::clamp_edge_inset(req.backdrop_edge_inset_y).to_string();
     let mut batch: Vec<(&str, &str)> = vec![
@@ -472,6 +477,7 @@ async fn save_settings(
         ("logo_font_size", req.logo_font_size.as_str()),
         ("backdrop_font_size", req.backdrop_font_size.as_str()),
         ("episode_font_size", req.episode_font_size.as_str()),
+        ("letterboxd_ten_point", letterboxd_ten_point_str),
     ];
     let free_key_str;
     if state.config.free_key_enabled.is_none() {
