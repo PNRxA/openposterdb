@@ -1,5 +1,6 @@
+use axum::body::{Body, HttpBody};
 use axum::extract::{MatchedPath, Path, Query, Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,42 @@ pub async fn count_request(State(state): State<Arc<AppState>>, path: MatchedPath
         }
     }
     response
+}
+
+/// Leave out the body of an image that the client already has, going by the `ETag`s in
+/// its `If-None-Match`. The request was otherwise handled like any other. Goes around
+/// [`count_request`], so that it counts as a cache hit or a render, whichever it was.
+pub async fn answer_not_modified(req: Request, next: Next) -> Response {
+    let is_head = req.method() == Method::HEAD;
+    let known = req.headers().get_all(header::IF_NONE_MATCH).iter().cloned().collect::<Vec<_>>();
+    let mut response = next.run(req).await;
+    let is_known = response.status() == StatusCode::OK
+        && response.headers().get(header::ETAG).is_some_and(|etag| matches_etag(&known, etag));
+    if !is_known {
+        return response;
+    }
+    let body = std::mem::replace(response.body_mut(), Body::empty());
+    *response.status_mut() = StatusCode::NOT_MODIFIED;
+    response.headers_mut().remove(header::CONTENT_TYPE);
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    // Otherwise a length of 0 is sent for HEAD, as if that were the size of the image.
+    if is_head && let Some(len) = body.size_hint().exact() {
+        response.headers_mut().insert(header::CONTENT_LENGTH, len.into());
+    }
+    response
+}
+
+/// Whether `If-None-Match` headers cover `etag`: `*`, or a list that has it. The
+/// comparison is weak, as the standard asks, since a CDN may have made it a `W/` one.
+/// Splitting at commas is fine although other servers' tags may contain them, as a
+/// piece of such a tag never has both quotes.
+fn matches_etag(if_none_match: &[HeaderValue], etag: &HeaderValue) -> bool {
+    if_none_match
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag).as_bytes() == etag.as_bytes())
 }
 
 /// OpenAPI-only enum for the `id_type` path parameter.
@@ -642,6 +679,7 @@ async fn serve_image(
     match dispatch_image(state, id_type_str, id_value_raw, settings, kind, image_size).await {
         Ok(served) => {
             let mut resp = serve::image_response(served.bytes, content_type);
+            resp.headers_mut().insert(header::ETAG, served.etag);
             resp.extensions_mut().insert(IsRendered(served.rendered));
             resp
         }
@@ -723,10 +761,19 @@ async fn answer_with_settings(
         ("id_type" = IdTypeParam, Path, description = "The type of media ID being used.", example = "imdb"),
         ("id_value" = String, Path, description = "The media ID value. For IMDB use the `tt` prefixed ID (e.g. `tt1234567`). For TMDB prefix with `movie-`, `series-`, or `episode-` (e.g. `movie-550`, `series-1399`, `episode-1396-S1E1`). For TVDB use the numeric ID. Episode IMDb IDs (e.g. `tt0959621`) and TVDB episode IDs are also supported."),
         ImageQuery,
+        ("If-None-Match" = Option<String>, Header, description = "`ETag` of an image the client has. If the image is still the same, the answer is a 304 without a body."),
     ),
     responses(
         (status = 200, description = "Poster image", content_type = "image/jpeg",
-            headers(("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"))),
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
+        (status = 304, description = "The image is still the one named in `If-None-Match`. No body.",
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
         (status = 400, description = "Invalid request — bad ID type, image size, or language format."),
         (status = 401, description = "Invalid or missing API key."),
         (status = 404, description = "Media item not found."),
@@ -752,10 +799,19 @@ pub async fn handler(
         ("id_type" = IdTypeParam, Path, description = "The type of media ID being used.", example = "imdb"),
         ("id_value" = String, Path, description = "The media ID value. For IMDB use the `tt` prefixed ID (e.g. `tt1234567`). For TMDB prefix with `movie-`, `series-`, or `episode-` (e.g. `movie-550`, `series-1399`, `episode-1396-S1E1`). For TVDB use the numeric ID. Episode IMDb IDs (e.g. `tt0959621`) and TVDB episode IDs are also supported."),
         ImageQuery,
+        ("If-None-Match" = Option<String>, Header, description = "`ETag` of an image the client has. If the image is still the same, the answer is a 304 without a body."),
     ),
     responses(
         (status = 200, description = "Logo image", content_type = "image/png",
-            headers(("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"))),
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
+        (status = 304, description = "The image is still the one named in `If-None-Match`. No body.",
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
         (status = 400, description = "Invalid request — bad ID type, image size, or language format."),
         (status = 401, description = "Invalid or missing API key."),
         (status = 404, description = "Media item not found."),
@@ -781,10 +837,19 @@ pub async fn logo_handler(
         ("id_type" = IdTypeParam, Path, description = "The type of media ID being used.", example = "imdb"),
         ("id_value" = String, Path, description = "The media ID value. For IMDB use the `tt` prefixed ID (e.g. `tt1234567`). For TMDB prefix with `movie-`, `series-`, or `episode-` (e.g. `movie-550`, `series-1399`, `episode-1396-S1E1`). For TVDB use the numeric ID. Episode IMDb IDs (e.g. `tt0959621`) and TVDB episode IDs are also supported."),
         ImageQuery,
+        ("If-None-Match" = Option<String>, Header, description = "`ETag` of an image the client has. If the image is still the same, the answer is a 304 without a body."),
     ),
     responses(
         (status = 200, description = "Backdrop image", content_type = "image/jpeg",
-            headers(("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"))),
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
+        (status = 304, description = "The image is still the one named in `If-None-Match`. No body.",
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
         (status = 400, description = "Invalid request — bad ID type, image size, or language format."),
         (status = 401, description = "Invalid or missing API key."),
         (status = 404, description = "Media item not found."),
@@ -810,10 +875,19 @@ pub async fn backdrop_handler(
         ("id_type" = IdTypeParam, Path, description = "The type of media ID being used.", example = "imdb"),
         ("id_value" = String, Path, description = "The media ID value. For IMDB use the `tt` prefixed ID (e.g. `tt1234567`). For TMDB prefix with `movie-`, `series-`, or `episode-` (e.g. `movie-550`, `series-1399`, `episode-1396-S1E1`). For TVDB use the numeric ID. Episode IMDb IDs (e.g. `tt0959621`) and TVDB episode IDs are also supported."),
         ImageQuery,
+        ("If-None-Match" = Option<String>, Header, description = "`ETag` of an image the client has. If the image is still the same, the answer is a 304 without a body."),
     ),
     responses(
         (status = 200, description = "Episode image", content_type = "image/jpeg",
-            headers(("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"))),
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
+        (status = 304, description = "The image is still the one named in `If-None-Match`. No body.",
+            headers(
+                ("Cache-Control" = String, description = "Cache directive, e.g. `public, max-age=3600, stale-while-revalidate=86400`"),
+                ("ETag" = String, description = "Identifies this version of the image. Send it back in `If-None-Match`."),
+            )),
         (status = 400, description = "Invalid request — bad ID type, image size, or language format, or non-episode ID used on episode endpoint."),
         (status = 401, description = "Invalid or missing API key."),
         (status = 404, description = "Episode not found."),
@@ -886,10 +960,11 @@ async fn cdn_handler_inner(
     match dispatch_image(&state, id_type_str, id_value_raw, &settings, kind, image_size).await {
         Ok(served) => {
             let max_age = serve::compute_cdn_max_age(served.release_date.as_deref(), state.config.ratings_min_stale_secs, state.config.ratings_max_age_secs);
-            let (bytes, rendered) = (served.bytes.clone(), served.rendered);
+            let (bytes, etag, rendered) = (served.bytes.clone(), served.etag.clone(), served.rendered);
             let tail = cdn::address_tail(kind, id_value_raw, image_size);
             cdn::record_address(&state, settings_hash, tail, settings, kind, image_size, served).await;
             let mut resp = serve::cdn_image_response(bytes, max_age, content_type);
+            resp.headers_mut().insert(header::ETAG, etag);
             resp.extensions_mut().insert(IsRendered(rendered));
             resp
         }

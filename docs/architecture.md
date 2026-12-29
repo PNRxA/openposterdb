@@ -185,6 +185,8 @@ This doesn't apply to posters with fanart.tv as the preferred source, which are 
 
 The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
 
+Next to the bytes is also the image's `ETag`, a hash of them. It is worked out once, when the image enters memory. A request with a matching `If-None-Match` is handled like any other, refreshes included, but gets a `304` instead of the bytes.
+
 The `available_ratings` row is not rewritten when the same sources and release date were already stored within the last 10 minutes (or `RATINGS_STALE_SECS`, if shorter), so its `updated_at` can lag by that much.
 
 When a ratings provider fails (quota used up, server error, timeout), the badges it supplies are missing from the result. If the title's `available_ratings` row, whatever its age, lists a source that is missing now, the existing image is kept:
@@ -219,7 +221,7 @@ The redirect response uses `Cache-Control: public, max-age=300, stale-while-reva
 | Recently released | `RATINGS_STALE_SECS` plus a quarter of the film's age (1 to about 92 days by default) | Ratings stabilize over time |
 | Older than `RATINGS_MAX_AGE_SECS` (default 1 year) | 1 year | Ratings are settled |
 
-The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge nodes can serve slightly stale content while revalidating in the background. When the CDN revalidates an image that is stale at the origin too, it gets the old image and keeps it for another `max-age`, while the origin makes the new one. So behind a CDN, ratings can be older than the interval above, up to about twice as old for titles requested all the time. The `/c/` routes are rate-limited by IP.
+The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge nodes can serve slightly stale content while revalidating in the background. When the CDN revalidates an image that is stale at the origin too, it gets the old image and keeps it for another `max-age`, while the origin makes the new one. If the image is still the one the CDN has, going by its `ETag`, the answer is a `304` without the image. So behind a CDN, ratings can be older than the interval above, up to about twice as old for titles requested all the time. The `/c/` routes are rate-limited by IP.
 
 **Settings behind a hash:** The origin keeps the settings hash → settings mapping in memory for 5 minutes. When a `/c/` request is answered with an image, the settings are also stored in the `cdn_settings` table, and the image's `image_meta` row refers to them. So a `/c/` URL that has served an image keeps working at the origin after those 5 minutes and after a restart. Details:
 
@@ -301,6 +303,7 @@ The server counts image requests by how they were answered (from the cache, rend
 - **The history starts when you upgrade** to a version that has it. Nothing earlier can be reconstructed
 - No titles, IP addresses or other details of a request are recorded. A request without a valid key only adds to the totals, and so does one refused before its key was looked up (e.g. by the rate limiter, or for an invalid `imageSize`). `/c/` requests have no key
 - A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image, or one whose stored rating sources have expired, counts as a cache hit, and the refresh it starts as a background render once a new image is made
+- A `304` for an image that the client already has counts like the image itself: as a cache hit, or as rendered if it had to be made to find out. Only redirects to a `/c/` address count as redirected
 - A request that the client cancels before it is answered is not counted
 - What admins do in the admin pages (previews, fetching, making an image again) is not counted as requests or renders, but the upstream calls it takes are. The exception is fetching an image that is cached but stale: the refresh this starts counts as a background render. Every attempt counts as a call, retries included, but not a lookup that is skipped while Trakt is paused
 - Settings are counted for requests with a valid key and valid parameters, however they were answered, and only those that have an effect on the type of image (e.g. no badge position for logos). The values are the configured ones: a badge style of "default" isn't resolved. `/c/` requests count no settings, as the redirect to them already did

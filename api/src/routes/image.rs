@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::Router;
 #[cfg(not(any(test, feature = "test-support")))]
 use axum::http::Request;
@@ -109,7 +109,9 @@ pub fn image_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         router.layer(GovernorLayer::new(governor_conf))
     };
 
-    router.layer(from_fn_with_state(state.clone(), image::count_request))
+    router
+        .layer(from_fn_with_state(state.clone(), image::count_request))
+        .layer(from_fn(image::answer_not_modified))
 }
 
 /// Public, unauthenticated route exposing the global default render settings the
@@ -180,5 +182,7 @@ pub fn cdn_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         router.layer(GovernorLayer::new(governor_conf))
     };
 
-    router.layer(from_fn_with_state(state.clone(), image::count_request))
+    router
+        .layer(from_fn_with_state(state.clone(), image::count_request))
+        .layer(from_fn(image::answer_not_modified))
 }

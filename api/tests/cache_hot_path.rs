@@ -102,10 +102,8 @@ async fn close_db(state: &AppState) {
 /// Pretend this entry was last checked over a minute ago.
 async fn insert_old_mem_entry(state: &AppState, key: &str, release_date: Option<&str>) {
     let entry = MemCacheEntry {
-        bytes: bytes::Bytes::from_static(b"in memory"),
-        release_date: release_date.map(Into::into),
         last_checked: Instant::now().checked_sub(Duration::from_secs(120)).unwrap(),
-        address_known: Default::default(),
+        ..MemCacheEntry::new(bytes::Bytes::from_static(b"in memory"), release_date)
     };
     state.image_mem_cache.insert(key.to_string(), entry).await;
 }

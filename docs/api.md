@@ -51,6 +51,10 @@ GET /{api_key}/{id_type}/episode-default/{id_value}.jpg
 - `?blur=true` applies Gaussian blur for spoiler protection (badges remain sharp)
 - IMDB episode ratings require an OMDb API key (MDBList does not support episode-level ratings)
 
+### Conditional requests
+
+Images have an `ETag`, which changes only when the image does. Send it back in `If-None-Match` to get a `304` without a body if the image is still the same. Browsers and CDNs do this by themselves once a copy has reached its `max-age`. This doesn't apply to the redirects with `ENABLE_CDN_REDIRECTS`, only to the images they lead to.
+
 ### Key validation
 
 ```

@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use axum::http::HeaderValue;
 use sea_orm::*;
+use sha2::{Digest, Sha256};
 use tokio::fs;
 
 use crate::entity::{available_ratings, image_meta};
@@ -15,9 +17,34 @@ pub struct CacheEntry {
     pub is_stale: bool,
 }
 
+/// The bytes of an image with their strong `ETag`, kept together so that they are
+/// hashed once rather than for every request.
+#[derive(Clone, Debug)]
+pub struct ImageData {
+    pub bytes: bytes::Bytes,
+    pub etag: HeaderValue,
+}
+
+impl From<bytes::Bytes> for ImageData {
+    fn from(bytes: bytes::Bytes) -> Self {
+        // Half of the hash is plenty to tell the versions of an image apart.
+        let hash: String = Sha256::digest(&bytes)[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let etag = HeaderValue::from_str(&format!("\"{hash}\"")).expect("hex is valid in a header");
+        Self { bytes, etag }
+    }
+}
+
+impl From<Vec<u8>> for ImageData {
+    fn from(bytes: Vec<u8>) -> Self {
+        bytes::Bytes::from(bytes).into()
+    }
+}
+
 #[derive(Clone)]
 pub struct MemCacheEntry {
     pub bytes: bytes::Bytes,
+    /// See [`ImageData`].
+    pub etag: HeaderValue,
     /// Release date stored in `image_meta` for this image. Used to work out the
     /// CDN `max-age`, and in the staleness check when a recheck can't read the
     /// database. Kept here so a memory hit needs no database read.
@@ -32,8 +59,13 @@ pub struct MemCacheEntry {
 
 impl MemCacheEntry {
     pub fn new(bytes: bytes::Bytes, release_date: Option<&str>) -> Self {
+        Self::from_image(bytes.into(), release_date)
+    }
+
+    pub fn from_image(ImageData { bytes, etag }: ImageData, release_date: Option<&str>) -> Self {
         Self {
             bytes,
+            etag,
             release_date: release_date.map(Into::into),
             last_checked: Instant::now(),
             address_known: Default::default(),

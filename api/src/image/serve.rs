@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use crate::cache::{self, AvailableRatingsEntry, MemCacheEntry, PersistedRatings, StoredRatings};
+use crate::cache::{self, AvailableRatingsEntry, ImageData, MemCacheEntry, PersistedRatings, StoredRatings};
 use crate::error::AppError;
 use crate::id::{self, IdType, MediaType, ResolvePreference, format_tmdb_id_value};
 use crate::image::cache_key::ParsedKey;
@@ -27,6 +27,8 @@ const SLOW_REQUEST_MS: u64 = 2000;
 #[derive(Clone, Debug)]
 pub struct Served {
     pub bytes: Bytes,
+    /// Strong `ETag` of the bytes.
+    pub etag: header::HeaderValue,
     pub release_date: Option<String>,
     /// Key in `image_mem_cache` and `image_meta`. `None` when another request that
     /// was waiting for the same render reports it.
@@ -43,6 +45,7 @@ impl Served {
     fn new(entry: MemCacheEntry, cache_key: String) -> Self {
         Self {
             bytes: entry.bytes,
+            etag: entry.etag,
             release_date: entry.release_date.map(|d| d.to_string()),
             cache_key: Some(cache_key),
             address_known: entry.address_known,
@@ -731,7 +734,7 @@ fn spawn_cross_id_cache(
 }
 
 /// Write a freshly rendered image to disk cache, update the meta DB, and
-/// distribute to cross-ID cache entries. Returns the final `Bytes`.
+/// distribute to cross-ID cache entries. Returns the final bytes with their `ETag`.
 ///
 /// Cache write failures are logged but do not fail the request — the image is
 /// already rendered and should still be served to the caller.
@@ -745,7 +748,7 @@ async fn post_render_cache(
     cross_ids: CrossIdInfo,
     id_type: IdType,
     cache_suffix: String,
-) -> Bytes {
+) -> ImageData {
     let bytes = Bytes::from(rendered);
     if !state.config.external_cache_only {
         if let Err(e) = state.title_sweeps.write(cache_path, bytes.clone()).await {
@@ -756,7 +759,7 @@ async fn post_render_cache(
         tracing::warn!(cache_key, error = %e, "failed to upsert cache meta DB");
     }
     spawn_cross_id_cache(state, cross_ids, id_type, cache_suffix, image_type, bytes.clone());
-    bytes
+    bytes.into()
 }
 
 /// Check in-memory and filesystem caches for a cached image, triggering a
@@ -1022,8 +1025,8 @@ impl ImageRequest<'_> {
         if needs_render {
             let rendered = self.render(&resolved, badges, &cross_ids).await?;
             state.usage.record(kind, Outcome::BackgroundRender, None);
-            let bytes = post_render_cache(state, rendered, &new.path, &new.key, release_date, kind, cross_ids.clone(), id_type, new.suffix.to_string()).await;
-            insert_rendered(state, new.key, bytes, release_date).await;
+            let image = post_render_cache(state, rendered, &new.path, &new.key, release_date, kind, cross_ids.clone(), id_type, new.suffix.to_string()).await;
+            insert_rendered(state, new.key, image, release_date).await;
         }
         if is_moved {
             store().await;
@@ -1255,13 +1258,13 @@ pub async fn handle_inner(
     let settings2 = settings.clone();
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let (rendered, rd, _used_fanart, gen_cross_ids) =
                 generate_poster_with_source(&state2, &resolved, badges, &cross_ids, &settings2, image_size, if use_fanart { FanartInput::Skip } else { FanartInput::Try }).await?;
-            let bytes = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, id_type, cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, id_type, cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
@@ -1278,12 +1281,12 @@ pub async fn handle_inner(
         );
     }
 
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, release_date.as_deref()).await })
 }
 
 /// Put a fresh render into the memory cache.
-async fn insert_rendered(state: &AppState, cache_key: String, bytes: Bytes, release_date: Option<&str>) -> Served {
-    let entry = MemCacheEntry::new(bytes, release_date);
+async fn insert_rendered(state: &AppState, cache_key: String, image: ImageData, release_date: Option<&str>) -> Served {
+    let entry = MemCacheEntry::from_image(image, release_date);
     state.image_mem_cache.insert(cache_key.clone(), entry.clone()).await;
     Served { rendered: true, ..Served::new(entry, cache_key) }
 }
@@ -1429,8 +1432,8 @@ async fn render_fanart_poster(
 
     let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, &variant)?;
     let cache_suffix = format!("{variant}{}", ctx.suffix);
-    let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
-    Ok(insert_rendered(state, cache_key, bytes, rd.as_deref()).await)
+    let image = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
+    Ok(insert_rendered(state, cache_key, image, rd.as_deref()).await)
 }
 
 /// Render a fanart-preferred poster (fanart art if available, else the TMDB
@@ -1619,9 +1622,9 @@ async fn try_fanart_path(
         .image_inflight
         .try_get_with(inflight_key.clone(), async move {
             let served = regenerate_fanart_poster(&state2, &ctx, !fanart_blocked).await?;
-            let bytes = served.bytes.clone();
+            let image = ImageData { bytes: served.bytes.clone(), etag: served.etag.clone() };
             let _ = rendered2.set(served);
-            Ok(bytes)
+            Ok(image)
         })
         .await
         .map_err(AppError::from_cached);
@@ -1631,9 +1634,10 @@ async fn try_fanart_path(
     // re-serving the purged bytes from here.
     state.image_inflight.invalidate(&inflight_key).await;
     match result {
-        Ok(bytes) => {
+        Ok(ImageData { bytes, etag }) => {
             let served = rendered.get().cloned().unwrap_or_else(|| Served {
                 bytes,
+                etag,
                 release_date: None,
                 cache_key: None,
                 address_known: Default::default(),
@@ -2638,16 +2642,16 @@ pub async fn handle_episode_inner(
     let settings2 = settings.clone();
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let rendered = generate_episode(&state2, &resolved, badges, &settings2, image_size).await?;
-            let bytes = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Episode, cross_ids, id_type, cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Episode, cross_ids, id_type, cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, release_date.as_deref()).await })
 }
 
 /// Cache key variant for a logo or backdrop: the kind, the preferred source and,
@@ -2833,7 +2837,7 @@ pub async fn handle_logo_backdrop_inner(
     };
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let ctx = ctx;
@@ -2912,8 +2916,8 @@ pub async fn handle_logo_backdrop_inner(
             };
 
             let release_date = ctx.cross_ids.release_date.clone();
-            let bytes = post_render_cache(&ctx.state, bytes, &ctx.cache_path, &ctx.cache_key, release_date.as_deref(), image_type, ctx.cross_ids, id_type, ctx.lb_cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&ctx.state, bytes, &ctx.cache_path, &ctx.cache_key, release_date.as_deref(), image_type, ctx.cross_ids, id_type, ctx.lb_cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
@@ -2930,7 +2934,7 @@ pub async fn handle_logo_backdrop_inner(
         );
     }
 
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, cross_ids.release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, cross_ids.release_date.as_deref()).await })
 }
 
 #[cfg(test)]

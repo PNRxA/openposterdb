@@ -16,7 +16,7 @@ use dashmap::DashMap;
 use sea_orm::DatabaseConnection;
 use zeroize::Zeroizing;
 
-use cache::{AvailableRatingsEntry, MemCacheEntry};
+use cache::{AvailableRatingsEntry, ImageData, MemCacheEntry};
 use config::Config;
 use id::ResolvedId;
 use services::db::RenderSettings;
@@ -42,7 +42,7 @@ pub struct AppState {
     pub jwt_secret: Zeroizing<Vec<u8>>,
     pub secure_cookies: bool,
     pub api_key_cache: moka::future::Cache<String, Option<i32>>,
-    pub image_inflight: moka::future::Cache<String, bytes::Bytes>,
+    pub image_inflight: moka::future::Cache<String, ImageData>,
     pub id_cache: moka::future::Cache<String, ResolvedId>,
     pub ratings_cache: moka::future::Cache<String, services::ratings::RatingsResult>,
     pub image_mem_cache: moka::future::Cache<String, MemCacheEntry>,
