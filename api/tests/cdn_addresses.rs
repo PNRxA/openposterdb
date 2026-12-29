@@ -30,6 +30,9 @@ const MOVIE_TMDB: u64 = 777_777;
 const EPISODE: &str = "tt8888888";
 /// As set up in `common`.
 const CROSS_ID_PERMITS: usize = 8;
+/// In the order in which badges come from the providers.
+const FIVE_SOURCES: [RatingSource; 5] =
+    [RatingSource::Imdb, RatingSource::Tmdb, RatingSource::Rt, RatingSource::Letterboxd, RatingSource::Mal];
 const KINDS: [ImageType; 4] = [ImageType::Poster, ImageType::Logo, ImageType::Backdrop, ImageType::Episode];
 
 fn picture(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
@@ -371,6 +374,53 @@ async fn a_second_hash_for_the_same_image_is_stored_too() {
     for location in [first, second] {
         assert_eq!(s.get(&location).await.0, StatusCode::OK);
     }
+}
+
+/// An order that leaves sources out continues in another order than one that names
+/// them all.
+#[tokio::test]
+async fn orders_with_different_badges_have_different_addresses() {
+    let s = setup().await;
+    s.rate(&FIVE_SOURCES).await;
+    let mut seen = Vec::new();
+    for order in ["", "mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert"] {
+        let location = s.redirect(&format!("{POSTER}?ratings_limit=3&ratings_order={order}")).await;
+        let (status, _, body) = s.get(&location).await;
+        assert_eq!(status, StatusCode::OK);
+        seen.push((location, body));
+    }
+    assert_ne!(seen[0].0, seen[1].0);
+    assert!(seen[0].1 != seen[1].1, "the images are the same");
+}
+
+/// An upgrade can change which address settings have. The row of an old address keeps
+/// the old settings until a redirect leads there again.
+#[tokio::test]
+async fn an_address_from_before_an_upgrade_works_until_it_is_taken_over() {
+    let s = setup().await;
+    s.rate(&FIVE_SOURCES).await;
+    let uri = format!("{POSTER}?ratings_limit=3");
+    let location = s.redirect(&uri).await;
+    let hash = location.split('/').nth(2).unwrap();
+    // This order once had the address of the default one.
+    let old = RenderSettings { ratings_order: "".into(), ratings_limit: 3, ..settings() };
+    assert_ne!(serve::settings_hash(&old, ImageType::Poster, None), hash);
+    db::upsert_cdn_settings(&s.state.db, hash, ".jpg", &old).await.unwrap();
+
+    let s = restart(&s).await;
+    let (status, _, old_image) = s.get(&location).await;
+    assert_eq!(status, StatusCode::OK);
+    let order = async |s: &Setup| db::find_cdn_settings_by_hash(&s.state.db, hash).await.unwrap().unwrap().ratings_order;
+    assert_eq!(&*order(&s).await, "", "serving it doesn't change the row");
+
+    assert_eq!(s.view(&uri).await, location);
+    assert_eq!(*order(&s).await, db::default_ratings_order());
+    assert_eq!(s.stored().await.len(), 1);
+
+    let s = restart(&s).await;
+    let (status, _, image) = s.get(&location).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(image != old_image, "still made with the old settings");
 }
 
 /// Settings in use must not age out while their images stay in memory.

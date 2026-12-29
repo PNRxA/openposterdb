@@ -491,11 +491,10 @@ pub fn available_sources_string(badges: &[RatingBadge]) -> String {
 /// Canonical, order-independent cache token for an exclude set (e.g. `"k"` for
 /// `"trakt"`, `"rt"` for both `"rt,tmdb"` and `"tmdb,rt"`).
 ///
-/// `ratings_cache_suffix` can collapse two different exclude sets to the same
-/// predicted suffix when an excluded source falls *beyond* the rating limit in
-/// the canonical-padded prediction. The CDN `settings_hash` must still tell
+/// Excluding a source *beyond* the rating limit can leave both parts of
+/// [`ratings_order_suffixes`] as they are. The CDN `settings_hash` must still tell
 /// those configs apart — they render differently for titles with partial source
-/// availability — so it hashes this token alongside the predicted suffix.
+/// availability — so it hashes this token alongside them.
 /// Canonicalising (sort + dedup) keeps semantically-equal excludes hashing the
 /// same, so it introduces no false cache misses.
 pub fn exclude_cache_token(exclude: &str) -> String {
@@ -608,7 +607,35 @@ pub fn badges_suffix_from_available(available_sources: &str, order: &str, exclud
     format!("@{chars}")
 }
 
-/// Compute a deterministic cache key suffix from rating preferences.
+/// What the badges of any title depend on, for the CDN's `settings_hash`: the suffix
+/// for a title that has every source, and the cache chars of the sources that come
+/// after those, which are shown if a title lacks earlier ones.
+///
+/// The second part is empty if those sources are in the default order. See
+/// `settings_hash` for why.
+pub fn ratings_order_suffixes(order: &str, exclude: &str, limit: i32) -> (String, String) {
+    if limit == 0 {
+        return ("@".to_string(), String::new());
+    }
+
+    let mut shown = order_and_limit(BADGE_ORDER.to_vec(), order, exclude, i32::MAX);
+    debug_assert!(limit > 0, "negative limit is not supported");
+    let rest = shown.split_off(shown.len().min(limit as usize));
+
+    let default_order = parse_order(&crate::services::db::default_ratings_order());
+    let is_default = default_order.iter().filter(|s| rest.contains(s)).eq(&rest);
+
+    let chars = |sources: &[RatingSource]| sources.iter().map(|s| s.cache_char()).collect::<String>();
+    (format!("@{}", chars(&shown)), if is_default { String::new() } else { chars(&rest) })
+}
+
+/// Compute a deterministic cache key suffix from rating preferences, for previews and
+/// for checking parsed cache keys.
+///
+/// This is not always what a title with every source shows: the badges of sources that
+/// `order` doesn't name come in [`BADGE_ORDER`], not in canonical order. It also leaves
+/// out what comes after the limit. So don't use it to tell settings apart, see
+/// [`ratings_order_suffixes`].
 ///
 /// Parses `order` into known `RatingSource` keys, appends any missing sources
 /// in canonical order for determinism, drops any sources named in `exclude`,
@@ -634,8 +661,7 @@ pub fn ratings_cache_suffix(order: &str, exclude: &str, limit: i32) -> String {
         }
     }
 
-    // Drop excluded sources before truncating so this predicted suffix matches
-    // the badges produced by `order_and_limit` (which excludes before limiting).
+    // Drop excluded sources before truncating, as `order_and_limit` does.
     let excluded = parse_order(exclude);
     if !excluded.is_empty() {
         sources.retain(|s| !excluded.contains(s));
