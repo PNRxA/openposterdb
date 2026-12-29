@@ -198,21 +198,26 @@ pub fn image_size_cache_suffix(size: Option<ImageSize>) -> &'static str {
 /// Exhaustively destructures `RenderSettings` so adding a field without
 /// handling it here produces a compile error.
 ///
-/// Uses `ratings_cache_suffix()` to predict the ratings portion from user
-/// settings. For cache keys that reflect *actual* rendered badges, use
-/// `settings_cache_suffix_with_ratings()` with a pre-computed ratings suffix.
+/// The ratings portion is that of a title with every source. For cache keys that
+/// reflect *actual* rendered badges, use `settings_cache_suffix_with_ratings()` with a
+/// pre-computed ratings suffix. For CDN addresses, use `settings_hash()`.
 pub fn settings_cache_suffix(
     settings: &RenderSettings,
     kind: cache::ImageType,
     image_size: Option<ImageSize>,
 ) -> String {
-    let ratings_suffix = match kind {
-        cache::ImageType::Poster => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit),
-        cache::ImageType::Logo => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.logo_ratings_limit),
-        cache::ImageType::Backdrop => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.backdrop_ratings_limit),
-        cache::ImageType::Episode => ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit),
-    };
+    let ratings_suffix = ratings::ratings_cache_suffix(&settings.ratings_order, &settings.ratings_exclude, ratings_limit(settings, kind));
     settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix)
+}
+
+/// How many ratings an image of this kind shows at most.
+fn ratings_limit(settings: &RenderSettings, kind: cache::ImageType) -> i32 {
+    match kind {
+        cache::ImageType::Poster => settings.ratings_limit,
+        cache::ImageType::Logo => settings.logo_ratings_limit,
+        cache::ImageType::Backdrop => settings.backdrop_ratings_limit,
+        cache::ImageType::Episode => settings.episode_ratings_limit,
+    }
 }
 
 /// Build the cache suffix string using a pre-computed ratings suffix.
@@ -233,7 +238,7 @@ pub fn settings_cache_suffix_with_ratings(
         textless: _,            // handled by variant string, not suffix
         ratings_limit: _,
         ratings_order: _,
-        ratings_exclude: _,     // folded into the ratings suffix via ratings_cache_suffix
+        ratings_exclude: _,     // folded into the ratings suffix
         is_default: _,          // metadata, not a render setting
         poster_position: _,
         logo_ratings_limit: _,
@@ -343,9 +348,14 @@ pub fn settings_cache_suffix_with_ratings(
     }
 }
 
-/// Compute a stable 12-hex-char settings hash for CDN content-addressed URLs.
+/// Compute a stable 32-hex-char settings hash for CDN content-addressed URLs.
 /// Two users with identical effective settings for the same image type produce
 /// the same hash, enabling Cloudflare cache deduplication.
+///
+/// Orders of ratings that give the same badges for every title share a hash, and others
+/// don't. Changing `default_ratings_order` or `BADGE_ORDER` changes the hashes of many
+/// settings, so the CDN has to fetch their images again. With another default order, some
+/// hashes also come to mean other settings than before, while the CDN has the old images.
 ///
 /// **Important:** Every field that affects rendered output must be included here.
 /// When adding new settings, add them to the hash to prevent CDN cache collisions.
@@ -355,15 +365,17 @@ pub fn settings_hash(settings: &RenderSettings, kind: cache::ImageType, image_si
     hasher.update(kind.label().as_bytes());
     hasher.update(b"\0");
 
-    // Render-affecting settings (via exhaustive destructure in settings_cache_suffix)
-    hasher.update(settings_cache_suffix(settings, kind, image_size).as_bytes());
+    // Render-affecting settings (via exhaustive destructure in settings_cache_suffix_with_ratings)
+    let (ratings_suffix, ratings_beyond_limit) =
+        ratings::ratings_order_suffixes(&settings.ratings_order, &settings.ratings_exclude, ratings_limit(settings, kind));
+    hasher.update(settings_cache_suffix_with_ratings(settings, kind, image_size, &ratings_suffix).as_bytes());
     hasher.update(b"\0");
 
-    // `ratings_exclude` independently: the predicted ratings suffix collapses an
-    // excluded source that sits beyond the limit in the all-sources-present
-    // prediction, but such configs still render differently for titles with
-    // partial source availability. Hash a canonical exclude token so two configs
-    // differing only in ratings_exclude never share a CDN URL.
+    // `ratings_exclude` independently: excluding a source that sits beyond the limit
+    // can leave the ratings parts as they are, but such configs still render
+    // differently for titles with partial source availability. Hash a canonical
+    // exclude token so two configs differing only in ratings_exclude never share a
+    // CDN URL.
     hasher.update(ratings::exclude_cache_token(&settings.ratings_exclude).as_bytes());
     hasher.update(b"\0");
 
@@ -373,6 +385,16 @@ pub fn settings_hash(settings: &RenderSettings, kind: cache::ImageType, image_si
     hasher.update(settings.lang.as_bytes());
     hasher.update(b"\0");
     hasher.update(if settings.textless { b"1" } else { b"0" });
+
+    // The order of the ratings beyond the limit matters for titles that lack earlier
+    // ones. Nothing is added if they are in the default order, so the default settings
+    // keep the address they had before this was part of it. So do others that leave the
+    // rest in that order, e.g. with one source moved to the front. Most orders that
+    // don't, or don't name all sources, got a new address.
+    if !ratings_beyond_limit.is_empty() {
+        hasher.update(b"\0");
+        hasher.update(ratings_beyond_limit.as_bytes());
+    }
 
     let hash = hasher.finalize();
     format!(
@@ -3254,8 +3276,8 @@ mod tests {
 
     #[test]
     fn settings_hash_differs_by_ratings_exclude_beyond_limit() {
-        // Regression: `trakt` is beyond the default limit (3) in the all-sources
-        // present prediction, so `ratings_cache_suffix` collapses it — but the
+        // Regression: `trakt` is beyond the default limit (3) for a title with all
+        // sources, so `ratings_order_suffixes` gives the same without it — but the
         // CDN hash must still differ, or partial-availability titles collide.
         let mut s1 = RenderSettings::default();
         s1.ratings_limit = 3;
@@ -3292,6 +3314,108 @@ mod tests {
             settings_hash(&s1, cache::ImageType::Poster, None),
             settings_hash(&s2, cache::ImageType::Poster, None)
         );
+    }
+
+    /// Two settings must share an address if, and only if, they give the same badges for
+    /// every title. A title can have any of the sources, so all combinations count.
+    #[test]
+    fn settings_hash_is_shared_by_exactly_the_orders_with_the_same_badges() {
+        use std::collections::{hash_map::Entry, HashMap};
+        const DEFAULT_WITH_TAIL_SWAPPED: &str = "mal,imdb,lb,rt,mc,rta,tmdb,trakt,ebert,mdblist";
+        let default_order = crate::services::db::default_ratings_order();
+        assert_ne!(default_order, DEFAULT_WITH_TAIL_SWAPPED);
+        let first_eight = default_order.split(',').take(8).collect::<Vec<_>>().join(",");
+        let orders = [
+            "",
+            &default_order,
+            &first_eight,
+            DEFAULT_WITH_TAIL_SWAPPED,
+            // As in `CANONICAL_ORDER` and `BADGE_ORDER`.
+            "mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert",
+            "imdb,tmdb,rt,rta,mc,trakt,lb,mal,mdblist,ebert",
+            "imdb",
+            "imdb,rt",
+            "imdb, rt",
+            "imdb,tmdb",
+            "mal,imdb,lb",
+            "mal,imdb,rt,lb",
+            "mal,imdb,lb,rt,mc",
+            "trakt",
+            "trakt,mal,imdb,lb,rt,mc,rta,tmdb,mdblist,ebert",
+            "ebert,mdblist,trakt,tmdb,mc,rta,rt,lb,imdb,mal",
+        ];
+        let excludes = ["", "trakt", "mal", "imdb,rt", "rt,imdb", "mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist"];
+
+        let chars: Vec<char> =
+            ratings::RatingSource::all_keys().into_iter().filter_map(ratings::RatingSource::from_key).map(|s| s.cache_char()).collect();
+        let titles: Vec<String> = (0..1usize << chars.len())
+            .map(|set| chars.iter().enumerate().filter(|(i, _)| set & (1 << i) != 0).map(|(_, c)| c).collect())
+            .collect();
+
+        let mut by_badges = HashMap::new();
+        let mut by_hash = HashMap::new();
+        for exclude in excludes {
+            for order in orders {
+                for limit in 0..=10 {
+                    let name = format!("order {order:?}, exclude {exclude:?}, limit {limit}");
+                    let mut badges: String =
+                        titles.iter().map(|title| ratings::badges_suffix_from_available(title, order, exclude, limit)).collect();
+                    if limit == 0 {
+                        // No badges, whatever is excluded. The addresses differ all the same.
+                        badges.push_str(&ratings::exclude_cache_token(exclude));
+                    }
+                    let settings = RenderSettings {
+                        ratings_order: order.into(),
+                        ratings_exclude: exclude.into(),
+                        ratings_limit: limit,
+                        ..RenderSettings::default()
+                    };
+                    let hash = settings_hash(&settings, cache::ImageType::Poster, None);
+                    match by_hash.entry(hash.clone()) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((badges.clone(), name.clone()));
+                        }
+                        Entry::Occupied(entry) => {
+                            let (other_badges, other) = entry.get();
+                            assert!(*other_badges == badges, "one address for different badges:\n  {other}\n  {name}");
+                        }
+                    }
+                    match by_badges.entry(badges) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((hash, name));
+                        }
+                        Entry::Occupied(entry) => {
+                            let (other_hash, other) = entry.get();
+                            assert!(*other_hash == hash, "two addresses for the same badges:\n  {other}\n  {name}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// CDNs and visitors hold these addresses. If they change, the CDN has to fetch
+    /// every image again.
+    #[test]
+    fn settings_hash_of_common_settings_is_unchanged() {
+        use cache::ImageType::*;
+        let default = RenderSettings::default();
+        let trakt_first =
+            RenderSettings { ratings_order: "trakt,mal,imdb,lb,rt,mc,rta,tmdb,mdblist,ebert".into(), ..default.clone() };
+        let without_trakt = RenderSettings { ratings_exclude: "trakt".into(), ..default.clone() };
+        let no_ratings = RenderSettings { ratings_order: "imdb".into(), ratings_limit: 0, ..default.clone() };
+        for (name, settings, kind, hash) in [
+            ("default", &default, Poster, "8bdb1768dd1b3132ada6de21029b5409"),
+            ("default", &default, Logo, "06eee1d8006a741dce617b28d47a2da7"),
+            ("default", &default, Backdrop, "39a94317905cff6333c8bb45d82341c2"),
+            ("default", &default, Episode, "83a581493691d1455e5d4d98c12dfef8"),
+            ("trakt first", &trakt_first, Poster, "45d54fa1c015829e0226e8ae5ff31604"),
+            ("trakt first", &trakt_first, Logo, "a5f8901b81a5c32349642919a428a2ed"),
+            ("without trakt", &without_trakt, Poster, "2cec52a7b3ebd3650d18691c292008e7"),
+            ("no ratings", &no_ratings, Poster, "cecd7d5a5649daadbb24810cc6ab9ce7"),
+        ] {
+            assert_eq!(settings_hash(settings, kind, None), hash, "{name}, {kind:?}");
+        }
     }
 
     #[test]

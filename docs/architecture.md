@@ -209,6 +209,8 @@ When `ENABLE_CDN_REDIRECTS=true`, authenticated poster requests (`/{api_key}/...
 3. The `/c/` endpoint serves the image with a dynamic `Cache-Control` TTL based on the film's age (see below)
 4. The CDN caches by the `/c/` URL — all users with identical settings share one cache entry
 
+Two ratings orders count as identical if they give the same badges for every title. For example, an order that leaves sources out shares its URLs with the one that spells out how it continues. Orders that differ only beyond the ratings limit don't share URLs, because titles that lack some sources show badges from there.
+
 **Why this helps:** Without redirects, the CDN caches by the full URL including the API key, so two users requesting the same poster with the same settings produce two separate cache entries. With redirects, they share one.
 
 **When to enable:** Only when a CDN sits in front of the origin. Without a CDN, the redirect is an extra round-trip to the same server for no benefit.
@@ -228,6 +230,7 @@ The `stale-while-revalidate` directive is set to 7x the `max-age`, so CDN edge n
 - The table has a row per hash and form of the URL (with or without file extension and `imageSize`), which makes it possible to rebuild the exact URL that the CDN has cached
 - Recording happens in the background, once each time an image enters memory. A request for an image in memory needs no database access, except one read of the settings when their hash is no longer in memory (at most once per hash every 5 minutes). A redirect or an error records nothing
 - A hash the origin doesn't know gets a `404` cached for only 60 seconds, because the next redirect can make it known. Other errors are cached for an hour. If the database can't be read, the answer is an uncached `503`
+- When an upgrade changes how the hash is computed, or the default ratings order, some settings get new URLs and the CDN has to fetch those images again. Old URLs with stored settings keep working, with the settings they had. The exception is a URL that now belongs to other settings: it switches to those with their next redirect. Requests to a replaced URL don't count as use for the cleanup below, so once no image refers to its settings, they can be removed 90 days after they were last recorded
 - A daily cleanup (sooner if many were added) removes settings that no image refers to: those unused for 90 days, and all but the 10,000 most recently used
 
 **`/c/` URLs need no API key.** Anyone who knows a hash can request any title with those settings. Because the settings are stored, this keeps working after the API key is deleted or the free key is turned off (without stored settings it stopped at most 5 minutes after the last redirect with them). The origin limits `/c/` requests per IP. If that isn't enough, add a rate limit for `/c/` at the CDN.
