@@ -212,6 +212,20 @@ impl Server {
         self.dir.path().join(format!("{kind}s/{key}.{ext}"))
     }
 
+    /// Have the episode's ID stand for the series, as if TMDB had dropped the episode.
+    async fn drop_episode(&self) {
+        let resolved = ResolvedId {
+            imdb_id: None,
+            tmdb_id: 1396,
+            tvdb_id: None,
+            media_type: MediaType::Tv,
+            poster_path: Some("/poster.jpg".into()),
+            release_date: Some(RELEASE_DATE.into()),
+            episode: None,
+        };
+        self.state.id_cache.insert(EPISODE.into(), resolved).await;
+    }
+
     /// Have the next lookup of the title take a while.
     fn slow_down_tmdb(&self) {
         self.tmdb.delay_ms.store(500, Ordering::SeqCst);
@@ -661,6 +675,35 @@ async fn refresh_reaches_the_served_image_for_any_ratings_order() {
             assert_eq!(s.tmdb.calls.load(Ordering::SeqCst), 0, "{kind} {order:?}");
         }
     }
+}
+
+/// The ID of an episode can come to stand for a series. The series' poster must not
+/// take the place of the episode's image.
+#[tokio::test]
+async fn refresh_of_an_episode_only_accepts_an_episode() {
+    for stale in [false, true] {
+        let s = Server::start(false).await;
+        s.with_expired_ratings("episode", stale).await;
+        let (row, files, image_rows) = (s.stored_ratings("episode").await, s.files("episode"), s.image_rows().await);
+        s.set_ratings(false, false).await;
+        s.drop_episode().await;
+        assert_eq!(s.get("episode", "").await, OLD);
+        assert_eq!(s.request("episode", "").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(s.files("episode"), files);
+        assert_eq!(s.image_rows().await, image_rows);
+        assert_eq!(s.stored_ratings("episode").await, row);
+    }
+
+    // The same if only the image is due.
+    let s = Server::start(false).await;
+    s.set_ratings(true, false).await;
+    s.get("episode", "").await;
+    s.make_stale("episode");
+    let (row, files) = (s.age_stored_ratings("episode", 100).await, s.files("episode"));
+    s.drop_episode().await;
+    assert_eq!(s.get("episode", "").await, OLD);
+    assert_eq!(s.files("episode"), files);
+    assert_eq!(s.stored_ratings("episode").await, row);
 }
 
 /// While the new image can't be made, the old one stays in use.

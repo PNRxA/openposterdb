@@ -178,7 +178,7 @@ The title's `available_ratings` row, which tells which badges its image has, exp
 - The row is renewed. The image is only rendered if it is stale, or if the title has other sources now that change its badges
 - With other badges, the image has another cache key. The new sources are stored once the new image is there, so requests get the old image until then. Images with other settings are made when they are requested
 - If the lookup fails, the row stays as it is and its sources are used for as long as they are in memory (an hour). The first request after that tries again
-- If TMDB doesn't have the title any more, requests get a 404 for the next hour
+- If TMDB doesn't have the title any more, requests get a 404 for the next hour. If the ID of an episode stands for something else now, they get a 400
 - If there is no matching image, or the title has no row, the request waits for the lookup and the render
 
 This doesn't apply to posters with fanart.tv as the preferred source, which are always looked up.

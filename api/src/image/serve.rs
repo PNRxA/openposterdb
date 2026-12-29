@@ -983,7 +983,8 @@ impl ImageRequest<'_> {
             .await;
     }
 
-    /// Returns whether the title turned out not to exist any more.
+    /// Returns whether the title turned out not to exist any more, or not to be an
+    /// episode although one was asked for.
     async fn try_refresh(&self, old: &CacheSlot, is_stale: bool) -> Result<bool, AppError> {
         let Self { state, kind, id_type, id_value, settings, ratings_limit, .. } = *self;
         let preference = match kind {
@@ -991,15 +992,21 @@ impl ImageRequest<'_> {
             _ => ResolvePreference::Series,
         };
         let skip_ratings = ratings_limit == 0;
-        let (resolved, ratings_result, cross_ids) =
-            match resolve_with_ratings(state, id_type, id_value, preference, skip_ratings).await {
-                Ok(found) => found,
-                Err(e) if is_outage(&e) => return Err(e),
-                Err(e) => {
-                    tracing::warn!(key = %old.key, error = %e, "title to refresh no longer exists");
-                    return Ok(true);
-                }
-            };
+        let found = resolve_with_ratings(state, id_type, id_value, preference, skip_ratings).await.and_then(|found| {
+            // An ID that no longer stands for an episode is like one that is gone.
+            if kind == cache::ImageType::Episode {
+                require_episode(&found.0, id_value)?;
+            }
+            Ok(found)
+        });
+        let (resolved, ratings_result, cross_ids) = match found {
+            Ok(found) => found,
+            Err(e) if is_outage(&e) => return Err(e),
+            Err(e) => {
+                tracing::warn!(key = %old.key, error = %e, "title to refresh no longer exists");
+                return Ok(true);
+            }
+        };
         let id_key = self.id_key();
         if !skip_ratings && keep_better_ratings(state, &id_key, &ratings_result).await?.is_some() {
             return Err(AppError::RatingsIncomplete);
