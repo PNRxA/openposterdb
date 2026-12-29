@@ -1459,13 +1459,19 @@ async fn regenerate_fanart_poster(
     render_fanart_poster(state, ctx, input).await
 }
 
+/// Take the slot for `key`. Of any number of concurrent callers, only one gets it:
+/// moka coalesces `or_insert_with`, but not `or_insert`.
+fn take_lock(locks: &moka::sync::Cache<String, ()>, key: &str) -> bool {
+    locks.entry_by_ref(key).or_insert_with(|| ()).is_fresh()
+}
+
 /// Take a `refresh_locks` slot for `lock_key` and run `job` in the background,
 /// releasing the slot when it finishes. No-op if a job already holds the slot.
 pub(crate) fn spawn_locked<F>(state: &AppState, lock_key: String, job: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if !state.refresh_locks.entry_by_ref(&lock_key).or_insert(()).is_fresh() {
+    if !take_lock(&state.refresh_locks, &lock_key) {
         return;
     }
     let state = state.clone();
@@ -3083,6 +3089,20 @@ mod tests {
         // Resolved values take precedence over ratings
         assert_eq!(info.imdb_id.as_deref(), Some("tt1111111"));
         assert_eq!(info.tvdb_id, Some(500));
+    }
+
+    #[test]
+    fn only_one_concurrent_caller_takes_a_lock() {
+        const KEYS: usize = 20_000;
+        let locks = moka::sync::Cache::new(2 * KEYS as u64);
+        let keys: Vec<String> = (0..KEYS).map(|n| n.to_string()).collect();
+        // Racing through the same keys, the threads keep meeting at one of them.
+        let taken: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> =
+                (0..4).map(|_| scope.spawn(|| keys.iter().filter(|key| take_lock(&locks, key)).count())).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(taken, KEYS);
     }
 
     #[test]
