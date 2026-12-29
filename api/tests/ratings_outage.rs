@@ -26,6 +26,7 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
+use openposterdb_api::cache::AvailableRatingsEntry;
 use openposterdb_api::id::{MediaType, ResolvedId};
 use openposterdb_api::services::mdblist::MdblistClient;
 use openposterdb_api::services::ratings::{RatingBadge, RatingSource, RatingsResult};
@@ -210,6 +211,13 @@ impl Server {
     fn path(&self, kind: &str, key: &str) -> PathBuf {
         let ext = if kind == "logo" { "png" } else { "jpg" };
         self.dir.path().join(format!("{kind}s/{key}.{ext}"))
+    }
+
+    /// Have the next request look the title up itself although its sources are stored,
+    /// as after a failed read of the database.
+    async fn forget_sources(&self, kind: &str) {
+        let entry = AvailableRatingsEntry { sources: None, is_expired: false, persisted: None };
+        self.state.available_ratings_cache.insert(id_of(kind).into(), entry).await;
     }
 
     /// Have the episode's ID stand for the series, as if TMDB had dropped the episode.
@@ -397,25 +405,31 @@ async fn background_refresh_keeps_every_kind_of_image() {
     }
 }
 
-/// The stored ratings have expired too, so the request itself looks them up.
+/// The stored ratings have expired too. They are looked up in the background, or by the
+/// request itself if it doesn't know them.
 #[tokio::test]
 async fn request_with_expired_ratings_serves_the_existing_image() {
     for kind in KINDS {
-        let s = Server::start(false).await;
-        s.set_ratings(true, false).await;
-        s.get(kind, "").await;
-        s.make_stale(kind);
-        let row = s.expire_stored_ratings(kind).await;
-        let files = s.files(kind);
-        s.set_ratings(false, true).await;
-        // The second request finds the sources in memory.
-        for _ in 0..2 {
-            assert_eq!(s.get(kind, "").await, OLD, "{kind}");
-            let in_memory = s.state.available_ratings_cache.get(id_of(kind)).await.unwrap();
-            assert_eq!(in_memory.sources.as_deref(), Some("it"), "{kind}");
+        for is_known in [true, false] {
+            let s = Server::start(false).await;
+            s.set_ratings(true, false).await;
+            s.get(kind, "").await;
+            s.make_stale(kind);
+            let row = s.expire_stored_ratings(kind).await;
+            let files = s.files(kind);
+            s.set_ratings(false, true).await;
+            if !is_known {
+                s.forget_sources(kind).await;
+            }
+            // The second request finds the sources in memory.
+            for _ in 0..2 {
+                assert_eq!(s.get(kind, "").await, OLD, "{kind}");
+                let in_memory = s.state.available_ratings_cache.get(id_of(kind)).await.unwrap();
+                assert_eq!(in_memory.sources.as_deref(), Some("it"), "{kind}");
+            }
+            assert_eq!(s.files(kind), files, "{kind}");
+            assert_eq!(s.stored_ratings(kind).await, row, "{kind}");
         }
-        assert_eq!(s.files(kind), files, "{kind}");
-        assert_eq!(s.stored_ratings(kind).await, row, "{kind}");
     }
 }
 
@@ -501,31 +515,36 @@ async fn external_cache_only_keeps_stored_ratings() {
     assert!(s.files("poster").is_empty());
 }
 
-/// The title can't even be looked up. The refresh this sets off fails as well, and
-/// changes nothing.
+/// The title can't even be looked up, be it in the background or by the request itself.
+/// The refresh this sets off fails as well, and changes nothing.
 #[tokio::test]
 async fn failed_title_lookup_serves_the_existing_image() {
     for kind in KINDS {
-        let s = Server::start(false).await;
-        s.set_ratings(true, false).await;
-        s.get(kind, "").await;
-        s.make_stale(kind);
-        let row = s.expire_stored_ratings(kind).await;
-        let (files, image_rows) = (s.files(kind), s.image_rows().await);
-        // A 503 is retried, which takes time; a 401 is not.
-        s.break_tmdb(if kind == "poster" { 503 } else { 401 });
-        assert_eq!(s.get(kind, "").await, OLD, "{kind}");
-        assert_eq!(s.files(kind), files, "{kind}");
-        assert_eq!(s.image_rows().await, image_rows, "{kind}");
-        assert_eq!(s.stored_ratings(kind).await, row, "{kind}");
+        for is_known in [true, false] {
+            let s = Server::start(false).await;
+            s.set_ratings(true, false).await;
+            s.get(kind, "").await;
+            s.make_stale(kind);
+            let row = s.expire_stored_ratings(kind).await;
+            let (files, image_rows) = (s.files(kind), s.image_rows().await);
+            if !is_known {
+                s.forget_sources(kind).await;
+            }
+            // A 503 is retried, which takes time; a 401 is not.
+            s.break_tmdb(if kind == "poster" { 503 } else { 401 });
+            assert_eq!(s.get(kind, "").await, OLD, "{kind}");
+            assert_eq!(s.files(kind), files, "{kind}");
+            assert_eq!(s.image_rows().await, image_rows, "{kind}");
+            assert_eq!(s.stored_ratings(kind).await, row, "{kind}");
 
-        // The next request answers without another lookup.
-        s.tmdb.calls.store(0, Ordering::SeqCst);
-        assert_eq!(s.get(kind, "").await, OLD, "{kind}");
-        assert_eq!(s.tmdb.calls.load(Ordering::SeqCst), 0, "{kind}");
+            // The next request answers without another lookup.
+            s.tmdb.calls.store(0, Ordering::SeqCst);
+            assert_eq!(s.get(kind, "").await, OLD, "{kind}");
+            assert_eq!(s.tmdb.calls.load(Ordering::SeqCst), 0, "{kind}");
 
-        s.state.available_ratings_cache.invalidate_all();
-        assert_ne!(s.request(kind, "badge_size=xl").await.0, StatusCode::OK, "{kind}: never rendered");
+            s.state.available_ratings_cache.invalidate_all();
+            assert_ne!(s.request(kind, "badge_size=xl").await.0, StatusCode::OK, "{kind}: never rendered");
+        }
     }
 }
 
@@ -635,6 +654,39 @@ async fn new_sources_are_picked_up_from_an_expired_row() {
             assert_ne!(new, OLD, "{kind}");
             assert!(s.files(kind).iter().any(|(key, file)| key.contains("@t.") && *file == new), "{kind}");
             assert_eq!(s.totals().await, (2, 0, 1), "{kind}");
+        }
+    }
+}
+
+/// The image that the new sources call for is there already, from when the title had
+/// them before.
+#[tokio::test]
+async fn image_for_new_sources_is_only_rendered_if_stale() {
+    for kind in KINDS {
+        for stale in [false, true] {
+            let s = Server::start(false).await;
+            s.with_expired_ratings(kind, false).await;
+            let key = s.files(kind).into_keys().next().unwrap();
+            let new_key = key.replace(&format!("@{}.", complete_badges(kind)), "@t.");
+            assert_ne!(new_key, key, "{kind}");
+            let new = s.path(kind, &new_key);
+            write_stale(&new);
+            let existing: &[u8] = b"the image for the new sources";
+            if !stale {
+                std::fs::write(&new, existing).unwrap();
+            }
+            s.set_ratings(false, false).await;
+
+            assert_eq!(s.get(kind, "").await, OLD, "{kind}");
+            assert_eq!(s.stored_ratings(kind).await.unwrap().0, "t", "{kind}");
+            let served = s.get(kind, "").await;
+            assert_eq!(std::fs::read(&new).unwrap(), served, "{kind}");
+            if stale {
+                assert_ne!(served, OLD, "{kind}");
+            } else {
+                assert_eq!(served, existing, "{kind}");
+            }
+            assert_eq!(s.totals().await, (2, 0, stale as i64), "{kind}");
         }
     }
 }
@@ -846,6 +898,26 @@ async fn external_cache_only_serves_from_memory_despite_expired_ratings() {
     assert_eq!(s.stored_ratings("poster").await.unwrap().0, "t");
     assert_eq!(s.totals().await, (2, 1, 1));
     assert!(s.files("poster").is_empty());
+}
+
+/// Both images are in memory, so the change of sources takes no render.
+#[tokio::test]
+async fn external_cache_only_keeps_an_image_for_new_sources() {
+    let s = Server::start(true).await;
+    s.set_ratings(false, false).await;
+    let new = s.get("poster", "").await;
+    s.set_ratings(true, false).await;
+    s.forget_sources("poster").await;
+    let old = s.get("poster", "").await;
+    assert_ne!(new, old);
+    assert_eq!(s.totals().await, (0, 2, 0));
+
+    s.expire_stored_ratings("poster").await;
+    s.set_ratings(false, false).await;
+    assert_eq!(s.get("poster", "").await, old);
+    assert_eq!(s.stored_ratings("poster").await.unwrap().0, "t");
+    assert_eq!(s.get("poster", "").await, new);
+    assert_eq!(s.totals().await, (2, 2, 0));
 }
 
 /// The CDN may keep it as long as any other image of the title.
