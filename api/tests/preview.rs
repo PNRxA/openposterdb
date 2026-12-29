@@ -96,6 +96,39 @@ async fn preview_respects_ratings_order() {
     assert_ne!(body1, body2);
 }
 
+/// An order that leaves sources out continues in another order than one that names
+/// them all, so a preview of one must not come from the cache of the other.
+#[tokio::test]
+async fn preview_cache_tells_orders_with_different_badges_apart() {
+    const ORDERS: [&str; 2] = ["", "mal,imdb,lb,rt,rta,mc,tmdb,trakt,mdblist,ebert"];
+    let mut shared = Vec::new();
+    for kind in ["poster", "logo", "backdrop", "episode"] {
+        let mut images = Vec::new();
+        for order_first in [0, 1] {
+            // Other tests leave files in the shared directory.
+            let dir = tempfile::tempdir().unwrap();
+            let (app, _state) = common::setup_test_app_with_options(common::TestAppOptions {
+                cache_dir_override: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .await;
+            let token = common::setup_admin(&app).await;
+            let mut by_order = [bytes::Bytes::new(), bytes::Bytes::new()];
+            for i in [order_first, 1 - order_first] {
+                let uri = format!("/api/admin/preview/{kind}?ratings_limit=3&ratings_order={}", ORDERS[i]);
+                let res = app.clone().oneshot(authed_get(&uri, &token)).await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK, "{uri}");
+                by_order[i] = res.into_body().collect().await.unwrap().to_bytes();
+            }
+            images.push(by_order);
+        }
+        if images[0][0] == images[0][1] || images[0] != images[1] {
+            shared.push(kind);
+        }
+    }
+    assert!(shared.is_empty(), "these previews depend on which order was requested first: {shared:?}");
+}
+
 #[tokio::test]
 async fn preview_respects_ratings_exclude() {
     let (app, _state) = common::setup_test_app().await;

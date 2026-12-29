@@ -198,10 +198,9 @@ pub fn image_size_cache_suffix(size: Option<ImageSize>) -> &'static str {
 /// Exhaustively destructures `RenderSettings` so adding a field without
 /// handling it here produces a compile error.
 ///
-/// Uses `ratings_cache_suffix()` for the ratings portion, which only depends on the
-/// settings and can differ from the badges. For cache keys that reflect *actual*
-/// rendered badges, use `settings_cache_suffix_with_ratings()` with a pre-computed
-/// ratings suffix. For CDN addresses, use `settings_hash()`.
+/// The ratings portion is that of a title with every source. For cache keys that
+/// reflect *actual* rendered badges, use `settings_cache_suffix_with_ratings()` with a
+/// pre-computed ratings suffix. For CDN addresses, use `settings_hash()`.
 pub fn settings_cache_suffix(
     settings: &RenderSettings,
     kind: cache::ImageType,

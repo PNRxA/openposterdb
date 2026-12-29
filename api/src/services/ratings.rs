@@ -466,8 +466,8 @@ async fn fetch_show_imdb_id(tmdb: &TmdbClient, show_tmdb_id: u64, failed: &Atomi
 
 /// Build a cache key suffix from actual rendered badges (post-filtering).
 ///
-/// Unlike `ratings_cache_suffix` which predicts from user settings, this reflects
-/// which sources actually have data for a given movie.
+/// Unlike `ratings_cache_suffix`, which assumes that a title has every source, this
+/// reflects which sources actually have data for a given movie.
 pub fn badges_cache_suffix(badges: &[RatingBadge]) -> String {
     let chars: String = badges.iter().map(|b| b.source.cache_char()).collect();
     format!("@{chars}")
@@ -524,8 +524,8 @@ const BADGE_ORDER: [RatingSource; 10] = [
     RatingSource::Ebert,
 ];
 
-/// Canonical order of all rating sources, used for deterministic cache keys. It isn't
-/// the order of the badges: see [`BADGE_ORDER`].
+/// Order of the sources in [`available_sources_string`] and [`exclude_cache_token`]. It
+/// isn't the order of the badges: see [`BADGE_ORDER`].
 const CANONICAL_ORDER: &[&str] = &["mal", "imdb", "lb", "rt", "rta", "mc", "tmdb", "trakt", "mdblist", "ebert"];
 
 /// A comma-separated list of source keys without spaces and unknown keys. It has
@@ -629,49 +629,9 @@ pub fn ratings_order_suffixes(order: &str, exclude: &str, limit: i32) -> (String
     (format!("@{}", chars(&shown)), if is_default { String::new() } else { chars(&rest) })
 }
 
-/// Compute a deterministic cache key suffix from rating preferences, for previews and
-/// for checking parsed cache keys.
-///
-/// This is not always what a title with every source shows: the badges of sources that
-/// `order` doesn't name come in [`BADGE_ORDER`], not in canonical order. It also leaves
-/// out what comes after the limit. So don't use it to tell settings apart, see
-/// [`ratings_order_suffixes`].
-///
-/// Parses `order` into known `RatingSource` keys, appends any missing sources
-/// in canonical order for determinism, drops any sources named in `exclude`,
-/// then truncates to `limit` if positive. Returns a compact string like `@mil`
-/// (single-char per source, no commas).
-///
-/// Excluded sources MUST be folded in here (and removed before the `limit`
-/// truncation, matching `order_and_limit`) so that two configurations differing
-/// only in `exclude` produce different cache keys and never collide.
+/// The ratings suffix for a title that has every source, like the samples in previews.
 pub fn ratings_cache_suffix(order: &str, exclude: &str, limit: i32) -> String {
-    if limit == 0 {
-        return "@".to_string();
-    }
-
-    let mut sources = parse_order(order);
-
-    // Append missing sources in canonical order
-    for &canonical in CANONICAL_ORDER {
-        if let Some(src) = RatingSource::from_key(canonical) {
-            if !sources.contains(&src) {
-                sources.push(src);
-            }
-        }
-    }
-
-    // Drop excluded sources before truncating, as `order_and_limit` does.
-    let excluded = parse_order(exclude);
-    if !excluded.is_empty() {
-        sources.retain(|s| !excluded.contains(s));
-    }
-
-    debug_assert!(limit > 0, "negative limit is not supported");
-    sources.truncate(limit as usize);
-
-    let chars: String = sources.iter().map(|s| s.cache_char()).collect();
-    format!("@{chars}")
+    ratings_order_suffixes(order, exclude, limit).0
 }
 
 /// Reorder and/or limit rating badges based on user preferences.
@@ -849,8 +809,8 @@ mod tests {
         let excl = ratings_cache_suffix("imdb,tmdb,rt", "rt", 3);
         assert_ne!(none, excl, "excluding a source must change the cache suffix");
         assert_eq!(none, "@itr");
-        // rt dropped before truncate; the next canonical source fills the slot.
-        assert_eq!(excl, "@itm");
+        // rt dropped before truncate; the next source fills the slot.
+        assert_eq!(excl, "@ita");
     }
 
     #[test]
@@ -921,17 +881,17 @@ mod tests {
 
     #[test]
     fn ratings_cache_suffix_partial_order_normalized() {
-        // Only two sources specified — missing ones appended in canonical order
+        // Only two sources specified — missing ones appended in `BADGE_ORDER`
         let suffix = ratings_cache_suffix("imdb,rt", "", 8);
-        assert_eq!(suffix, "@irmlactk");
+        assert_eq!(suffix, "@irtacklm");
     }
 
     #[test]
     fn ratings_cache_suffix_includes_all_ten_sources() {
         // With limit 10 every source — including mdblist (d) and ebert (e) — fits.
-        // Order: imdb,rt then canonical-appended mal,lb,rta,mc,tmdb,trakt,mdblist,ebert.
+        // Order: imdb,rt then as in `BADGE_ORDER` tmdb,rta,mc,trakt,lb,mal,mdblist,ebert.
         let suffix = ratings_cache_suffix("imdb,rt", "", 10);
-        assert_eq!(suffix, "@irmlactkde");
+        assert_eq!(suffix, "@irtacklmde");
     }
 
     #[test]
@@ -950,13 +910,13 @@ mod tests {
     #[test]
     fn ratings_cache_suffix_empty_order() {
         let suffix = ratings_cache_suffix("", "", 3);
-        assert_eq!(suffix, "@mil");
+        assert_eq!(suffix, "@itr");
     }
 
     #[test]
     fn ratings_cache_suffix_invalid_sources_ignored() {
         let suffix = ratings_cache_suffix("imdb,bogus,rt,fake", "", 3);
-        assert_eq!(suffix, "@irm");
+        assert_eq!(suffix, "@irt");
     }
 
     #[test]
