@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use ab_glyph::FontArc;
 use fast_image_resize as fir;
-use image::codecs::jpeg::JpegEncoder;
-use image::{imageops, DynamicImage, ImageBuffer, ImageDecoder, ImageReader, Limits, Pixel, RgbaImage};
+use image::error::{EncodingError, ImageError};
+use image::{imageops, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, RgbaImage};
 use tokio::sync::Semaphore;
 
 use crate::cache;
@@ -437,6 +437,20 @@ fn resize_to_fill(img: &DynamicImage, width: u32, height: u32) -> Result<RgbaIma
     Ok(imageops::crop_imm(&covering, x, y, width, height).to_image())
 }
 
+/// Encode as JPEG, which has no alpha: that is left out.
+fn encode_jpeg(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, AppError> {
+    let failed = |e: Box<dyn std::error::Error + Send + Sync>| AppError::Image(ImageError::Encoding(EncodingError::new(ImageFormat::Jpeg.into(), e)));
+    let (Ok(width), Ok(height)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
+        return Err(failed(format!("{}x{} is too large", img.width(), img.height()).into()));
+    };
+    let mut buf = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut buf, quality);
+    // The default halves the colour resolution below quality 90, which blurs the badges.
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_4_4);
+    encoder.encode(img.as_raw(), width, height, jpeg_encoder::ColorType::Rgba).map_err(|e| failed(e.into()))?;
+    Ok(buf)
+}
+
 /// Widest a list thumbnail gets. Narrower images keep their own size.
 const THUMBNAIL_MAX_WIDTH: u32 = 360;
 
@@ -447,7 +461,6 @@ fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) ->
     if base.width() <= THUMBNAIL_MAX_WIDTH {
         return Ok(bytes);
     }
-    let mut buf = Vec::new();
     match kind {
         cache::ImageType::Logo => {
             // Resize with premultiplied alpha, or the black hidden in transparent
@@ -468,14 +481,14 @@ fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) ->
                     }
                 }
             }
+            let mut buf = Vec::new();
             img.write_with_encoder(image::codecs::png::PngEncoder::new(&mut buf))?;
+            Ok(buf)
         }
         cache::ImageType::Poster | cache::ImageType::Backdrop | cache::ImageType::Episode => {
-            let img = DynamicImage::ImageRgba8(resize_to_width(base, THUMBNAIL_MAX_WIDTH)?).into_rgb8();
-            img.write_with_encoder(JpegEncoder::new_with_quality(&mut buf, quality))?;
+            encode_jpeg(&resize_to_width(base, THUMBNAIL_MAX_WIDTH)?, quality)
         }
     }
-    Ok(buf)
 }
 
 /// [`render_thumbnail_sync`] on a blocking thread, under the shared render limit.
@@ -613,14 +626,7 @@ pub fn render_poster_sync(
         }
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 const LOGO_BADGE_ROW_SPACING: u32 = 7;
@@ -797,13 +803,7 @@ pub fn render_backdrop_sync(
         draw_groups(&mut canvas, &[(&badge_images, placement)]);
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 pub async fn generate_backdrop(
@@ -897,13 +897,7 @@ pub fn render_episode_sync(
         draw_groups(&mut canvas, &[(&badge_images, placement)]);
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 #[cfg(test)]
@@ -2089,11 +2083,14 @@ mod tests {
     /// Same size, and no visible difference.
     fn assert_close(what: &str, ours: &RgbaImage, theirs: &RgbaImage) {
         assert_eq!(ours.dimensions(), theirs.dimensions(), "{what}");
-        let diffs = || ours.as_raw().iter().zip(theirs.as_raw()).map(|(a, b)| a.abs_diff(*b));
-        let mse = diffs().map(|d| (d as f64).powi(2)).sum::<f64>() / ours.as_raw().len() as f64;
-        let psnr = 10.0 * (255.0 * 255.0 / mse).log10();
-        let max = diffs().max().unwrap();
+        let psnr = psnr(ours, theirs);
+        let max = ours.as_raw().iter().zip(theirs.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(psnr >= 55.0 && max <= 8, "{what}: {psnr:.1} dB, largest difference {max}");
+    }
+
+    fn psnr(a: &RgbaImage, b: &RgbaImage) -> f64 {
+        let sum: f64 = a.as_raw().iter().zip(b.as_raw()).map(|(a, b)| (a.abs_diff(*b) as f64).powi(2)).sum();
+        10.0 * (255.0 * 255.0 * a.as_raw().len() as f64 / sum).log10()
     }
 
     #[test]
@@ -2143,5 +2140,47 @@ mod tests {
     fn resized_sides_never_round_to_zero() {
         assert_eq!(resize_to_width(test_artwork(400, 1), 100).unwrap().dimensions(), (100, 1));
         assert_eq!(resize_to_fit(&test_artwork(1, 400), 20, 30).unwrap().dimensions(), (1, 30));
+    }
+
+    #[test]
+    fn jpegs_keep_the_full_colour_resolution() {
+        let img = resize_to_width(test_artwork(301, 203), 301).unwrap();
+        for quality in [1, 50, 85, 100] {
+            let jpeg = encode_jpeg(&img, quality).unwrap();
+            // Start of the frame header: length, precision, height, width, 3 components.
+            let sof = jpeg.windows(10).position(|w| w == [0xFF, 0xC0, 0, 17, 8, 0, 203, 1, 45, 3]).expect("baseline frame header");
+            let sampling: Vec<u8> = jpeg[sof + 10..sof + 19].chunks(3).map(|c| c[1]).collect();
+            assert_eq!(sampling, [0x11; 3], "quality {quality}");
+            assert_eq!(rendered_dims(&jpeg), (301, 203));
+        }
+    }
+
+    #[test]
+    fn jpegs_match_those_of_the_image_crate() {
+        let img = resize_to_width(test_artwork(301, 203), 301).unwrap();
+        let mut theirs = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut theirs, 85);
+        DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_with_encoder(encoder).unwrap();
+        let decode = |jpeg: &[u8]| image::load_from_memory(jpeg).unwrap().to_rgba8();
+        let ours = decode(&encode_jpeg(&img, 85).unwrap());
+        // Not further from the original than theirs is.
+        assert!(psnr(&ours, &img) >= psnr(&decode(&theirs), &img) - 0.1);
+    }
+
+    #[test]
+    fn jpegs_ignore_alpha() {
+        let mut img = resize_to_width(test_artwork(40, 40), 40).unwrap();
+        let opaque = encode_jpeg(&img, 85).unwrap();
+        img.pixels_mut().for_each(|p| p[3] = 0);
+        assert_eq!(encode_jpeg(&img, 85).unwrap(), opaque);
+    }
+
+    #[test]
+    fn sizes_a_jpeg_cannot_have_are_errors() {
+        for (width, height) in [(65_536, 1), (1, 65_536), (0, 10), (10, 0)] {
+            let result = encode_jpeg(&RgbaImage::new(width, height), 85);
+            assert!(matches!(result, Err(AppError::Image(ImageError::Encoding(_)))), "{width}x{height}");
+        }
+        assert!(encode_jpeg(&RgbaImage::new(65_535, 1), 85).is_ok());
     }
 }
