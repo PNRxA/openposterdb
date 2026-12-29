@@ -26,6 +26,7 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
+use openposterdb_api::id::{MediaType, ResolvedId};
 use openposterdb_api::services::mdblist::MdblistClient;
 use openposterdb_api::services::ratings::{RatingBadge, RatingSource, RatingsResult};
 use openposterdb_api::services::tmdb::TmdbClient;
@@ -51,6 +52,13 @@ fn id_of(kind: &str) -> &'static str {
 /// The badges of an image for which both ratings were found. Episodes show one.
 fn complete_badges(kind: &str) -> &'static str {
     if kind == "episode" { "i" } else { "it" }
+}
+
+/// Write a recognisable image from ten days ago.
+fn write_stale(path: &Path) {
+    std::fs::write(path, OLD).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
 }
 
 fn picture(file: &str) -> Vec<u8> {
@@ -194,9 +202,14 @@ impl Server {
 
     /// Make the only file of a kind look new.
     fn touch_file(&self, kind: &str) {
-        let ext = if kind == "logo" { "png" } else { "jpg" };
-        let path = self.dir.path().join(format!("{kind}s/{}.{ext}", self.files(kind).keys().next().unwrap()));
+        let path = self.path(kind, self.files(kind).keys().next().unwrap());
         std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now()).unwrap();
+    }
+
+    /// Where the image with this cache key is cached.
+    fn path(&self, kind: &str, key: &str) -> PathBuf {
+        let ext = if kind == "logo" { "png" } else { "jpg" };
+        self.dir.path().join(format!("{kind}s/{key}.{ext}"))
     }
 
     /// Have the next lookup of the title take a while.
@@ -235,11 +248,22 @@ impl Server {
     /// Set the ratings that a lookup gives, as if just fetched: always TMDB's, and
     /// IMDb's if `imdb`.
     async fn set_ratings(&self, imdb: bool, incomplete: bool) {
-        let badge = |source, value: &str| RatingBadge { source, value: value.into() };
-        let mut badges = vec![badge(RatingSource::Tmdb, "84%")];
-        if imdb {
-            badges.insert(0, badge(RatingSource::Imdb, "9.5"));
-        }
+        let sources: &[_] = if imdb { &[RatingSource::Imdb, RatingSource::Tmdb] } else { &[RatingSource::Tmdb] };
+        self.set_sources(sources, incomplete).await;
+    }
+
+    /// Like [`set_ratings`](Self::set_ratings), for any sources in the order in which
+    /// a lookup gives them.
+    async fn set_sources(&self, sources: &[RatingSource], incomplete: bool) {
+        let badge = |source: &RatingSource| {
+            let value = match source {
+                RatingSource::Tmdb => "84%",
+                RatingSource::Letterboxd => "4.2",
+                _ => "9.5",
+            };
+            RatingBadge { source: *source, value: value.into() }
+        };
+        let badges = sources.iter().map(badge).collect();
         let result = RatingsResult { badges, incomplete, ..Default::default() };
         for key in ["1396/tv", "1396/episode/S1E1"] {
             self.state.ratings_cache.insert(key.into(), result.clone()).await;
@@ -273,11 +297,7 @@ impl Server {
     fn make_stale(&self, kind: &str) {
         let files = self.files(kind);
         assert_eq!(files.len(), 1, "{:?}", files.keys());
-        let ext = if kind == "logo" { "png" } else { "jpg" };
-        let path = self.dir.path().join(format!("{kind}s/{}.{ext}", files.keys().next().unwrap()));
-        std::fs::write(&path, OLD).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        write_stale(&self.path(kind, files.keys().next().unwrap()));
         self.state.image_mem_cache.invalidate_all();
     }
 
@@ -605,6 +625,44 @@ async fn new_sources_are_picked_up_from_an_expired_row() {
     }
 }
 
+/// With a ratings order that doesn't name all sources, the stored ones still tell where
+/// the image with a title's badges is.
+#[tokio::test]
+async fn refresh_reaches_the_served_image_for_any_ratings_order() {
+    use RatingSource::{Imdb, Letterboxd, Tmdb};
+    for kind in KINDS {
+        for order in ["", "imdb"] {
+            let query = &format!("ratings_limit=2&ratings_order={order}");
+            let s = Server::start(false).await;
+            s.set_sources(&[Imdb, Letterboxd], false).await;
+            s.get(kind, query).await;
+            assert_eq!(s.badges_on_disk(kind), ["il"], "{kind} {order:?}");
+            s.make_stale(kind);
+            s.expire_stored_ratings(kind).await;
+
+            // The new source pushes the last badge out.
+            s.set_sources(&[Imdb, Tmdb, Letterboxd], false).await;
+            assert_eq!(s.get(kind, query).await, OLD, "{kind} {order:?}");
+            assert_eq!(s.badges_on_disk(kind), ["il", "it"], "{kind} {order:?}");
+            assert_eq!(s.stored_ratings(kind).await.unwrap().0, "ilt", "{kind} {order:?}");
+            assert_ne!(s.get(kind, query).await, OLD, "{kind} {order:?}: the new image is served");
+
+            // And it is kept up to date.
+            let key = s.files(kind).into_keys().find(|key| key.contains("@it.")).unwrap();
+            write_stale(&s.path(kind, &key));
+            s.state.image_mem_cache.invalidate_all();
+            assert_eq!(s.get(kind, query).await, OLD, "{kind} {order:?}");
+            assert_ne!(s.get(kind, query).await, OLD, "{kind} {order:?}: refreshed");
+
+            // Finding it takes no lookup.
+            s.state.id_cache.invalidate_all();
+            s.tmdb.calls.store(0, Ordering::SeqCst);
+            s.get(kind, query).await;
+            assert_eq!(s.tmdb.calls.load(Ordering::SeqCst), 0, "{kind} {order:?}");
+        }
+    }
+}
+
 /// While the new image can't be made, the old one stays in use.
 #[tokio::test]
 async fn sources_are_not_stored_before_their_image_exists() {
@@ -625,7 +683,6 @@ async fn sources_are_not_stored_before_their_image_exists() {
 
 #[tokio::test]
 async fn copies_under_other_ids_follow_new_sources() {
-    use openposterdb_api::id::{MediaType, ResolvedId};
     let s = Server::start(false).await;
     let resolved = ResolvedId {
         imdb_id: Some("tt0903747".into()),
