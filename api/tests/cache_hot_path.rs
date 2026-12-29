@@ -369,7 +369,7 @@ async fn changed_release_date_rewrites_ratings_row() {
 async fn entry_loaded_from_database_is_rewritten() {
     let (state, _dir) = setup_ratings().await;
     // What a restart leaves behind: the row is known, but not as our own write.
-    let loaded = AvailableRatingsEntry { sources: Some("i".into()), persisted: None };
+    let loaded = AvailableRatingsEntry { sources: Some("i".into()), is_expired: false, persisted: None };
     state.available_ratings_cache.insert(ID_KEY.into(), loaded).await;
     fanart_request(&state).await;
     assert_rewritten(&state, "i", OLD_DATE).await;
@@ -380,7 +380,7 @@ async fn write_older_than_the_window_is_repeated() {
     let (state, _dir) = setup_ratings().await;
     let at = Instant::now().checked_sub(Duration::from_secs(601)).unwrap();
     let persisted = Some(PersistedRatings { release_date: Some(OLD_DATE.into()), at });
-    let entry = AvailableRatingsEntry { sources: Some("i".into()), persisted };
+    let entry = AvailableRatingsEntry { sources: Some("i".into()), is_expired: false, persisted };
     state.available_ratings_cache.insert(ID_KEY.into(), entry).await;
     fanart_request(&state).await;
     assert_rewritten(&state, "i", OLD_DATE).await;

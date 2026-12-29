@@ -173,6 +173,16 @@ Cache entries are checked for staleness based on the film's release date:
 
 When a stale entry is served, a background refresh is spawned to regenerate it without blocking the response. Request coalescing ensures concurrent requests for the same image share a single generation task.
 
+The title's `available_ratings` row, which tells which badges its image has, expires by the same rules. A request that finds it expired still gets the cached image made with the stored sources, stale or not, and the title is looked up again in the background, once for all concurrent requests:
+
+- The row is renewed. The image is only rendered if it is stale, or if the title has other sources now that change its badges
+- With other badges, the image has another cache key. The new sources are stored once the new image is there, so requests get the old image until then. Images with other settings are made when they are requested
+- If the lookup fails, the row stays as it is and its sources are used for as long as they are in memory (an hour). The first request after that tries again
+- If TMDB doesn't have the title any more, requests get a 404 for the next hour
+- If there is no matching image, or the title has no row, the request waits for the lookup and the render
+
+This doesn't apply to posters with fanart.tv as the preferred source, which are always looked up.
+
 The in-memory cache keeps each image's release date next to its bytes, so a memory hit normally needs no database or disk access. An entry last checked more than a minute ago re-reads the date from `image_meta` and compares the file's modification time (not with `EXTERNAL_CACHE_ONLY`, where there is no file to check).
 
 The `available_ratings` row is not rewritten when the same sources and release date were already stored within the last 10 minutes (or `RATINGS_STALE_SECS`, if shorter), so its `updated_at` can lag by that much.
@@ -180,11 +190,11 @@ The `available_ratings` row is not rewritten when the same sources and release d
 When a ratings provider fails (quota used up, server error, timeout), the badges it supplies are missing from the result. If the title's `available_ratings` row, whatever its age, lists a source that is missing now, the existing image is kept:
 
 - A background refresh stops before rendering. The image, its `image_meta` row and the `available_ratings` row stay as they are
-- A request that had to look up the ratings again, because the row had expired, serves the image made with the stored sources. If there is none, it renders one with the ratings it has, under the cache key for those badges
+- A request that had to look up the ratings itself, because there was no image made with the stored sources, renders one with the ratings it has, under the cache key for those badges
 - Ratings are kept in memory for 30 minutes, also after a failure. The first staleness check or lookup after that asks the providers again
 - When Trakt answers 429, no title is looked up there until the time in its `Retry-After` header has passed (a minute if it keeps answering 429 without one). A lookup waits if that is within two seconds. Otherwise it is skipped, and Trakt counts as failed for that title
 
-If the title itself can't be looked up because TMDB is failing, a request with an expired row is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
+If the title itself can't be looked up because TMDB is failing, a request is likewise served the image made with the stored sources, or gets an error if there is none (or if fanart.tv is the preferred poster source).
 
 A provider that doesn't have the title (404) hasn't failed, so its badges do go away. Posters with fanart.tv as the preferred source are always looked up by the badges available now. During a failure they show fewer badges, but the complete image stays on disk and is used again afterwards.
 
@@ -290,7 +300,7 @@ The server counts image requests by how they were answered (from the cache, rend
 - **Requests served by a CDN never reach the server and are not counted.** Behind a CDN the figures show the load on the server, not what visitors requested. A redirect to a `/c/` address and the request it leads to count separately
 - **The history starts when you upgrade** to a version that has it. Nothing earlier can be reconstructed
 - No titles, IP addresses or other details of a request are recorded. A request without a valid key only adds to the totals, and so does one refused before its key was looked up (e.g. by the rate limiter, or for an invalid `imageSize`). `/c/` requests have no key
-- A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image counts as a cache hit, and the refresh it starts as a background render once the new image is made
+- A request counts as rendered if it had to wait for its image to be made, even if several requests waited for the same render. Serving a stale image, or one whose stored rating sources have expired, counts as a cache hit, and the refresh it starts as a background render once a new image is made
 - A request that the client cancels before it is answered is not counted
 - What admins do in the admin pages (previews, fetching, making an image again) is not counted as requests or renders, but the upstream calls it takes are. The exception is fetching an image that is cached but stale: the refresh this starts counts as a background render. Every attempt counts as a call, retries included, but not a lookup that is skipped while Trakt is paused
 - Settings are counted for requests with a valid key and valid parameters, however they were answered, and only those that have an effect on the type of image (e.g. no badge position for logos). The values are the configured ones: a badge style of "default" isn't resolved. `/c/` requests count no settings, as the redirect to them already did
