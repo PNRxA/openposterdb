@@ -240,7 +240,7 @@ async fn fetch_ratings_inner(
     };
 
     let (
-        (tmdb_badges, tmdb_dur),
+        (tmdb_badge, tmdb_dur),
         (omdb_badges, omdb_dur),
         (mdblist_raw, mdblist_dur),
         (trakt_badge, trakt_dur),
@@ -265,44 +265,34 @@ async fn fetch_ratings_inner(
         None => (None, None, None, None),
     };
 
-    let find_omdb = |src: RatingSource| -> Option<RatingBadge> {
-        omdb_badges
-            .as_ref()?
-            .iter()
-            .find(|b| b.source == src)
-            .cloned()
-    };
-    let find_mdb = |src: RatingSource| -> Option<RatingBadge> {
-        mdblist_badges
-            .as_ref()?
-            .iter()
-            .find(|b| b.source == src)
-            .cloned()
-    };
-
-    // Badge order: IMDb, TMDB, RT, RT Audience, MC, Trakt, Letterboxd, MAL, MDBList, Ebert
-    // MDBList preferred for overlapping sources; OMDb and direct Trakt fill gaps.
-    // MDBList's own aggregate score and Roger Ebert come only from MDBList.
-    let ordered: Vec<Option<RatingBadge>> = vec![
-        find_mdb(RatingSource::Imdb).or_else(|| find_omdb(RatingSource::Imdb)),
-        tmdb_badges,
-        find_mdb(RatingSource::Rt).or_else(|| find_omdb(RatingSource::Rt)),
-        find_mdb(RatingSource::RtAudience),
-        find_mdb(RatingSource::Metacritic).or_else(|| find_omdb(RatingSource::Metacritic)),
-        find_mdb(RatingSource::Trakt).or(trakt_badge),
-        find_mdb(RatingSource::Letterboxd),
-        find_mdb(RatingSource::Mal),
-        find_mdb(RatingSource::Mdblist),
-        find_mdb(RatingSource::Ebert),
-    ];
-
     RatingsResult {
-        badges: ordered.into_iter().flatten().collect(),
+        badges: merge_badges(tmdb_badge, omdb_badges.as_deref(), mdblist_badges.as_deref(), trakt_badge),
         tmdb_id: mdb_tmdb_id,
         tvdb_id: mdb_tvdb_id,
         imdb_id: mdb_imdb_id,
         incomplete: failed.into_inner(),
     }
+}
+
+/// Combine what the providers returned into one badge per source, in [`BADGE_ORDER`].
+///
+/// MDBList is preferred for overlapping sources; OMDb and direct Trakt fill gaps.
+/// Which provider supplied a rating has no influence on the order.
+fn merge_badges(
+    tmdb: Option<RatingBadge>,
+    omdb: Option<&[RatingBadge]>,
+    mdblist: Option<&[RatingBadge]>,
+    trakt: Option<RatingBadge>,
+) -> Vec<RatingBadge> {
+    let find = |badges: Option<&[RatingBadge]>, source| badges?.iter().find(|b| b.source == source).cloned();
+    BADGE_ORDER
+        .into_iter()
+        .filter_map(|source| match source {
+            RatingSource::Tmdb => tmdb.clone(),
+            RatingSource::Trakt => find(mdblist, source).or_else(|| trakt.clone()),
+            _ => find(mdblist, source).or_else(|| find(omdb, source)),
+        })
+        .collect()
 }
 
 async fn fetch_tmdb_rating(resolved: &ResolvedId, tmdb: &TmdbClient, failed: &AtomicBool) -> Option<RatingBadge> {
@@ -517,7 +507,26 @@ pub fn exclude_cache_token(exclude: &str) -> String {
     sources.iter().map(|s| s.cache_char()).collect()
 }
 
-/// Canonical order of all rating sources, used for deterministic cache keys.
+/// The order in which a title's badges come, before the user's preferences. Sources
+/// that a ratings order doesn't name keep it.
+///
+/// Images are cached under the badges they show, and [`badges_suffix_from_available`]
+/// has to find them there. So both start from this order.
+const BADGE_ORDER: [RatingSource; 10] = [
+    RatingSource::Imdb,
+    RatingSource::Tmdb,
+    RatingSource::Rt,
+    RatingSource::RtAudience,
+    RatingSource::Metacritic,
+    RatingSource::Trakt,
+    RatingSource::Letterboxd,
+    RatingSource::Mal,
+    RatingSource::Mdblist,
+    RatingSource::Ebert,
+];
+
+/// Canonical order of all rating sources, used for deterministic cache keys. It isn't
+/// the order of the badges: see [`BADGE_ORDER`].
 const CANONICAL_ORDER: &[&str] = &["mal", "imdb", "lb", "rt", "rta", "mc", "tmdb", "trakt", "mdblist", "ebert"];
 
 /// A comma-separated list of source keys without spaces and unknown keys. It has
@@ -585,11 +594,12 @@ fn order_and_limit(sources: Vec<RatingSource>, order: &str, exclude: &str, limit
 ///
 /// Uses the same ordering logic as `apply_rating_preferences` +
 /// `badges_cache_suffix` but operates on source chars instead of full
-/// `RatingBadge` structs.
+/// `RatingBadge` structs. The stored string is in canonical order, so the sources are
+/// first put in the order in which the badges come.
 pub fn badges_suffix_from_available(available_sources: &str, order: &str, exclude: &str, limit: i32) -> String {
-    let available: Vec<RatingSource> = available_sources
-        .chars()
-        .filter_map(RatingSource::from_cache_char)
+    let available: Vec<RatingSource> = BADGE_ORDER
+        .into_iter()
+        .filter(|source| available_sources.contains(source.cache_char()))
         .collect();
 
     let ordered = order_and_limit(available, order, exclude, limit);
@@ -1009,6 +1019,67 @@ mod tests {
         ];
         // Canonical: mal(m) ... mdblist(d) ... ebert(e)
         assert_eq!(available_sources_string(&badges), "mde");
+    }
+
+    fn badge(source: RatingSource, value: &str) -> RatingBadge {
+        RatingBadge { source, value: value.into() }
+    }
+
+    /// Requests look for an image under the predicted suffix, and it is cached under
+    /// that of its badges.
+    #[test]
+    fn badges_suffix_from_available_matches_badges_for_any_order() {
+        let default_order = crate::services::db::default_ratings_order();
+        for set in 0..1u32 << BADGE_ORDER.len() {
+            let from_mdblist: Vec<_> =
+                RatingSource::all_keys().into_iter().filter_map(RatingSource::from_key).map(|s| badge(s, "1")).collect();
+            let mut badges = merge_badges(Some(badge(RatingSource::Tmdb, "1")), None, Some(&from_mdblist), None);
+            badges.retain(|b| set & (1 << BADGE_ORDER.iter().position(|s| *s == b.source).unwrap()) != 0);
+            let available = available_sources_string(&badges);
+            for order in ["", "imdb", "imdb,tmdb", "trakt,lb", "bogus", &default_order] {
+                for exclude in ["", "imdb,rt"] {
+                    for limit in 0..=10 {
+                        let shown = apply_rating_preferences(badges.clone(), order, exclude, limit);
+                        assert_eq!(
+                            badges_suffix_from_available(&available, order, exclude, limit),
+                            badges_cache_suffix(&shown),
+                            "{available} {order:?} {exclude:?} {limit}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// An order that names all sources, like the default one, leaves nothing to
+    /// `BADGE_ORDER`.
+    #[test]
+    fn badges_suffix_from_available_with_default_order() {
+        let order = crate::services::db::default_ratings_order();
+        assert_eq!(badges_suffix_from_available("milractkde", &order, "", 10), "@milrcatkde");
+        assert_eq!(badges_suffix_from_available("ilrt", &order, "", 3), "@ilr");
+    }
+
+    #[test]
+    fn badge_order_does_not_depend_on_the_provider() {
+        use RatingSource::*;
+        let tmdb = || Some(badge(Tmdb, "tmdb"));
+        let trakt = || Some(badge(Trakt, "trakt"));
+        let shared = |by| [Metacritic, Rt, Imdb].map(|s| badge(s, by));
+        let list = |badges: Vec<RatingBadge>| badges.into_iter().map(|b| (b.source, b.value)).collect::<Vec<_>>();
+
+        let by_omdb = list(merge_badges(tmdb(), Some(&shared("omdb")), None, trakt()));
+        let expected = |by: &str| {
+            [(Imdb, by), (Tmdb, "tmdb"), (Rt, by), (Metacritic, by), (Trakt, "trakt")].map(|(s, v)| (s, v.to_string()))
+        };
+        assert_eq!(by_omdb, expected("omdb"));
+        let by_both = list(merge_badges(tmdb(), Some(&shared("omdb")), Some(&shared("mdblist")), trakt()));
+        assert_eq!(by_both, expected("mdblist"));
+
+        let all: Vec<_> = BADGE_ORDER.into_iter().rev().map(|s| badge(s, "mdblist")).collect();
+        let merged = merge_badges(tmdb(), None, Some(&all), trakt());
+        assert_eq!(badges_cache_suffix(&merged), "@itracklmde");
+        assert_eq!(merged[5].value, "mdblist");
     }
 
     #[test]

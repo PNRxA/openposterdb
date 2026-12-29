@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use axum::http::HeaderValue;
 use sea_orm::*;
+use sha2::{Digest, Sha256};
 use tokio::fs;
 
 use crate::entity::{available_ratings, image_meta};
@@ -15,9 +17,34 @@ pub struct CacheEntry {
     pub is_stale: bool,
 }
 
+/// The bytes of an image with their strong `ETag`, kept together so that they are
+/// hashed once rather than for every request.
+#[derive(Clone, Debug)]
+pub struct ImageData {
+    pub bytes: bytes::Bytes,
+    pub etag: HeaderValue,
+}
+
+impl From<bytes::Bytes> for ImageData {
+    fn from(bytes: bytes::Bytes) -> Self {
+        // Half of the hash is plenty to tell the versions of an image apart.
+        let hash: String = Sha256::digest(&bytes)[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let etag = HeaderValue::from_str(&format!("\"{hash}\"")).expect("hex is valid in a header");
+        Self { bytes, etag }
+    }
+}
+
+impl From<Vec<u8>> for ImageData {
+    fn from(bytes: Vec<u8>) -> Self {
+        bytes::Bytes::from(bytes).into()
+    }
+}
+
 #[derive(Clone)]
 pub struct MemCacheEntry {
     pub bytes: bytes::Bytes,
+    /// See [`ImageData`].
+    pub etag: HeaderValue,
     /// Release date stored in `image_meta` for this image. Used to work out the
     /// CDN `max-age`, and in the staleness check when a recheck can't read the
     /// database. Kept here so a memory hit needs no database read.
@@ -32,8 +59,13 @@ pub struct MemCacheEntry {
 
 impl MemCacheEntry {
     pub fn new(bytes: bytes::Bytes, release_date: Option<&str>) -> Self {
+        Self::from_image(bytes.into(), release_date)
+    }
+
+    pub fn from_image(ImageData { bytes, etag }: ImageData, release_date: Option<&str>) -> Self {
         Self {
             bytes,
+            etag,
             release_date: release_date.map(Into::into),
             last_checked: Instant::now(),
             address_known: Default::default(),
@@ -44,8 +76,11 @@ impl MemCacheEntry {
 /// In-memory copy of a title's `available_ratings` row.
 #[derive(Clone, Debug)]
 pub struct AvailableRatingsEntry {
-    /// `None` when the title has no usable row (missing or too old).
+    /// `None` when the title has no usable row, or is known not to exist any more.
     pub sources: Option<String>,
+    /// The row was too old when it was read, and the title hasn't been looked up
+    /// again since. The sources still serve to find the image made with them.
+    pub is_expired: bool,
     /// The last successful write by this process. `None` when the entry was
     /// loaded from the database or the write failed.
     pub persisted: Option<PersistedRatings>,
@@ -219,6 +254,11 @@ pub async fn read(path: &Path, stale_secs: u64) -> Option<CacheEntry> {
         bytes,
         is_stale: stale_secs > 0 && age > stale_secs,
     })
+}
+
+/// Whether there is a cached file that isn't stale. `stale_secs = 0` means never stale.
+pub async fn is_fresh(path: &Path, stale_secs: u64) -> bool {
+    file_age_secs(path).await.is_some_and(|age| stale_secs == 0 || age <= stale_secs)
 }
 
 /// Whether a cached file is stale, judged from its metadata alone, for callers
@@ -613,17 +653,24 @@ pub async fn upsert_meta_db(
     Ok(())
 }
 
-/// Read the stored available rating sources for a movie (e.g. `"ilrt"`).
-///
-/// Returns `None` if no entry exists yet, or if the stored data is stale
-/// (using the same decay formula as poster/ratings caches: recent films
-/// refresh frequently, films older than `max_age` never go stale).
+/// A title's `available_ratings` row.
+pub struct StoredRatings {
+    /// Rating sources that have data for the title (e.g. `"ilrt"`).
+    pub sources: String,
+    /// The row is old enough that the title may have other sources by now. This uses
+    /// the same decay formula as poster/ratings caches: rows of recent films expire
+    /// sooner, those of films older than `max_age` never.
+    pub is_expired: bool,
+}
+
+/// Read the stored available rating sources for a movie. Returns `None` if there is
+/// no entry yet, or it can't be read.
 pub async fn read_available_ratings(
     db: &DatabaseConnection,
     id_key: &str,
     min_stale: u64,
     max_age: u64,
-) -> Option<String> {
+) -> Option<StoredRatings> {
     let model = available_ratings::Entity::find_by_id(id_key)
         .one(db)
         .await
@@ -631,19 +678,17 @@ pub async fn read_available_ratings(
         .flatten()?;
 
     let stale_secs = compute_stale_secs(model.release_date.as_deref(), min_stale, max_age);
-    // stale_secs == 0 means "never stale" (old film), so always use the fast path
-    if stale_secs > 0 {
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let age = now.saturating_sub(u64::try_from(model.updated_at).unwrap_or(0));
-        if age > stale_secs {
-            return None;
-        }
-    }
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let age = now.saturating_sub(u64::try_from(model.updated_at).unwrap_or(0));
 
-    Some(model.sources)
+    Some(StoredRatings {
+        sources: model.sources,
+        // stale_secs == 0 means "never stale" (old film)
+        is_expired: stale_secs > 0 && age > stale_secs,
+    })
 }
 
 /// The stored rating sources of a title, however old the row is. A failed read is

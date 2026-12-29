@@ -609,7 +609,7 @@ async fn stored_ratings_expire_for_recent_titles_only() {
         assert_eq!(updated.rows_affected, 1);
         let config = &s.state.config;
         let row = cache::read_available_ratings(&s.state.db, id, config.ratings_min_stale_secs, config.ratings_max_age_secs).await;
-        checks.eq(&format!("released {released} days ago, row {} hours old: usable", age / HOUR), row.is_some(), usable);
+        checks.eq(&format!("released {released} days ago, row {} hours old: usable", age / HOUR), row.is_some_and(|row| !row.is_expired), usable);
     }
     checks.finish();
 }

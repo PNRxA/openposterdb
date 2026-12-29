@@ -15,7 +15,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
-use openposterdb_api::cache::{self, ImageType};
+use openposterdb_api::cache::{self, AvailableRatingsEntry, ImageType};
 use openposterdb_api::error::AppError;
 use openposterdb_api::id::{MediaType, ResolvedId};
 use openposterdb_api::services::db::{self, ImageSize};
@@ -591,14 +591,21 @@ async fn a_cached_image_served_despite_an_error_is_a_hit() {
     let app = build_app(state.clone());
     let uri = format!("/{FREE}/imdb/poster-default/{ID}.jpg");
     assert_eq!(get(&app, &uri, None).await.0, 200);
-    // Its rating sources are too old to trust, so it has to be looked up again.
+    // Its rating sources are too old to trust, so it is looked up again in the background.
     let sql = "UPDATE available_ratings SET updated_at = 0, release_date = NULL";
     assert_eq!(state.db.execute_unprepared(sql).await.unwrap().rows_affected(), 1);
     state.available_ratings_cache.invalidate_all();
     state.id_cache.invalidate_all();
     assert_eq!(get(&app, &uri, None).await.0, 200);
+    while state.refresh_locks.iter().next().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // If the sources aren't known at all, the request itself looks the title up.
+    let unknown = AvailableRatingsEntry { sources: None, is_expired: false, persisted: None };
+    state.available_ratings_cache.insert(format!("imdb/{ID}"), unknown).await;
+    assert_eq!(get(&app, &uri, None).await.0, 200);
     let report = s.report().await;
-    assert_eq!((&report["totals"]["renders"], &report["totals"]["hits"]), (&json!(1), &json!(1)));
+    assert_eq!((&report["totals"]["renders"], &report["totals"]["hits"]), (&json!(1), &json!(2)));
     assert_eq!(report["totals"]["server_errors"], 0);
 }
 

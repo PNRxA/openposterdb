@@ -2,12 +2,13 @@ use axum::http::header;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use moka::ops::compute::Op;
 use sha2::{Sha256, Digest};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use crate::cache::{self, AvailableRatingsEntry, MemCacheEntry, PersistedRatings};
+use crate::cache::{self, AvailableRatingsEntry, ImageData, MemCacheEntry, PersistedRatings, StoredRatings};
 use crate::error::AppError;
 use crate::id::{self, IdType, MediaType, ResolvePreference, format_tmdb_id_value};
 use crate::image::cache_key::ParsedKey;
@@ -26,6 +27,8 @@ const SLOW_REQUEST_MS: u64 = 2000;
 #[derive(Clone, Debug)]
 pub struct Served {
     pub bytes: Bytes,
+    /// Strong `ETag` of the bytes.
+    pub etag: header::HeaderValue,
     pub release_date: Option<String>,
     /// Key in `image_mem_cache` and `image_meta`. `None` when another request that
     /// was waiting for the same render reports it.
@@ -42,6 +45,7 @@ impl Served {
     fn new(entry: MemCacheEntry, cache_key: String) -> Self {
         Self {
             bytes: entry.bytes,
+            etag: entry.etag,
             release_date: entry.release_date.map(|d| d.to_string()),
             cache_key: Some(cache_key),
             address_known: entry.address_known,
@@ -434,22 +438,24 @@ pub fn cdn_image_response(bytes: Bytes, max_age: u64, content_type: &'static str
 
 /// Read available rating sources for a movie, checking the in-memory cache
 /// before falling through to SQLite.
-async fn read_available_ratings_cached(state: &AppState, id_key: &str) -> Option<String> {
+async fn read_available_ratings_cached(state: &AppState, id_key: &str) -> Option<StoredRatings> {
     let db = state.db.clone();
     let min_stale = state.config.ratings_min_stale_secs;
     let max_age = state.config.ratings_max_age_secs;
     let id_key_owned = id_key.to_owned();
-    state
+    let entry = state
         .available_ratings_cache
         .try_get_with(id_key.to_string(), async move {
+            let row = cache::read_available_ratings(&db, &id_key_owned, min_stale, max_age).await;
             Ok::<_, std::convert::Infallible>(AvailableRatingsEntry {
-                sources: cache::read_available_ratings(&db, &id_key_owned, min_stale, max_age).await,
+                is_expired: row.as_ref().is_some_and(|row| row.is_expired),
+                sources: row.map(|row| row.sources),
                 persisted: None,
             })
         })
         .await
-        .ok()
-        .and_then(|entry| entry.sources)
+        .ok()?;
+    Some(StoredRatings { sources: entry.sources?, is_expired: entry.is_expired })
 }
 
 /// Upper bound on how long an unchanged `available_ratings` row goes without
@@ -495,13 +501,27 @@ async fn upsert_available_ratings_cached(
         .available_ratings_cache
         .insert(
             id_key.to_string(),
-            AvailableRatingsEntry { sources: Some(sources.to_string()), persisted },
+            AvailableRatingsEntry { sources: Some(sources.to_string()), is_expired: false, persisted },
         )
         .await;
 }
 
-/// Store which rating sources a title has.
-///
+/// Store which rating sources a title has, or return the stored ones if they are
+/// better (see [`keep_better_ratings`]).
+async fn store_available_ratings(
+    state: &AppState,
+    id_key: &str,
+    result: &ratings::RatingsResult,
+    release_date: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    if let Some(stored) = keep_better_ratings(state, id_key, result).await? {
+        return Ok(Some(stored));
+    }
+    let sources = ratings::available_sources_string(&result.badges);
+    upsert_available_ratings_cached(state, id_key, &sources, release_date).await;
+    Ok(None)
+}
+
 /// If a provider failed and the title is known to have ratings that are missing
 /// now, the stored row is left as it is and its sources are returned: the images
 /// made with them are better than anything that could be rendered now. They are
@@ -509,33 +529,31 @@ async fn upsert_available_ratings_cached(
 /// those images without looking up the title.
 ///
 /// If a provider failed and the row can't be read, nothing is known about what is
-/// missing. Nothing is stored then, and the result is an error.
-async fn store_available_ratings(
+/// missing. Nothing must be stored then, and the result is an error.
+async fn keep_better_ratings(
     state: &AppState,
     id_key: &str,
     result: &ratings::RatingsResult,
-    release_date: Option<&str>,
 ) -> Result<Option<String>, AppError> {
-    let sources = ratings::available_sources_string(&result.badges);
-    if result.incomplete {
-        let stored = cache::read_stored_ratings(&state.db, id_key).await.map_err(|e| {
-            tracing::warn!(error = %e, key = %id_key, "available_ratings read failed");
-            AppError::RatingsIncomplete
-        })?;
-        if let Some(stored) = stored
-            && stored.chars().any(|c| !sources.contains(c))
-        {
-            keep_stored_ratings(state, id_key, &stored).await;
-            return Ok(Some(stored));
-        }
+    if !result.incomplete {
+        return Ok(None);
     }
-    upsert_available_ratings_cached(state, id_key, &sources, release_date).await;
-    Ok(None)
+    let sources = ratings::available_sources_string(&result.badges);
+    let stored = cache::read_stored_ratings(&state.db, id_key).await.map_err(|e| {
+        tracing::warn!(error = %e, key = %id_key, "available_ratings read failed");
+        AppError::RatingsIncomplete
+    })?;
+    let better = stored.filter(|stored| stored.chars().any(|c| !sources.contains(c)));
+    if let Some(ref stored) = better {
+        keep_stored_ratings(state, id_key, stored).await;
+    }
+    Ok(better)
 }
 
-/// Put a row's sources in memory although the row may have expired.
+/// Put a row's sources in memory although the row may have expired. Until the entry
+/// leaves memory, they are used like those of a current row.
 async fn keep_stored_ratings(state: &AppState, id_key: &str, stored: &str) {
-    let entry = AvailableRatingsEntry { sources: Some(stored.to_string()), persisted: None };
+    let entry = AvailableRatingsEntry { sources: Some(stored.to_string()), is_expired: false, persisted: None };
     state.available_ratings_cache.insert(id_key.to_string(), entry).await;
 }
 
@@ -716,7 +734,7 @@ fn spawn_cross_id_cache(
 }
 
 /// Write a freshly rendered image to disk cache, update the meta DB, and
-/// distribute to cross-ID cache entries. Returns the final `Bytes`.
+/// distribute to cross-ID cache entries. Returns the final bytes with their `ETag`.
 ///
 /// Cache write failures are logged but do not fail the request — the image is
 /// already rendered and should still be served to the caller.
@@ -730,7 +748,7 @@ async fn post_render_cache(
     cross_ids: CrossIdInfo,
     id_type: IdType,
     cache_suffix: String,
-) -> Bytes {
+) -> ImageData {
     let bytes = Bytes::from(rendered);
     if !state.config.external_cache_only {
         if let Err(e) = state.title_sweeps.write(cache_path, bytes.clone()).await {
@@ -741,7 +759,7 @@ async fn post_render_cache(
         tracing::warn!(cache_key, error = %e, "failed to upsert cache meta DB");
     }
     spawn_cross_id_cache(state, cross_ids, id_type, cache_suffix, image_type, bytes.clone());
-    bytes
+    bytes.into()
 }
 
 /// Check in-memory and filesystem caches for a cached image, triggering a
@@ -824,6 +842,7 @@ struct ImageRequest<'a> {
 }
 
 /// Where an image is cached. This depends on the badges it shows.
+#[derive(Clone)]
 struct CacheSlot {
     key: String,
     path: std::path::PathBuf,
@@ -833,7 +852,18 @@ struct CacheSlot {
     suffix: Arc<str>,
 }
 
+/// Whether a title lookup failed because of an outage, rather than because of the
+/// request or because there is no such title.
+fn is_outage(error: &AppError) -> bool {
+    !matches!(error, AppError::IdNotFound(_) | AppError::BadRequest(_) | AppError::InvalidIdType(_))
+}
+
 impl ImageRequest<'_> {
+    /// Key of the title in `available_ratings`.
+    fn id_key(&self) -> String {
+        format!("{}/{}", self.id_type.as_str(), self.id_value)
+    }
+
     fn slot(&self, ratings_suffix: &str) -> Result<CacheSlot, AppError> {
         let id_type = self.id_type.as_str();
         let suffix = settings_cache_suffix_with_ratings(self.settings, self.kind, self.image_size, ratings_suffix);
@@ -843,39 +873,215 @@ impl ImageRequest<'_> {
         Ok(CacheSlot { key: format!("{id_type}/{cache_value}"), path, suffix })
     }
 
-    /// The cached image, which is refreshed in the background if it is stale.
-    async fn cached(&self, slot: &CacheSlot) -> Result<Option<MemCacheEntry>, AppError> {
-        let Self { id_type, id_value, settings, image_size, .. } = *self;
-        check_caches(self.state, &slot.key, &slot.path, |s, k, p| match self.kind {
-            cache::ImageType::Poster => trigger_background_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
-            cache::ImageType::Episode => trigger_episode_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, image_size),
-            cache::ImageType::Logo => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Logo, image_size),
-            cache::ImageType::Backdrop => trigger_logo_backdrop_refresh(s, k, p, id_type, id_value, &slot.suffix, settings, LogoBackdropKind::Backdrop, image_size),
-        })
-        .await
-    }
-
-    /// The cached image for a title with these rating sources.
-    async fn cached_for_sources(&self, sources: &str) -> Result<Option<Served>, AppError> {
-        let slot = self.slot(&ratings::badges_suffix_from_available(
+    fn slot_for_sources(&self, sources: &str) -> Result<CacheSlot, AppError> {
+        self.slot(&ratings::badges_suffix_from_available(
             sources,
             &self.settings.ratings_order,
             &self.settings.ratings_exclude,
             self.ratings_limit,
-        ))?;
+        ))
+    }
+
+    /// The cached image, which is refreshed in the background if it is stale.
+    async fn cached(&self, slot: &CacheSlot) -> Result<Option<MemCacheEntry>, AppError> {
+        check_caches(self.state, &slot.key, &slot.path, |_, _, _| self.spawn_refresh(slot, true)).await
+    }
+
+    /// The cached image for a title with these rating sources.
+    async fn cached_for_sources(&self, sources: &str) -> Result<Option<Served>, AppError> {
+        let slot = self.slot_for_sources(sources)?;
         Ok(self.cached(&slot).await?.map(|entry| Served::new(entry, slot.key)))
+    }
+
+    /// The rating sources the title is known to have, which tell where its image is
+    /// cached. Without ratings that doesn't depend on them, so nothing is looked up.
+    async fn known_ratings(&self) -> Option<StoredRatings> {
+        if self.ratings_limit == 0 {
+            return Some(StoredRatings { sources: String::new(), is_expired: false });
+        }
+        read_available_ratings_cached(self.state, &self.id_key()).await
+    }
+
+    /// The cached image for the sources that the title is known to have. If those have
+    /// expired, the title is looked up again in the background: the image may still
+    /// count as fresh, and nothing else would notice that the title has other sources.
+    async fn cached_for_known(&self, known: &StoredRatings) -> Result<Option<Served>, AppError> {
+        let slot = self.slot_for_sources(&known.sources)?;
+        let Some(entry) = self.cached(&slot).await? else {
+            return Ok(None);
+        };
+        // The refresh of a stale image looks up the title too.
+        if known.is_expired && !self.state.refresh_locks.contains_key(&slot.key) {
+            self.spawn_refresh(&slot, false);
+        }
+        Ok(Some(Served::new(entry, slot.key)))
+    }
+
+    /// [`refresh`](Self::refresh) in the background, unless that is under way: for this
+    /// image if it is stale, else for any image of the title.
+    fn spawn_refresh(&self, slot: &CacheSlot, is_stale: bool) {
+        let lock_key = if is_stale { slot.key.clone() } else { format!("ratings/{}", self.id_key()) };
+        let Self { kind, id_type, ratings_limit, image_size, .. } = *self;
+        let (state, slot, settings) = (self.state.clone(), slot.clone(), self.settings.clone());
+        let (id_value, variant) = (self.id_value.to_string(), self.variant.to_string());
+        spawn_locked(self.state, lock_key, async move {
+            let request = ImageRequest {
+                state: &state,
+                kind,
+                id_type,
+                id_value: &id_value,
+                variant: &variant,
+                settings: &settings,
+                ratings_limit,
+                image_size,
+            };
+            request.refresh(&slot, is_stale).await;
+        });
+    }
+
+    /// Look up the title again, store its rating sources, and render the image if it
+    /// is stale or shows other badges than it should now. On an error the cached image
+    /// and the stored sources stay as they are, and a later request tries again.
+    async fn refresh(&self, slot: &CacheSlot, is_stale: bool) {
+        let id_key = self.id_key();
+        // Another refresh may have finished since the request read the sources.
+        let is_due = is_stale || self.state.available_ratings_cache.get(&id_key).await.is_some_and(|e| e.is_expired);
+        if !is_due {
+            return;
+        }
+        tracing::info!(key = %slot.key, is_stale, "background refresh started");
+        let is_gone = match self.try_refresh(slot, is_stale).await {
+            Ok(is_gone) => is_gone,
+            // The failure itself was logged, and until the provider is asked again
+            // this happens at every staleness check of every image it affects.
+            Err(e @ AppError::RatingsIncomplete) => {
+                tracing::debug!(key = %slot.key, "background refresh skipped: {e}");
+                false
+            }
+            Err(e) => {
+                tracing::error!(key = %slot.key, error = %e, "background refresh failed");
+                false
+            }
+        };
+        // Sources that are still marked as expired were not replaced. Use them like
+        // current ones until the entry leaves memory, so that not every request asks a
+        // service that is down. A title that is gone has none, and requests for it are
+        // to be told so. An entry that was purged meanwhile is not brought back.
+        self.state
+            .available_ratings_cache
+            .entry(id_key)
+            .and_compute_with(|entry| {
+                std::future::ready(match entry.map(|e| e.into_value()) {
+                    Some(e) if e.is_expired => Op::Put(AvailableRatingsEntry {
+                        sources: e.sources.filter(|_| !is_gone),
+                        is_expired: false,
+                        persisted: e.persisted,
+                    }),
+                    _ => Op::Nop,
+                })
+            })
+            .await;
+    }
+
+    /// Returns whether the title turned out not to exist any more, or not to be an
+    /// episode although one was asked for.
+    async fn try_refresh(&self, old: &CacheSlot, is_stale: bool) -> Result<bool, AppError> {
+        let Self { state, kind, id_type, id_value, settings, ratings_limit, .. } = *self;
+        let preference = match kind {
+            cache::ImageType::Episode => ResolvePreference::Episode,
+            _ => ResolvePreference::Series,
+        };
+        let skip_ratings = ratings_limit == 0;
+        let found = resolve_with_ratings(state, id_type, id_value, preference, skip_ratings).await.and_then(|found| {
+            // An ID that no longer stands for an episode is like one that is gone.
+            if kind == cache::ImageType::Episode {
+                require_episode(&found.0, id_value)?;
+            }
+            Ok(found)
+        });
+        let (resolved, ratings_result, cross_ids) = match found {
+            Ok(found) => found,
+            Err(e) if is_outage(&e) => return Err(e),
+            Err(e) => {
+                tracing::warn!(key = %old.key, error = %e, "title to refresh no longer exists");
+                return Ok(true);
+            }
+        };
+        let id_key = self.id_key();
+        if !skip_ratings && keep_better_ratings(state, &id_key, &ratings_result).await?.is_some() {
+            return Err(AppError::RatingsIncomplete);
+        }
+        let sources = ratings::available_sources_string(&ratings_result.badges);
+        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, ratings_limit);
+        let new = self.slot(&ratings::badges_cache_suffix(&badges))?;
+        let release_date = cross_ids.release_date.as_deref();
+        let store = || async {
+            if !skip_ratings {
+                upsert_available_ratings_cached(state, &id_key, &sources, release_date).await;
+            }
+        };
+
+        // With other badges the image has another key, which requests look for once the
+        // new sources are stored. So they are stored last: until the new image is
+        // there, requests get the old one.
+        let is_moved = new.key != old.key;
+        if !is_moved {
+            store().await;
+        }
+        let needs_render = if is_moved { !self.is_cached_fresh(&new, release_date).await } else { is_stale };
+        if needs_render {
+            let rendered = self.render(&resolved, badges, &cross_ids).await?;
+            state.usage.record(kind, Outcome::BackgroundRender, None);
+            let image = post_render_cache(state, rendered, &new.path, &new.key, release_date, kind, cross_ids.clone(), id_type, new.suffix.to_string()).await;
+            insert_rendered(state, new.key, image, release_date).await;
+        }
+        if is_moved {
+            store().await;
+        }
+        Ok(false)
+    }
+
+    /// Whether the image is cached and not due for a refresh.
+    async fn is_cached_fresh(&self, slot: &CacheSlot, release_date: Option<&str>) -> bool {
+        let config = &self.state.config;
+        if config.external_cache_only {
+            return self.state.image_mem_cache.contains_key(&slot.key);
+        }
+        let stale_secs = cache::compute_stale_secs(release_date, config.ratings_min_stale_secs, config.ratings_max_age_secs);
+        !self.state.title_sweeps.is_purged(&slot.path) && cache::is_fresh(&slot.path, stale_secs).await
+    }
+
+    /// Render the image for a background refresh.
+    async fn render(
+        &self,
+        resolved: &id::ResolvedId,
+        badges: Vec<ratings::RatingBadge>,
+        cross_ids: &CrossIdInfo,
+    ) -> Result<Vec<u8>, AppError> {
+        let Self { state, id_type, id_value, settings, image_size, .. } = *self;
+        let lb_kind = match self.kind {
+            cache::ImageType::Poster => {
+                let (bytes, ..) =
+                    generate_poster_with_source(state, resolved, badges, cross_ids, settings, image_size, FanartInput::Try).await?;
+                return Ok(bytes);
+            }
+            cache::ImageType::Episode => return generate_episode(state, resolved, badges, settings, image_size).await,
+            cache::ImageType::Logo => LogoBackdropKind::Logo,
+            cache::ImageType::Backdrop => LogoBackdropKind::Backdrop,
+        };
+        let (bytes, _) = generate_logo_backdrop(state, resolved, badges, settings, lb_kind, image_size, id_type, id_value, true).await?;
+        Ok(bytes)
     }
 
     /// Answer a request whose title could not be looked up. If the reason is an
     /// outage rather than the request or the title, the image made with the stored
     /// sources is served, however old those are. Otherwise the error is returned.
     async fn cached_despite(&self, error: AppError) -> Result<Served, AppError> {
-        let is_outage = !matches!(error, AppError::IdNotFound(_) | AppError::BadRequest(_) | AppError::InvalidIdType(_));
         // Without ratings the fast path has already looked for the only image.
-        if !is_outage || self.ratings_limit == 0 {
+        if !is_outage(&error) || self.ratings_limit == 0 {
             return Err(error);
         }
-        let id_key = format!("{}/{}", self.id_type.as_str(), self.id_value);
+        let id_key = self.id_key();
         let Ok(Some(stored)) = cache::read_stored_ratings(&self.state.db, &id_key).await else {
             return Err(error);
         };
@@ -926,17 +1132,10 @@ pub async fn handle_inner(
     // available sources, avoiding external API calls entirely on cache hits.
     if !use_fanart {
         let fast_path_start = Instant::now();
-        // When ratings are disabled the suffix is always "@" regardless of which
-        // sources a title actually has, skip the SQLite lookup entirely.
-        let fast_path_available = if settings.ratings_limit == 0 {
-            Some(String::new())
-        } else {
-            read_available_ratings_cached(state, &id_key).await
-        };
-        if let Some(available) = fast_path_available {
+        if let Some(known) = request.known_ratings().await {
             let available_ratings_ms = fast_path_start.elapsed().as_millis() as u64;
             let cache_check_start = Instant::now();
-            if let Some(served) = request.cached_for_sources(&available).await? {
+            if let Some(served) = request.cached_for_known(&known).await? {
                 let cache_check_ms = cache_check_start.elapsed().as_millis() as u64;
                 let total_ms = request_start.elapsed().as_millis() as u64;
                 if total_ms > SLOW_REQUEST_MS {
@@ -1066,13 +1265,13 @@ pub async fn handle_inner(
     let settings2 = settings.clone();
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let (rendered, rd, _used_fanart, gen_cross_ids) =
                 generate_poster_with_source(&state2, &resolved, badges, &cross_ids, &settings2, image_size, if use_fanart { FanartInput::Skip } else { FanartInput::Try }).await?;
-            let bytes = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, id_type, cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, id_type, cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
@@ -1089,12 +1288,12 @@ pub async fn handle_inner(
         );
     }
 
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, release_date.as_deref()).await })
 }
 
 /// Put a fresh render into the memory cache.
-async fn insert_rendered(state: &AppState, cache_key: String, bytes: Bytes, release_date: Option<&str>) -> Served {
-    let entry = MemCacheEntry::new(bytes, release_date);
+async fn insert_rendered(state: &AppState, cache_key: String, image: ImageData, release_date: Option<&str>) -> Served {
+    let entry = MemCacheEntry::from_image(image, release_date);
     state.image_mem_cache.insert(cache_key.clone(), entry.clone()).await;
     Served { rendered: true, ..Served::new(entry, cache_key) }
 }
@@ -1240,8 +1439,8 @@ async fn render_fanart_poster(
 
     let (cache_key, cache_path) = ctx.paths(&state.config.cache_dir, &variant)?;
     let cache_suffix = format!("{variant}{}", ctx.suffix);
-    let bytes = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
-    Ok(insert_rendered(state, cache_key, bytes, rd.as_deref()).await)
+    let image = post_render_cache(state, rendered, &cache_path, &cache_key, rd.as_deref(), cache::ImageType::Poster, gen_cross_ids, ctx.id_type, cache_suffix).await;
+    Ok(insert_rendered(state, cache_key, image, rd.as_deref()).await)
 }
 
 /// Render a fanart-preferred poster (fanart art if available, else the TMDB
@@ -1267,16 +1466,21 @@ async fn regenerate_fanart_poster(
     render_fanart_poster(state, ctx, input).await
 }
 
+/// Take the slot for `key`. Of any number of concurrent callers, only one gets it:
+/// moka coalesces `or_insert_with`, but not `or_insert`.
+fn take_lock(locks: &moka::sync::Cache<String, ()>, key: &str) -> bool {
+    locks.entry_by_ref(key).or_insert_with(|| ()).is_fresh()
+}
+
 /// Take a `refresh_locks` slot for `lock_key` and run `job` in the background,
 /// releasing the slot when it finishes. No-op if a job already holds the slot.
 pub(crate) fn spawn_locked<F>(state: &AppState, lock_key: String, job: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if state.refresh_locks.contains_key(&lock_key) {
+    if !take_lock(&state.refresh_locks, &lock_key) {
         return;
     }
-    state.refresh_locks.insert(lock_key.clone(), ());
     let state = state.clone();
     tokio::spawn(async move {
         job.await;
@@ -1431,9 +1635,9 @@ async fn try_fanart_path(
         .image_inflight
         .try_get_with(inflight_key.clone(), async move {
             let served = regenerate_fanart_poster(&state2, &ctx, !fanart_blocked).await?;
-            let bytes = served.bytes.clone();
+            let image = ImageData { bytes: served.bytes.clone(), etag: served.etag.clone() };
             let _ = rendered2.set(served);
-            Ok(bytes)
+            Ok(image)
         })
         .await
         .map_err(AppError::from_cached);
@@ -1443,9 +1647,10 @@ async fn try_fanart_path(
     // re-serving the purged bytes from here.
     state.image_inflight.invalidate(&inflight_key).await;
     match result {
-        Ok(bytes) => {
+        Ok(ImageData { bytes, etag }) => {
             let served = rendered.get().cloned().unwrap_or_else(|| Served {
                 bytes,
+                etag,
                 release_date: None,
                 cache_key: None,
                 address_known: Default::default(),
@@ -1458,129 +1663,6 @@ async fn try_fanart_path(
             Ok(FanartPath::GenerationFailed(e))
         }
     }
-}
-
-/// Spawn a background refresh task. The `generate` future produces
-/// `(image_bytes, release_date, image_type, cross_id_info)` on success.
-/// `cross_id` optionally provides (id_type, cache_suffix) for cross-ID cache writes.
-/// On an error the cached image stays as it is, and a later request tries again.
-fn spawn_background_refresh<F>(
-    state: &AppState,
-    cache_key: &str,
-    cache_path: &std::path::Path,
-    cross_id: Option<(IdType, String)>,
-    generate: F,
-)
-where
-    F: std::future::Future<Output = Result<(Vec<u8>, Option<String>, cache::ImageType, CrossIdInfo), AppError>>
-        + Send
-        + 'static,
-{
-    if state.refresh_locks.contains_key(cache_key) {
-        return;
-    }
-    state.refresh_locks.insert(cache_key.to_string(), ());
-    let state = state.clone();
-    let cache_path = cache_path.to_path_buf();
-    let cache_key = cache_key.to_string();
-    tokio::spawn(async move {
-        tracing::info!(key = %cache_key, "background refresh started");
-        match generate.await {
-            Ok((bytes, rd, image_type, cross_ids)) => {
-                state.usage.record(image_type, Outcome::BackgroundRender, None);
-                let bytes = Bytes::from(bytes);
-                if !state.config.external_cache_only {
-                    if let Err(e) = state.title_sweeps.write(&cache_path, bytes.clone()).await {
-                        tracing::error!(error = %e, "failed to write cache");
-                    }
-                }
-                if let Err(e) =
-                    cache::upsert_meta_db(&state.db, &cache_key, rd.as_deref(), image_type).await
-                {
-                    tracing::error!(error = %e, "failed to write meta to db");
-                }
-                if let Some((id_type, suffix)) = cross_id {
-                    spawn_cross_id_cache(&state, cross_ids, id_type, suffix, image_type, bytes.clone());
-                }
-                insert_rendered(&state, cache_key.clone(), bytes, rd.as_deref()).await;
-            }
-            // The failure itself was logged, and until the provider is asked again
-            // this happens at every staleness check of every image it affects.
-            Err(e @ AppError::RatingsIncomplete) => {
-                tracing::debug!(key = %cache_key, "background refresh skipped: {e}");
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "background refresh failed");
-            }
-        }
-        state.refresh_locks.invalidate(&cache_key);
-    });
-}
-
-fn trigger_background_refresh(
-    state: &AppState,
-    cache_key: &str,
-    cache_path: &std::path::Path,
-    id_type: IdType,
-    id_value: &str,
-    cache_suffix: &str,
-    settings: &RenderSettings,
-    image_size: Option<ImageSize>,
-) {
-    let state2 = state.clone();
-    let id_value = id_value.to_string();
-    let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
-        let skip_ratings = settings.ratings_limit == 0;
-        let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
-        if !skip_ratings {
-            let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
-                return Err(AppError::RatingsIncomplete);
-            }
-        }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.ratings_limit);
-        let (bytes, rd, _tier, cross_ids) =
-            generate_poster_with_source(&state2, &resolved, badges, &cross_ids, &settings, image_size, FanartInput::Try).await?;
-        Ok((bytes, rd, cache::ImageType::Poster, cross_ids))
-    });
-}
-
-fn trigger_logo_backdrop_refresh(
-    state: &AppState,
-    cache_key: &str,
-    cache_path: &std::path::Path,
-    id_type: IdType,
-    id_value: &str,
-    cache_suffix: &str,
-    settings: &RenderSettings,
-    lb_kind: LogoBackdropKind,
-    image_size: Option<ImageSize>,
-) {
-    let state2 = state.clone();
-    let id_value = id_value.to_string();
-    let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
-        let type_ratings_limit = match lb_kind {
-            LogoBackdropKind::Logo => settings.logo_ratings_limit,
-            LogoBackdropKind::Backdrop => settings.backdrop_ratings_limit,
-        };
-        let skip_ratings = type_ratings_limit == 0;
-        let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Series, skip_ratings).await?;
-        if !skip_ratings {
-            let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
-                return Err(AppError::RatingsIncomplete);
-            }
-        }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, type_ratings_limit);
-        let (bytes, _) = generate_logo_backdrop(&state2, &resolved, badges, &settings, lb_kind, image_size, id_type, &id_value, true).await?;
-        Ok((bytes, cross_ids.release_date.clone(), lb_kind.into(), cross_ids))
-    });
 }
 
 /// Fetch the art for a logo or backdrop and render rating badges on top, outside
@@ -1676,8 +1758,8 @@ async fn generate_logo_backdrop(
 
 /// Fetch the base image for an episode and render rating badges on top.
 ///
-/// Shared by `handle_episode_inner` (request path) and `trigger_episode_refresh`
-/// (background stale-cache refresh) so that sizing, badge-scale, TMDB-fetch, and
+/// Shared by `handle_episode_inner` (request path) and `ImageRequest::render`
+/// (background refresh) so that sizing, badge-scale, TMDB-fetch, and
 /// render logic live in exactly one place.
 async fn generate_episode(
     state: &AppState,
@@ -1735,37 +1817,6 @@ async fn generate_episode(
     .map_err(|e| AppError::Other(e.to_string()))??;
 
     Ok(rendered)
-}
-
-fn trigger_episode_refresh(
-    state: &AppState,
-    cache_key: &str,
-    cache_path: &std::path::Path,
-    id_type: IdType,
-    id_value: &str,
-    cache_suffix: &str,
-    settings: &RenderSettings,
-    image_size: Option<ImageSize>,
-) {
-    let state2 = state.clone();
-    let id_value = id_value.to_string();
-    let settings = settings.clone();
-    let cross_id = Some((id_type, cache_suffix.to_string()));
-    spawn_background_refresh(state, cache_key, cache_path, cross_id, async move {
-        let skip_ratings = settings.episode_ratings_limit == 0;
-        let (resolved, ratings_result, cross_ids) =
-            resolve_with_ratings(&state2, id_type, &id_value, ResolvePreference::Episode, skip_ratings).await?;
-        if !skip_ratings {
-            let id_key = format!("{}/{id_value}", id_type.as_str());
-            if store_available_ratings(&state2, &id_key, &ratings_result, cross_ids.release_date.as_deref()).await?.is_some() {
-                return Err(AppError::RatingsIncomplete);
-            }
-        }
-        let badges = ratings::apply_rating_preferences(ratings_result.badges, &settings.ratings_order, &settings.ratings_exclude, settings.episode_ratings_limit);
-        let bytes = generate_episode(&state2, &resolved, badges, &settings, image_size).await?;
-
-        Ok((bytes, cross_ids.release_date.clone(), cache::ImageType::Episode, cross_ids))
-    });
 }
 
 /// What happened to the fanart.tv attempt during a poster generation.
@@ -2552,14 +2603,8 @@ pub async fn handle_episode_inner(
 
     // Fast path: try to reconstruct the cache key from SQLite-stored available
     // sources, avoiding external API calls entirely on cache hits.
-    // When ratings are disabled the suffix is always "@", skip the SQLite lookup.
-    let fast_path_available = if settings.episode_ratings_limit == 0 {
-        Some(String::new())
-    } else {
-        read_available_ratings_cached(state, &id_key).await
-    };
-    if let Some(available) = fast_path_available
-        && let Some(served) = request.cached_for_sources(&available).await?
+    if let Some(known) = request.known_ratings().await
+        && let Some(served) = request.cached_for_known(&known).await?
     {
         return Ok(served);
     }
@@ -2610,16 +2655,16 @@ pub async fn handle_episode_inner(
     let settings2 = settings.clone();
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let rendered = generate_episode(&state2, &resolved, badges, &settings2, image_size).await?;
-            let bytes = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Episode, cross_ids, id_type, cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&state2, rendered, &cache_path2, &cache_key2, rd.as_deref(), cache::ImageType::Episode, cross_ids, id_type, cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, release_date.as_deref()).await })
 }
 
 /// Cache key variant for a logo or backdrop: the kind, the preferred source and,
@@ -2703,14 +2748,8 @@ pub async fn handle_logo_backdrop_inner(
 
     // Fast path: try to reconstruct the cache key from SQLite-stored available
     // sources, avoiding external API calls on cache hits.
-    // When ratings are disabled the suffix is always "@", skip the SQLite lookup.
-    let fast_path_available = if type_ratings_limit == 0 {
-        Some(String::new())
-    } else {
-        read_available_ratings_cached(state, &id_key).await
-    };
-    if let Some(available) = fast_path_available
-        && let Some(served) = request.cached_for_sources(&available).await?
+    if let Some(known) = request.known_ratings().await
+        && let Some(served) = request.cached_for_known(&known).await?
     {
         return Ok(served);
     }
@@ -2811,7 +2850,7 @@ pub async fn handle_logo_backdrop_inner(
     };
     // Finished moments ago for another request: no render to wait for.
     let is_done = state.image_inflight.contains_key(&cache_key);
-    let bytes: Bytes = state
+    let image: ImageData = state
         .image_inflight
         .try_get_with(cache_key.clone(), async move {
             let ctx = ctx;
@@ -2890,8 +2929,8 @@ pub async fn handle_logo_backdrop_inner(
             };
 
             let release_date = ctx.cross_ids.release_date.clone();
-            let bytes = post_render_cache(&ctx.state, bytes, &ctx.cache_path, &ctx.cache_key, release_date.as_deref(), image_type, ctx.cross_ids, id_type, ctx.lb_cache_suffix.to_string()).await;
-            Ok::<_, AppError>(bytes)
+            let image = post_render_cache(&ctx.state, bytes, &ctx.cache_path, &ctx.cache_key, release_date.as_deref(), image_type, ctx.cross_ids, id_type, ctx.lb_cache_suffix.to_string()).await;
+            Ok::<_, AppError>(image)
         })
         .await
         .map_err(AppError::from_cached)?;
@@ -2908,7 +2947,7 @@ pub async fn handle_logo_backdrop_inner(
         );
     }
 
-    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, bytes, cross_ids.release_date.as_deref()).await })
+    Ok(Served { rendered: !is_done, ..insert_rendered(state, cache_key, image, cross_ids.release_date.as_deref()).await })
 }
 
 #[cfg(test)]
@@ -3057,6 +3096,20 @@ mod tests {
         // Resolved values take precedence over ratings
         assert_eq!(info.imdb_id.as_deref(), Some("tt1111111"));
         assert_eq!(info.tvdb_id, Some(500));
+    }
+
+    #[test]
+    fn only_one_concurrent_caller_takes_a_lock() {
+        const KEYS: usize = 20_000;
+        let locks = moka::sync::Cache::new(2 * KEYS as u64);
+        let keys: Vec<String> = (0..KEYS).map(|n| n.to_string()).collect();
+        // Racing through the same keys, the threads keep meeting at one of them.
+        let taken: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> =
+                (0..4).map(|_| scope.spawn(|| keys.iter().filter(|key| take_lock(&locks, key)).count())).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(taken, KEYS);
     }
 
     #[test]

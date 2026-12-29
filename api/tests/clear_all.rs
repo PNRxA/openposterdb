@@ -80,7 +80,7 @@ async fn delete_all(db: &DatabaseConnection, table: &str, cutoff: i64) -> u64 {
 async fn fill_memory(state: &AppState) {
     state.image_mem_cache.insert("imdb/tt1@i".into(), MemCacheEntry::new("x".into(), None)).await;
     state.ratings_cache.insert("movie/1".into(), Default::default()).await;
-    let entry = AvailableRatingsEntry { sources: Some("i".into()), persisted: None };
+    let entry = AvailableRatingsEntry { sources: Some("i".into()), is_expired: false, persisted: None };
     state.available_ratings_cache.insert("imdb/tt1".into(), entry).await;
 }
 

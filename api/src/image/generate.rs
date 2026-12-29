@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use ab_glyph::FontArc;
-use image::codecs::jpeg::JpegEncoder;
-use image::{imageops, DynamicImage, ImageDecoder, ImageReader, Limits, Pixel, RgbaImage};
+use fast_image_resize as fir;
+use image::error::{EncodingError, ImageError};
+use image::{imageops, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, RgbaImage};
 use tokio::sync::Semaphore;
 
 use crate::cache;
@@ -381,6 +382,75 @@ fn load_image_with_limits(bytes: &[u8]) -> Result<image::DynamicImage, AppError>
     image::DynamicImage::from_decoder(decoder).map_err(AppError::Image)
 }
 
+/// Resize with a Lanczos3 filter, on the SIMD instructions the CPU turns out to have.
+fn resize_buffer<P: Pixel<Subpixel = u8>>(src: &ImageBuffer<P, Vec<u8>>, width: u32, height: u32, pixel: fir::PixelType) -> Result<ImageBuffer<P, Vec<u8>>, AppError> {
+    let failed = |e: &dyn std::fmt::Display| AppError::Other(format!("image resize failed: {e}"));
+    let mut dst = ImageBuffer::new(width, height);
+    let src = fir::images::ImageRef::new(src.width(), src.height(), src.as_raw(), pixel).map_err(|e| failed(&e))?;
+    let mut view = fir::images::Image::from_slice_u8(width, height, &mut dst, pixel).map_err(|e| failed(&e))?;
+    // Alpha is a channel like the others here: premultiplying would change the edges of logos.
+    let options = fir::ResizeOptions::new()
+        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3))
+        .use_alpha(false);
+    fir::Resizer::new().resize(&src, &mut view, &options).map_err(|e| failed(&e))?;
+    Ok(dst)
+}
+
+/// Resize to exactly this size, as the RGBA that badges are drawn on.
+fn resize_exact(img: &DynamicImage, width: u32, height: u32) -> Result<RgbaImage, AppError> {
+    match img {
+        // Without alpha it makes no difference when to add that, so do it on the smaller side.
+        DynamicImage::ImageRgb8(src) if width < src.width() => {
+            Ok(DynamicImage::ImageRgb8(resize_buffer(src, width, height, fir::PixelType::U8x3)?).into_rgba8())
+        }
+        DynamicImage::ImageRgba8(src) => resize_buffer(src, width, height, fir::PixelType::U8x4),
+        _ => resize_buffer(&img.to_rgba8(), width, height, fir::PixelType::U8x4),
+    }
+}
+
+/// Resize to this width, keeping the aspect ratio.
+fn resize_to_width(img: DynamicImage, width: u32) -> Result<RgbaImage, AppError> {
+    if img.width() == width {
+        return Ok(img.into_rgba8());
+    }
+    let scale = width as f64 / img.width() as f64;
+    let height = ((img.height() as f64 * scale).round() as u32).max(1);
+    resize_exact(&img, width, height)
+}
+
+/// Resize by `scale`, keeping the aspect ratio.
+fn resize_by(img: &DynamicImage, scale: f64) -> Result<RgbaImage, AppError> {
+    let scaled = |side: u32| ((side as f64 * scale).round() as u32).max(1);
+    resize_exact(img, scaled(img.width()), scaled(img.height()))
+}
+
+/// Resize to the largest size that fits in the frame, keeping the aspect ratio.
+fn resize_to_fit(img: &DynamicImage, width: u32, height: u32) -> Result<RgbaImage, AppError> {
+    resize_by(img, f64::min(width as f64 / img.width() as f64, height as f64 / img.height() as f64))
+}
+
+/// Resize to the smallest size that covers the frame, and cut off what sticks out evenly.
+fn resize_to_fill(img: &DynamicImage, width: u32, height: u32) -> Result<RgbaImage, AppError> {
+    let covering = resize_by(img, f64::max(width as f64 / img.width() as f64, height as f64 / img.height() as f64))?;
+    let x = covering.width().saturating_sub(width) / 2;
+    let y = covering.height().saturating_sub(height) / 2;
+    Ok(imageops::crop_imm(&covering, x, y, width, height).to_image())
+}
+
+/// Encode as JPEG, which has no alpha: that is left out.
+fn encode_jpeg(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, AppError> {
+    let failed = |e: Box<dyn std::error::Error + Send + Sync>| AppError::Image(ImageError::Encoding(EncodingError::new(ImageFormat::Jpeg.into(), e)));
+    let (Ok(width), Ok(height)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
+        return Err(failed(format!("{}x{} is too large", img.width(), img.height()).into()));
+    };
+    let mut buf = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut buf, quality);
+    // The default halves the colour resolution below quality 90, which blurs the badges.
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_4_4);
+    encoder.encode(img.as_raw(), width, height, jpeg_encoder::ColorType::Rgba).map_err(|e| failed(e.into()))?;
+    Ok(buf)
+}
+
 /// Widest a list thumbnail gets. Narrower images keep their own size.
 const THUMBNAIL_MAX_WIDTH: u32 = 360;
 
@@ -391,11 +461,6 @@ fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) ->
     if base.width() <= THUMBNAIL_MAX_WIDTH {
         return Ok(bytes);
     }
-    let scale = THUMBNAIL_MAX_WIDTH as f64 / base.width() as f64;
-    let height = ((base.height() as f64 * scale).round() as u32).max(1);
-    let filter = imageops::FilterType::Lanczos3;
-
-    let mut buf = Vec::new();
     match kind {
         cache::ImageType::Logo => {
             // Resize with premultiplied alpha, or the black hidden in transparent
@@ -407,7 +472,7 @@ fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) ->
                     *c = ((*c as u32 * a + 127) / 255) as u8;
                 }
             }
-            let mut img = imageops::resize(&img, THUMBNAIL_MAX_WIDTH, height, filter);
+            let mut img = resize_to_width(DynamicImage::ImageRgba8(img), THUMBNAIL_MAX_WIDTH)?;
             for p in img.pixels_mut() {
                 let a = p[3] as u32;
                 if a > 0 {
@@ -416,14 +481,14 @@ fn render_thumbnail_sync(bytes: Vec<u8>, kind: cache::ImageType, quality: u8) ->
                     }
                 }
             }
+            let mut buf = Vec::new();
             img.write_with_encoder(image::codecs::png::PngEncoder::new(&mut buf))?;
+            Ok(buf)
         }
         cache::ImageType::Poster | cache::ImageType::Backdrop | cache::ImageType::Episode => {
-            let img = imageops::resize(&base.into_rgb8(), THUMBNAIL_MAX_WIDTH, height, filter);
-            img.write_with_encoder(JpegEncoder::new_with_quality(&mut buf, quality))?;
+            encode_jpeg(&resize_to_width(base, THUMBNAIL_MAX_WIDTH)?, quality)
         }
     }
-    Ok(buf)
 }
 
 /// [`render_thumbnail_sync`] on a blocking thread, under the shared render limit.
@@ -462,46 +527,37 @@ const BLUR_SIGMA_DIVISOR: f32 = 32.0;
 /// Every mode except `Native` produces an exact 2:3 frame
 /// (`target_width × target_width*3/2`) so downstream apps that place posters in
 /// fixed 2:3 containers never crop the art (issue #15).
-fn fit_poster(base: DynamicImage, target_width: u32, fit: PosterFit) -> RgbaImage {
-    use image::imageops::FilterType::Lanczos3;
+fn fit_poster(base: DynamicImage, target_width: u32, fit: PosterFit) -> Result<RgbaImage, AppError> {
     match fit {
         // Preserve the source aspect ratio: scale to target_width only.
-        PosterFit::Native => {
-            if base.width() == target_width {
-                base.to_rgba8()
-            } else {
-                let scale = target_width as f64 / base.width() as f64;
-                let target_height = ((base.height() as f64 * scale).round() as u32).max(1);
-                base.resize_exact(target_width, target_height, Lanczos3).to_rgba8()
-            }
-        }
+        PosterFit::Native => resize_to_width(base, target_width),
         // Scale to fill the 2:3 frame, center-cropping the overflow.
         PosterFit::Cover => {
             let th = poster_target_height(target_width);
-            base.resize_to_fill(target_width, th, Lanczos3).to_rgba8()
+            resize_to_fill(&base, target_width, th)
         }
         // Fit the whole poster inside 2:3, padding with solid black bars.
         PosterFit::Pad => {
             let th = poster_target_height(target_width);
-            let fitted = base.resize(target_width, th, Lanczos3).to_rgba8();
+            let fitted = resize_to_fit(&base, target_width, th)?;
             let mut canvas = RgbaImage::from_pixel(target_width, th, image::Rgba([0, 0, 0, 255]));
             let x = ((target_width.saturating_sub(fitted.width())) / 2) as i64;
             let y = ((th.saturating_sub(fitted.height())) / 2) as i64;
             imageops::overlay(&mut canvas, &fitted, x, y);
-            canvas
+            Ok(canvas)
         }
         // Fit the whole poster inside 2:3, filling the bars with a blurred,
         // zoomed copy of the poster.
         PosterFit::Blur => {
             let th = poster_target_height(target_width);
-            let bg = base.resize_to_fill(target_width, th, Lanczos3).to_rgba8();
+            let bg = resize_to_fill(&base, target_width, th)?;
             let sigma = (target_width as f32 / BLUR_SIGMA_DIVISOR).max(1.0);
             let mut canvas = imageops::fast_blur(&bg, sigma);
-            let fitted = base.resize(target_width, th, Lanczos3).to_rgba8();
+            let fitted = resize_to_fit(&base, target_width, th)?;
             let x = ((target_width.saturating_sub(fitted.width())) / 2) as i64;
             let y = ((th.saturating_sub(fitted.height())) / 2) as i64;
             imageops::overlay(&mut canvas, &fitted, x, y);
-            canvas
+            Ok(canvas)
         }
     }
 }
@@ -529,7 +585,7 @@ pub fn render_poster_sync(
 
     // Normalize to the output frame (2:3 for every mode except Native) before
     // overlaying badges, so badges anchor to the final frame corners.
-    let mut canvas: RgbaImage = fit_poster(base, target_width, poster_fit);
+    let mut canvas: RgbaImage = fit_poster(base, target_width, poster_fit)?;
 
     if !badges.is_empty() {
         let badge_images: Vec<RgbaImage> = if badge_style.is_vertical() {
@@ -570,14 +626,7 @@ pub fn render_poster_sync(
         }
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 const LOGO_BADGE_ROW_SPACING: u32 = 7;
@@ -600,15 +649,7 @@ pub fn render_logo_sync(
     let badge_style = badge_style.for_shape(badge_appearance.shape);
     let base = load_image_with_limits(logo_bytes)?;
 
-    let base = if base.width() != target_width {
-        let scale = target_width as f64 / base.width() as f64;
-        let target_height = (base.height() as f64 * scale).round() as u32;
-        base.resize_exact(target_width, target_height, image::imageops::FilterType::Lanczos3)
-    } else {
-        base
-    };
-
-    let logo_img = base.to_rgba8();
+    let logo_img = resize_to_width(base, target_width)?;
 
     if badges.is_empty() {
         // No badges — just encode the logo as PNG
@@ -734,15 +775,7 @@ pub fn render_backdrop_sync(
     let badge_style = badge_style.for_shape(badge_appearance.shape);
     let base = load_image_with_limits(backdrop_bytes)?;
 
-    let base = if base.width() != target_width {
-        let scale = target_width as f64 / base.width() as f64;
-        let target_height = (base.height() as f64 * scale).round() as u32;
-        base.resize_exact(target_width, target_height, image::imageops::FilterType::Lanczos3)
-    } else {
-        base
-    };
-
-    let mut canvas: RgbaImage = base.to_rgba8();
+    let mut canvas = resize_to_width(base, target_width)?;
 
     if !badges.is_empty() {
         let badge_images: Vec<RgbaImage> = if badge_style.is_vertical() {
@@ -770,13 +803,7 @@ pub fn render_backdrop_sync(
         draw_groups(&mut canvas, &[(&badge_images, placement)]);
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 pub async fn generate_backdrop(
@@ -835,15 +862,7 @@ pub fn render_episode_sync(
     let base = image::load_from_memory(image_bytes)
         .map_err(AppError::Image)?;
 
-    let base = if base.width() != target_width {
-        let scale = target_width as f64 / base.width() as f64;
-        let target_height = (base.height() as f64 * scale).round() as u32;
-        base.resize_exact(target_width, target_height, image::imageops::FilterType::Lanczos3)
-    } else {
-        base
-    };
-
-    let mut canvas: RgbaImage = base.to_rgba8();
+    let mut canvas = resize_to_width(base, target_width)?;
 
     // Apply blur for spoiler protection (before badge overlay).
     // Downscale → small blur → upscale is much faster than a large-radius Gaussian
@@ -878,13 +897,7 @@ pub fn render_episode_sync(
         draw_groups(&mut canvas, &[(&badge_images, placement)]);
     }
 
-    // Encode as JPEG
-    let dynamic = DynamicImage::ImageRgba8(canvas);
-    let rgb = dynamic.to_rgb8();
-    let mut buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-    rgb.write_with_encoder(encoder)?;
-    Ok(buf)
+    encode_jpeg(&canvas, quality)
 }
 
 #[cfg(test)]
@@ -2041,5 +2054,133 @@ mod tests {
         assert!(!result.is_empty());
         assert_eq!(result[0], 0xFF);
         assert_eq!(result[1], 0xD8);
+    }
+
+    /// Gradients with a hard-edged grid on top, so a shift by a pixel shows.
+    fn test_artwork(width: u32, height: u32) -> DynamicImage {
+        DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |x, y| {
+            let line = if x % 50 < 6 || y % 70 < 6 { 60 } else { 0 };
+            image::Rgb([(x * 180 / width) as u8 + line, (y * 180 / height) as u8 + line, ((x + y) * 180 / (width + height)) as u8])
+        }))
+    }
+
+    /// Discs with soft edges, on transparent pixels that hide black.
+    fn test_logo(width: u32, height: u32) -> DynamicImage {
+        DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |x, y| {
+            let (dx, dy) = ((x % 60) as f32 - 30.0, (y % 60) as f32 - 30.0);
+            let alpha = ((25.0 - dx.hypot(dy)) * 100.0).clamp(0.0, 255.0) as u8;
+            if alpha == 0 { image::Rgba([0; 4]) } else { image::Rgba([230, (x % 200) as u8, 90, alpha]) }
+        }))
+    }
+
+    /// The image as it looks on a background of this grey.
+    fn on_grey(img: &RgbaImage, grey: u8) -> RgbaImage {
+        let mut canvas = RgbaImage::from_pixel(img.width(), img.height(), image::Rgba([grey, grey, grey, 255]));
+        imageops::overlay(&mut canvas, img, 0, 0);
+        canvas
+    }
+
+    /// Same size, and no visible difference.
+    fn assert_close(what: &str, ours: &RgbaImage, theirs: &RgbaImage) {
+        assert_eq!(ours.dimensions(), theirs.dimensions(), "{what}");
+        let psnr = psnr(ours, theirs);
+        let max = ours.as_raw().iter().zip(theirs.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(psnr >= 55.0 && max <= 8, "{what}: {psnr:.1} dB, largest difference {max}");
+    }
+
+    fn psnr(a: &RgbaImage, b: &RgbaImage) -> f64 {
+        let sum: f64 = a.as_raw().iter().zip(b.as_raw()).map(|(a, b)| (a.abs_diff(*b) as f64).powi(2)).sum();
+        10.0 * (255.0 * 255.0 * a.as_raw().len() as f64 / sum).log10()
+    }
+
+    #[test]
+    fn resizes_match_the_image_crate() {
+        use image::imageops::FilterType::Lanczos3;
+        for (w, h) in [(300, 450), (301, 449), (450, 300), (211, 433), (97, 146)] {
+            let src = test_artwork(w, h);
+            for width in [200, 333] {
+                let frame = poster_target_height(width);
+                let height = (h as f64 * (width as f64 / w as f64)).round() as u32;
+                let what = format!("{w}x{h} to {width}");
+                assert_close(&format!("{what}, width"), &resize_to_width(src.clone(), width).unwrap(), &src.resize_exact(width, height, Lanczos3).to_rgba8());
+                assert_close(&format!("{what}, fit"), &resize_to_fit(&src, width, frame).unwrap(), &src.resize(width, frame, Lanczos3).to_rgba8());
+                assert_close(&format!("{what}, fill"), &resize_to_fill(&src, width, frame).unwrap(), &src.resize_to_fill(width, frame, Lanczos3).to_rgba8());
+            }
+        }
+    }
+
+    #[test]
+    fn resized_logos_match_the_image_crate() {
+        let logo = test_logo(300, 120);
+        for (width, height) in [(200, 80), (450, 180)] {
+            let theirs = logo.resize_exact(width, height, imageops::FilterType::Lanczos3).to_rgba8();
+            let ours = resize_to_width(logo.clone(), width).unwrap();
+            for grey in [0, 255] {
+                assert_close(&format!("logo to {width} on {grey}"), &on_grey(&ours, grey), &on_grey(&theirs, grey));
+            }
+        }
+    }
+
+    #[test]
+    fn resizes_other_pixel_formats() {
+        let (art, logo) = (test_artwork(300, 450), test_logo(300, 450));
+        for src in [
+            DynamicImage::ImageLuma8(art.to_luma8()),
+            DynamicImage::ImageRgb16(art.to_rgb16()),
+            DynamicImage::ImageLumaA8(logo.to_luma_alpha8()),
+            DynamicImage::ImageRgba16(logo.to_rgba16()),
+        ] {
+            let theirs = src.resize_exact(200, 300, imageops::FilterType::Lanczos3).to_rgba8();
+            let ours = resize_exact(&src, 200, 300).unwrap();
+            assert_close(&format!("{:?}", src.color()), &on_grey(&ours, 255), &on_grey(&theirs, 255));
+        }
+    }
+
+    #[test]
+    fn resized_sides_never_round_to_zero() {
+        assert_eq!(resize_to_width(test_artwork(400, 1), 100).unwrap().dimensions(), (100, 1));
+        assert_eq!(resize_to_fit(&test_artwork(1, 400), 20, 30).unwrap().dimensions(), (1, 30));
+    }
+
+    #[test]
+    fn jpegs_keep_the_full_colour_resolution() {
+        let img = resize_to_width(test_artwork(301, 203), 301).unwrap();
+        for quality in [1, 50, 85, 100] {
+            let jpeg = encode_jpeg(&img, quality).unwrap();
+            // Start of the frame header: length, precision, height, width, 3 components.
+            let sof = jpeg.windows(10).position(|w| w == [0xFF, 0xC0, 0, 17, 8, 0, 203, 1, 45, 3]).expect("baseline frame header");
+            let sampling: Vec<u8> = jpeg[sof + 10..sof + 19].chunks(3).map(|c| c[1]).collect();
+            assert_eq!(sampling, [0x11; 3], "quality {quality}");
+            assert_eq!(rendered_dims(&jpeg), (301, 203));
+        }
+    }
+
+    #[test]
+    fn jpegs_match_those_of_the_image_crate() {
+        let img = resize_to_width(test_artwork(301, 203), 301).unwrap();
+        let mut theirs = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut theirs, 85);
+        DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_with_encoder(encoder).unwrap();
+        let decode = |jpeg: &[u8]| image::load_from_memory(jpeg).unwrap().to_rgba8();
+        let ours = decode(&encode_jpeg(&img, 85).unwrap());
+        // Not further from the original than theirs is.
+        assert!(psnr(&ours, &img) >= psnr(&decode(&theirs), &img) - 0.1);
+    }
+
+    #[test]
+    fn jpegs_ignore_alpha() {
+        let mut img = resize_to_width(test_artwork(40, 40), 40).unwrap();
+        let opaque = encode_jpeg(&img, 85).unwrap();
+        img.pixels_mut().for_each(|p| p[3] = 0);
+        assert_eq!(encode_jpeg(&img, 85).unwrap(), opaque);
+    }
+
+    #[test]
+    fn sizes_a_jpeg_cannot_have_are_errors() {
+        for (width, height) in [(65_536, 1), (1, 65_536), (0, 10), (10, 0)] {
+            let result = encode_jpeg(&RgbaImage::new(width, height), 85);
+            assert!(matches!(result, Err(AppError::Image(ImageError::Encoding(_)))), "{width}x{height}");
+        }
+        assert!(encode_jpeg(&RgbaImage::new(65_535, 1), 85).is_ok());
     }
 }

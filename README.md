@@ -95,6 +95,8 @@ OpenPosterDB is made possible by these third-party services and projects:
 
 **Rating sources** — [IMDb](https://www.imdb.com/), [Rotten Tomatoes](https://www.rottentomatoes.com/), [Metacritic](https://www.metacritic.com/), [Trakt](https://trakt.tv/), [Letterboxd](https://letterboxd.com/), [MyAnimeList](https://myanimelist.net/), and [Roger Ebert](https://www.rogerebert.com/).
 
+**JPEG encoding** — [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder); this software is based in part on the work of the Independent JPEG Group.
+
 OpenPosterDB is not endorsed by or affiliated with any of these services. Their names and logos belong to their owners.
 
 ## License
